@@ -68,6 +68,12 @@ describe('dot read guard', () => {
     expect(dotReadRefusal('\\\\?\\' + join(root, 'note.txt'), { bases: [], roots: [root] })).toBeUndefined()
   })
 
+  it('refuses parent-path segments before lexical resolution but allows lookalike names', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-dot-read-guard-dotdot-'))
+    expect(dotReadRefusal('link/../x.txt', { bases: [root], roots: [root] })).toBe(OUTSIDE_READ_REFUSAL)
+    expect(dotReadRefusal('a/..b/c.txt', { bases: [root], roots: [root] })).toBeUndefined()
+  })
+
   it('fails closed when the filesystem cannot inspect a candidate', () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-dot-read-guard-error-'))
     expect(dotReadRefusal(join(root, 'bad\0file'), { bases: [], roots: [root] })).toBe(UNRESOLVABLE_READ_REFUSAL)

@@ -27,6 +27,10 @@ export function expandHome(raw: string): string {
   return raw
 }
 
+function hasParentSegment(value: string): boolean {
+  return value.split(/[/\\]/).includes('..')
+}
+
 function missingSegment(error: unknown): boolean {
   const code = (error as { readonly code?: unknown } | null)?.code
   return code === 'ENOENT' || code === 'ENOTDIR'
@@ -98,17 +102,6 @@ function windowsHostilePath(raw: string): boolean {
   return normalized.indexOf(':', driveEnd) !== -1
 }
 
-/**
- * A glob filter is not a file path, but an absolute filter or a `..` segment
- * would escape the already-checked search root before the host globber runs.
- */
-export function dotGlobPatternRefusal(pattern: string): string | undefined {
-  if (pattern.startsWith('/') || pattern.startsWith('\\') || /^[a-z]:/i.test(pattern)) return OUTSIDE_READ_REFUSAL
-  if (pattern.split(/[/\\]/).includes('..')) return OUTSIDE_READ_REFUSAL
-  if (credentialLikePath(pattern)) return CREDENTIAL_READ_REFUSAL
-  return undefined
-}
-
 function resolvedBases(bases: readonly string[], platform: NodeJS.Platform): readonly string[] {
   const api = apiFor(platform)
   const out: string[] = []
@@ -163,6 +156,7 @@ export function dotReadRefusal(raw: string, opts: { readonly bases: readonly str
   if (windowsHostilePath(trimmed)) return HOSTILE_READ_REFUSAL
   const expanded = expandHome(trimmed)
   if (windowsHostilePath(expanded)) return HOSTILE_READ_REFUSAL
+  if (hasParentSegment(trimmed) || hasParentSegment(expanded)) return OUTSIDE_READ_REFUSAL
   const normalized = withoutNamespace(expanded)
   const absolute = api.isAbsolute(normalized)
   const bases = resolvedBases(opts.bases, platform)

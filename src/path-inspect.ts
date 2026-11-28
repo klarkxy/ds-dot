@@ -11,5 +11,5 @@ export function withoutNamespace(path: string): string {
 export function pathInsideRoot(root: string, target: string, platform: NodeJS.Platform = process.platform): boolean {
   const api = platform === 'win32' ? win32 : posix
   const rel = api.relative(withoutNamespace(api.resolve(root)), withoutNamespace(api.resolve(target)))
-  return rel === '' || (!rel.startsWith('..') && !api.isAbsolute(rel))
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${api.sep}`) && !api.isAbsolute(rel))
 }

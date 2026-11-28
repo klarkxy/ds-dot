@@ -4,8 +4,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { SHOW_VIEW_MIXED_SUMMARY, showViewSharesStep } from './card-step.ts'
-import { apply, credentialToolGuard, TASK_ACTIONS } from './tools.ts'
-import { CREDENTIAL_READ_REFUSAL, OUTSIDE_READ_REFUSAL } from './read-guard.ts'
+import { apply, credentialToolGuard, DIRECTORY_SEARCH_REFUSAL, TASK_ACTIONS } from './tools.ts'
+import { OUTSIDE_READ_REFUSAL } from './read-guard.ts'
 import { ArenaQueryError } from './arena-models.ts'
 import { DotError } from './service.ts'
 import { formatTaskModels } from './task-models.ts'
@@ -139,7 +139,7 @@ describe('dot tools', () => {
     const gate = load().listeners['tools/pre-execute']?.[0]
     expect(gate).toBeTypeOf('function')
     const next = async () => ({ kind: 'next' })
-    // Directory search is not in Dorothy's locked set at all; an ungranted name falls through the capability layer and denies.
+    // Directory search is reserved for task runs; even before capability handling it carries Dorothy's fixed refusal.
     for (const name of ['glob', 'grep']) {
       await expect(gate!({ name, arguments: { path: '.', pattern: '**/.env' } }, next)).resolves.toMatchObject({ kind: 'deny', reason: expect.any(String) })
     }
@@ -196,21 +196,18 @@ describe('dot tools', () => {
     expect(guardHome).not.toBe(process.cwd())
     expect(guardRoots).not.toContain(process.cwd())
     await expect(gate!({ name: 'read', arguments: { file_path: 'notes.md' } }, next)).resolves.toEqual({ kind: 'next' })
-    expect(credentialToolGuard({ name: 'glob', arguments: { path: 'sub', pattern: '**/*.md' } }, guardHome, guardRoots)).toBeUndefined()
     const outside = gate!({ name: 'read', arguments: { file_path: '../outside.txt' } }, next)
     await expect(outside).resolves.toMatchObject({ kind: 'deny', reason: OUTSIDE_READ_REFUSAL })
   })
 
-  it('refuses glob and grep filters that escape the search root or name credentials', () => {
-    expect(credentialToolGuard({ name: 'glob', arguments: { path: 'sub', pattern: '**/*.md' } }, guardHome, guardRoots)).toBeUndefined()
-    expect(credentialToolGuard({ name: 'grep', arguments: { path: 'sub', pattern: 'needle', include: '*.ts' } }, guardHome, guardRoots)).toBeUndefined()
-    for (const pattern of ['/tmp/*.md', '//host/share/*.md', String.raw`C:\tmp\*.md`, String.raw`\\host\share\*.md`, '../*.md', 'sub/../x.md']) {
-      expect(credentialToolGuard({ name: 'glob', arguments: { path: 'sub', pattern } }, guardHome, guardRoots), pattern).toBe(OUTSIDE_READ_REFUSAL)
-      expect(credentialToolGuard({ name: 'grep', arguments: { path: 'sub', pattern: 'needle', include: pattern } }, guardHome, guardRoots), pattern).toBe(OUTSIDE_READ_REFUSAL)
-    }
-    for (const pattern of ['**/.env', '**/.ssh/id_rsa']) {
-      expect(credentialToolGuard({ name: 'glob', arguments: { path: 'sub', pattern } }, guardHome, guardRoots), pattern).toBe(CREDENTIAL_READ_REFUSAL)
-      expect(credentialToolGuard({ name: 'grep', arguments: { path: 'sub', pattern: 'needle', include: pattern } }, guardHome, guardRoots), pattern).toBe(CREDENTIAL_READ_REFUSAL)
+  it('refuses directory search tools in the shared guard', () => {
+    for (const exec of [
+      { name: 'glob', arguments: { path: 'sub', pattern: '**/*.md' } },
+      { name: 'glob', arguments: { path: 'sub', pattern: '**/.env' } },
+      { name: 'grep', arguments: { path: 'sub', pattern: 'needle', include: '*.ts' } },
+      { name: 'grep', arguments: { path: 'sub', pattern: 'needle', include: '**/.env' } },
+    ]) {
+      expect(credentialToolGuard(exec, guardHome, guardRoots), exec.name).toBe(DIRECTORY_SEARCH_REFUSAL)
     }
   })
 

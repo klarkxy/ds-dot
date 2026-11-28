@@ -9,7 +9,8 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync,
 import { randomUUID } from 'node:crypto'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { mkdir } from 'node:fs/promises'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { APPROVAL_DETAIL_LIMIT, approvalNotice } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
@@ -20,6 +21,7 @@ import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
 import { detectWorkspaceRoot } from './git-root.ts'
 import { dshHomeDir } from './dsh-home.ts'
+import { expandHome } from './read-guard.ts'
 import { commitDelivery, createTaskWorktree, listTaskWorktrees, mergeInto, removeTaskWorktree, runGit, sanitizeRemoteDisplay, taskWorktreeRoot, type GitRunner, type TaskWorktree } from './git-worktree.ts'
 import { defaultSelfBuild, insideOrEqual, libHashOf, realpathOrResolve, type SelfBackup, type SelfInstall, type SelfUpgradeMarker } from './self-root.ts'
 import {
@@ -182,6 +184,28 @@ export type RelayOutcome =
   | { readonly decided: 'pending'; readonly id: string; readonly settled: Promise<PendingAnswer | undefined>; readonly withdraw: () => void }
   | { readonly decided: 'deny' }
   | { readonly decided: 'skip' }
+
+function realpathIfResolvable(path: string): string | undefined {
+  try { return realpathSync(path) } catch { return undefined }
+}
+
+function pathSpellings(path: string): readonly string[] {
+  const resolved = resolve(expandHome(path))
+  const real = realpathIfResolvable(resolved)
+  return real && real !== resolved ? [resolved, real] : [resolved]
+}
+
+function sameOrAncestorPath(root: string, target: string): boolean {
+  return pathSpellings(root).some(rootPath => pathSpellings(target).some(targetPath => insideOrEqual(rootPath, targetPath)))
+}
+
+/** Registered work locations must not widen Dorothy's boundary to a whole home or drive. */
+function widenedReadRoot(root: string): boolean {
+  const spellings = pathSpellings(root)
+  if (spellings.some(path => parse(path).root === path)) return true
+  const resolved = spellings[0]!
+  return sameOrAncestorPath(resolved, homedir()) || sameOrAncestorPath(resolved, dshHomeDir())
+}
 
 export class DotService {
   readonly pending: PendingHub
@@ -445,12 +469,20 @@ export class DotService {
       seen.add(root)
       roots.push(root)
     }
-    for (const row of this.host.listWorkspaces()) add(row.path)
-    for (const change of this.store.work.listChanges()) add(change.cwd)
-    for (const run of this.store.work.listRuns()) add(run.workspaceRoot)
+    const addRegistered = (root: string | undefined) => {
+      if (root && !widenedReadRoot(root)) add(root)
+    }
+    for (const row of this.host.listWorkspaces()) addRegistered(row.path)
+    for (const change of this.store.work.listChanges()) addRegistered(change.cwd)
+    for (const run of this.store.work.listRuns()) addRegistered(run.workspaceRoot)
     add(this.homeDir)
     const dshHome = dshHomeDir()
-    add(join(dshHome, 'attachments', 'v1', 'files'))
+    let attachmentRoot: string | undefined
+    try {
+      const attachments = this.getService?.('attachments') as { readonly root?: unknown } | undefined
+      if (typeof attachments?.root === 'string' && attachments.root.trim()) attachmentRoot = join(attachments.root, 'files')
+    } catch { /* optional service probe */ }
+    add(attachmentRoot ?? join(dshHome, 'attachments', 'v1', 'files'))
     let officeOutput: string | undefined
     try {
       const officeKit = this.getService?.('officeKit') as { readonly outputDirectory?: unknown } | undefined

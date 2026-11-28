@@ -21,6 +21,7 @@ describe('workspace inspect listing', () => {
     expect(rows.find(row => row.path === 'src')?.type).toBe('directory')
     await expect(listWorkspaceFiles(root, '..')).rejects.toThrow(/outside/)
     expect(pathInsideRoot(root, join(root, 'src', 'a.ts'))).toBe(true)
+    expect(pathInsideRoot(root, join(root, '..notes.md'))).toBe(true)
     expect(pathInsideRoot(root, join(root, '..', 'other'))).toBe(false)
   })
 
@@ -85,6 +86,18 @@ describe('workspace read', () => {
     await expect(readWorkspaceText([change], workspace, join(outside, 'secret.txt'))).rejects.toThrow(/outside/)
     await expect(readWorkspaceText([change], workspace, join(outside, '..', '..'))).rejects.toThrow(/outside/)
     await expect(readWorkspaceText([], undefined, 'relative.txt')).rejects.toThrow(/workspace/)
+  })
+
+  it('refuses parent-path segments even when their lexical result stays inside', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-dot-read-dotdot-'))
+    mkdirSync(join(root, 'a', '..b'), { recursive: true })
+    writeFileSync(join(root, 'a', '..b', 'c.txt'), 'lookalike')
+    writeFileSync(join(root, '..notes.md'), 'leading dots stay')
+    await expect(readWorkspaceText([root], root, 'link/../x.txt')).rejects.toThrow(/outside/)
+    const lookalike = await readWorkspaceText([root], root, join('a', '..b', 'c.txt'))
+    expect(lookalike.lines).toEqual(['lookalike'])
+    const leadingDots = await readWorkspaceText([root], root, '..notes.md')
+    expect(leadingDots.lines).toEqual(['leading dots stay'])
   })
 
   it('refuses a symlink escaping the workspace', async () => {

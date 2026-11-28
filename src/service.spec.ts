@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
@@ -231,6 +231,35 @@ describe('DotService readable roots', () => {
     } finally {
       if (previousDshHome === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previousDshHome
+    }
+  })
+
+  it('uses the live attachment service root for attachment reads', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-dot-custom-attachments-'))
+    mkdirSync(join(root, 'files'), { recursive: true })
+    const target = join(root, 'files', 'note.txt')
+    writeFileSync(target, 'attachment body')
+    const h = setup({}, undefined, mkdtempSync(join(tmpdir(), 'dsh-dot-home-root-')), {
+      get: name => name === 'attachments' ? { root } : undefined,
+    })
+    expect(h.service.readRoots()).toContain(join(root, 'files'))
+    await expect(h.service.readWorkspaceFile(undefined, target)).resolves.toContain('attachment body')
+  })
+
+  it('does not let a registered workspace widen reads to the user home', async () => {
+    const h = setup({}, undefined, mkdtempSync(join(tmpdir(), 'dsh-dot-home-root-')))
+    await h.host.createWorkspace(homedir(), 'Home')
+    expect(h.service.readRoots()).not.toContain(homedir())
+    await expect(h.service.readWorkspaceFile(undefined, join(homedir(), 'dsh-dot-unreadable-notes.txt'))).rejects.toThrow(/outside/)
+
+    const nested = mkdtempSync(join(homedir(), 'dsh-dot-workspace-'))
+    try {
+      writeFileSync(join(nested, 'notes.txt'), 'nested workspace')
+      await h.host.createWorkspace(nested, 'Nested')
+      expect(h.service.readRoots()).toContain(nested)
+      await expect(h.service.readWorkspaceFile(undefined, join(nested, 'notes.txt'))).resolves.toContain('nested workspace')
+    } finally {
+      rmSync(nested, { recursive: true, force: true })
     }
   })
 

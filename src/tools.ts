@@ -20,7 +20,7 @@ import { personaSection } from './persona.ts'
 import { settingsSnapshotBlock, type SelfSettings } from './self-settings.ts'
 import { DotError, messageOf, type DotService } from './service.ts'
 import { DEV_INDEX_TOOLS, installDotDevIndex } from './dev-index-scope.ts'
-import { dotGlobPatternRefusal, dotReadRefusal, expandHome, CREDENTIAL_READ_REFUSAL } from './read-guard.ts'
+import { dotReadRefusal, expandHome, CREDENTIAL_READ_REFUSAL } from './read-guard.ts'
 import { gateToolExecution } from './tool-scope.ts'
 import { installDotWeb } from './web-scope.ts'
 import { toolDisplay } from './chat-format.ts'
@@ -91,9 +91,10 @@ const bool = (args: unknown, key: string): boolean =>
 
 export const TASK_ACTIONS = ['create', 'revise', 'dispatch', 'check', 'read', 'list', 'supplement', 'finish', 'step', 'closeout', 'pause', 'resume', 'cancel', 'decide', 'reject', 'link', 'unlink'] as const
 
-const CREDENTIAL_GUARD_TOOLS: ReadonlySet<string> = new Set(['read', 'read_image', 'office_render', 'office_convert', 'office_recalculate', 'glob', 'grep'])
+const CREDENTIAL_GUARD_TOOLS: ReadonlySet<string> = new Set(['read', 'read_image', 'office_render', 'office_convert', 'office_recalculate'])
 const CREDENTIAL_GUARD_KEYS = ['file_path', 'path', 'input', 'output_dir', 'output'] as const
 const CREDENTIAL_GUARD_REASON = CREDENTIAL_READ_REFUSAL
+export const DIRECTORY_SEARCH_REFUSAL = 'Directory search belongs to task runs; dispatch a dot_task instead.'
 
 function guardArgs(args: unknown): Record<string, unknown> | undefined {
   if (typeof args === 'string') {
@@ -130,6 +131,7 @@ function credentialBases(args: Record<string, unknown>, key: string, baseDir?: s
 }
 
 export function credentialToolGuard(exec: { readonly name: string; readonly arguments?: unknown }, baseDir: string | undefined, roots: readonly string[] | (() => readonly string[])): string | undefined {
+  if (exec.name === 'glob' || exec.name === 'grep') return DIRECTORY_SEARCH_REFUSAL
   if (!CREDENTIAL_GUARD_TOOLS.has(exec.name)) return undefined
   const args = guardArgs(exec.arguments)
   if (!args) return CREDENTIAL_GUARD_REASON
@@ -141,11 +143,6 @@ export function credentialToolGuard(exec: { readonly name: string; readonly argu
     const bases = credentialBases(args, key, baseDir)
     const refusal = dotReadRefusal(value, { bases, roots: activeRoots })
     if (refusal) return refusal
-  }
-  const globFilter = exec.name === 'glob' ? args.pattern : exec.name === 'grep' ? args.include : undefined
-  if (globFilter !== undefined && globFilter !== null) {
-    if (typeof globFilter !== 'string') return CREDENTIAL_GUARD_REASON
-    return dotGlobPatternRefusal(globFilter)
   }
   return undefined
 }

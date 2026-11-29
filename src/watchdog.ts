@@ -772,7 +772,15 @@ export class WatchdogRunner {
     // Invoke dot-watchdog judge only outside 10-min cooldown and when global concurrency (1) is free.
     const lastJudge = this.lastJudgeAt.get(hit.runKey)
     if (lastJudge !== undefined && hit.at - lastJudge < this.cooldownMs) return
-    if (this.judgeBusy) return
+    if (this.judgeBusy) {
+      // The hit itself is real and stays recorded/traced above, but skipping
+      // the judge only because the single global judge slot is busy must not
+      // spend this signal's cooldown. Restore the prior hit watermark so the
+      // same evidence can be judged as soon as the slot frees.
+      if (prevAt === undefined) this.lastHitRecordedAt.delete(dedupKey)
+      else this.lastHitRecordedAt.set(dedupKey, prevAt)
+      return
+    }
 
     this.judgeBusy = true
     this.lastJudgeAt.set(hit.runKey, hit.at)

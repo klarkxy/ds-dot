@@ -804,6 +804,64 @@ describe('DotService cache keepalive', () => {
     expect(h.store.usageCarry).toEqual({ input: 10, cacheRead: 180, cacheWrite: 0, output: 2 })
   })
 
+  it('arms for an active WorkBook run even when the worker host is idle', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    h.events.set(dot, [human('a', 10), reply('b', 20)])
+    const change = await h.service.createWorkChange({ title: 'Active', cwd: '/active', goal: 'g', at: 1 })
+    const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'run' })
+    const runId = /started (run-\d+)/.exec(dispatched)![1]!
+    expect(h.store.work.run(runId)?.phase).toBe('active')
+    expect(h.running.size).toBe(0)
+    await h.service.onDotIdle(dot)
+    expect(h.delays()).toContain(240_000)
+  })
+
+  it('arms while a quiet wait is active without any legacy running task', async () => {
+    const mockJobs = createMockJobsService()
+    const h = setup({ scope: 'all' }, undefined, undefined, {
+      get: name => (name === 'jobs' ? mockJobs.service : undefined),
+    })
+    try {
+      const dot = await h.service.ensureDot()
+      h.events.set(dot, [human('a', 10), reply('b', 20)])
+      const change = await h.service.createWorkChange({ title: 'Quiet', cwd: '/quiet', goal: 'g', at: 1 })
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'run' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      const sid = h.store.work.run(runId)!.sessionId!
+      mockJobs.start('j-quiet', sid, 'build')
+      const turnEnd = h.service.onTurnEnd(sid)
+      await vi.waitFor(() => expect(h.service.hasActiveQuietWait(sid)).toBe(true), { timeout: 2000, interval: 5 })
+      expect(h.running.size).toBe(0)
+      await h.service.onDotIdle(dot)
+      expect(h.delays()).toContain(240_000)
+      mockJobs.settle('j-quiet', 'completed')
+      await turnEnd
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('does not treat a merely reserved unsent run as active work', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    h.events.set(dot, [human('a', 10), reply('b', 20)])
+    const change = await h.service.createWorkChange({ title: 'Reserved', cwd: '/reserved', goal: 'g', at: 1 })
+    const reserved = await h.store.work.reserveRun({ changeId: change.id, cwd: '/reserved', writeScope: { kind: 'workspace-exclusive' }, at: 2 })
+    if (!reserved.ok) throw new Error(reserved.message)
+    expect(h.store.work.run(reserved.run.id)?.phase).toBe('reserved')
+    await h.service.onDotIdle(dot)
+    expect(h.delays()).not.toContain(240_000)
+  })
+
+  it('does not arm without an active run, quiet wait, or legacy running task', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    h.events.set(dot, [human('a', 10), reply('b', 20)])
+    await h.service.onDotIdle(dot)
+    expect(h.delays()).not.toContain(240_000)
+  })
+
   it('reads the interval from a per-model TTL override', async () => {
     const h = setup({ cacheTtl: { 'p/base': 10 } })
     await arm(h)
@@ -6230,6 +6288,60 @@ function createMockJobsService() {
 }
 
 describe('DotService background quiet wait', () => {
+  const dispatchIdleRun = async (h: ReturnType<typeof setup>) => {
+    await h.service.ensureDot()
+    const change = await h.service.createWorkChange({ title: 'Subagents', cwd: '/subagents', goal: 'finish', at: 1 })
+    const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'run' })
+    const runId = /started (run-\d+)/.exec(dispatched)![1]!
+    const runSessionId = h.store.work.run(runId)!.sessionId!
+    return { runId, runSessionId }
+  }
+
+  it('does not begin quiet wait for an installed subagents service with zero live children', async () => {
+    const subagents = { listDescendants: vi.fn(async () => []) }
+    const h = setup({ scope: 'all' }, undefined, undefined, {
+      get: name => (name === 'subagents' ? subagents : undefined),
+    })
+    try {
+      const { runSessionId } = await dispatchIdleRun(h)
+      let watchCalls = 0
+      h.host.watchSession = async () => ({ seq: ++watchCalls === 1 ? 10 : 20, queue: 'empty' as const })
+      await h.service.onTurnEnd(runSessionId)
+      expect(subagents.listDescendants).toHaveBeenCalledWith(runSessionId, undefined)
+      expect(h.service.hasActiveQuietWait(runSessionId)).toBe(false)
+      expect(watchCalls).toBe(1)
+      await h.service.flushNotices()
+      expect(h.relayed).toHaveLength(1)
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('begins quiet wait when listDescendants reports an actual running child', async () => {
+    let releaseTree: () => void = () => {}
+    const treeGate = new Promise<void>(resolve => { releaseTree = resolve })
+    const subagents = {
+      listDescendants: vi.fn(async () => [{ kind: 'child', id: 'child-1', activity: 'running', parentId: 'root', depth: 1 }]),
+      waitForTreeWork: vi.fn(async () => { await treeGate; return false }),
+    }
+    const h = setup({ scope: 'all' }, undefined, undefined, {
+      get: name => (name === 'subagents' ? subagents : undefined),
+    })
+    try {
+      const { runSessionId } = await dispatchIdleRun(h)
+      h.host.watchSession = async () => ({ seq: 10, queue: 'empty' as const })
+      const turnEnd = h.service.onTurnEnd(runSessionId)
+      await vi.waitFor(() => expect(h.service.hasActiveQuietWait(runSessionId)).toBe(true), { timeout: 2000, interval: 5 })
+      expect(subagents.listDescendants).toHaveBeenCalledWith(runSessionId, undefined)
+      expect(subagents.waitForTreeWork).toHaveBeenCalled()
+      releaseTree()
+      await turnEnd
+      expect(h.service.hasActiveQuietWait(runSessionId)).toBe(false)
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
   it('suppresses Dorothy wakeup while jobs run, runs Phase-2 observeRun after settlement, and notifies once', async () => {
     const mockJobs = createMockJobsService()
     const agents = new Map<string, { id: string; status: 'idle' | 'running'; session: { id: string; seq: number } }>()

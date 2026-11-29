@@ -92,6 +92,7 @@ import {
   hasJobsService,
   killJobs,
   QuietWaitTracker,
+  activeSubagentTree,
   runningJobs,
   subscribeJobsEvents,
   untilQuiet,
@@ -1777,6 +1778,8 @@ export class DotService {
    * finished turn re-arms from scratch; each tick re-checks the conditions.
    */
   private hasLiveRunningTask(): boolean {
+    if (this.quietWaits.activeSessionIds().length > 0) return true
+    if (this.store.work.occupying().some(run => run.phase === 'active')) return true
     return this.store.list().some(task => task.status === 'running' && this.host.isRunning(task.sessionId))
   }
 
@@ -3418,14 +3421,7 @@ export class DotService {
     let timeoutSummary = ''
     if (isOpenOwned) {
       const liveJobs = runningJobs(this.getService, sessionId)
-      const hasSubagents = (() => {
-        try {
-          const sub = this.getService?.('subagents') as { waitForTreeWork?: unknown } | undefined
-          return typeof sub?.waitForTreeWork === 'function'
-        } catch {
-          return false
-        }
-      })()
+      const hasSubagents = liveJobs.length > 0 ? false : await activeSubagentTree(this.getService, sessionId)
       const agent = this.lookupBackgroundAgent(sessionId)
       const agentStatus = agent?.status ?? (this.host.isRunning(sessionId) ? 'running' : 'idle')
       if (agentStatus !== 'idle') return

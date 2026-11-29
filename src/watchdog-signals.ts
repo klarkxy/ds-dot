@@ -106,6 +106,7 @@ export interface RunSignalState {
   lastToolName?: string
   lastToolArgsHash?: string
   repeatToolCallCount: number
+  lastSeq: number
   lastErrorFingerprint?: string
   repeatErrorCount: number
   currentTurn: number
@@ -279,6 +280,7 @@ export class WatchdogSignalDetector {
       runKey: key,
       run,
       repeatToolCallCount: 0,
+      lastSeq: 0,
       repeatErrorCount: 0,
       currentTurn: 0,
       currentErrorTurn: -1,
@@ -384,7 +386,18 @@ export class WatchdogSignalDetector {
   }
 
   observeEvent(run: RunSignalContext, event: WatchdogSessionEvent, now = event.time ?? Date.now()): ObserveEventResult {
-    const state = this.ensureRun(run)
+    const key = runRevisionKey(run.runId, run.inputRevision)
+    let state = this.states.get(key)
+    const orderedSeq = typeof event.seq === 'number' && Number.isFinite(event.seq) && Number.isInteger(event.seq) && event.seq > 0
+      ? event.seq
+      : undefined
+    if (orderedSeq !== undefined) {
+      if (state !== undefined && orderedSeq <= state.lastSeq) return { hits: [], substantiveProgress: false, recovered: false }
+      state ??= this.ensureRun(run)
+      state.lastSeq = orderedSeq
+    } else {
+      state ??= this.ensureRun(run)
+    }
     const eventTime = typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : now
     if (eventTime > state.lastEventAt) state.lastEventAt = eventTime
     const data = asRecord(event.data) ?? {}
@@ -460,19 +473,29 @@ export class WatchdogSignalDetector {
         }
       }
       const argsHash = toolCallArgsHash(data.arguments)
-      if (state.lastToolName === name && state.lastToolArgsHash === argsHash) {
-        state.repeatToolCallCount += 1
-      } else {
+      const normalizedName = name.trim().toLowerCase()
+      if (normalizedName === 'job_output' || normalizedName === 'job_wait') {
+        // Explicit job polling is expected to repeat verbatim while a job is
+        // open. Keep the poll identity so it breaks any prior genuine streak,
+        // but never grow a repeat-call streak from polling itself.
         state.lastToolName = name
         state.lastToolArgsHash = argsHash
-        state.repeatToolCallCount = 1
-      }
-      if (state.repeatToolCallCount >= REPEAT_TOOL_CALL_THRESHOLD) {
-        hits.push(this.makeHit(state, 'repeat-tool-call', eventTime, [
-          `tool=${name}`,
-          `consecutive=${state.repeatToolCallCount}`,
-          `argsSha256=${argsHash.slice(0, 16)}`,
-        ]))
+        state.repeatToolCallCount = 0
+      } else {
+        if (state.lastToolName === name && state.lastToolArgsHash === argsHash) {
+          state.repeatToolCallCount += 1
+        } else {
+          state.lastToolName = name
+          state.lastToolArgsHash = argsHash
+          state.repeatToolCallCount = 1
+        }
+        if (state.repeatToolCallCount >= REPEAT_TOOL_CALL_THRESHOLD) {
+          hits.push(this.makeHit(state, 'repeat-tool-call', eventTime, [
+            `tool=${name}`,
+            `consecutive=${state.repeatToolCallCount}`,
+            `argsSha256=${argsHash.slice(0, 16)}`,
+          ]))
+        }
       }
       return { hits, substantiveProgress, recovered }
     }

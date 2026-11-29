@@ -351,9 +351,16 @@ describe('Host plugin locale wiring & RPC', () => {
     const disposers: Array<() => void | Promise<void>> = []
     let rpcHandler: Parameters<HostRpcContext['webServer']['register']>[0]['handler'] | undefined
     let providedService: DotService | undefined
+    let credentialSets = 0
 
     const ctx = {
       logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+      // The host loader supplies the credentials module, so the write reaches the mocked store below.
+      loader: { internal: { import: async (name: string) => {
+        if (name === '@deepseek-ai/dsh-credentials') return { credentialRef: (ref: string) => ref }
+        throw new Error(`not mocked: ${name}`)
+      } } },
+      baseUrl: 'file:///dot-test/',
       storageDomain: { open: async () => domain },
       sessionQuery: { readSession: async () => ({ events: [] }) },
       sessions: { list: async () => [] },
@@ -364,7 +371,7 @@ describe('Host plugin locale wiring & RPC', () => {
       agentDefaultModel: { get: () => undefined },
       connection: { requestRejection: () => undefined },
       credentials: {
-        set: async () => { throw new Error('host store down') },
+        set: async () => { credentialSets += 1; throw new Error('host store down') },
         describe: async () => ({ configured: true }),
         unset: async () => {},
       },
@@ -411,7 +418,8 @@ describe('Host plugin locale wiring & RPC', () => {
     expect(result(catalogOnly)).toMatchObject({ ok: false, error: { code: 'dot/mcp-bad-server' } })
     // A rejecting host store surfaces as a structured dot/failed, not a transport error.
     const hostFailure = await postRpc(`${base}/mcp.credential.set`, 'mcp.credential.set', { server: 'deepwiki', value: 'x' })
-    expect(result(hostFailure)).toMatchObject({ ok: false, error: { code: 'dot/failed' } })
+    expect(result(hostFailure)).toMatchObject({ ok: false, error: { code: 'dot/failed', message: expect.stringContaining('host store down') } })
+    expect(credentialSets).toBe(1)
     // During a factory reset the lifecycle gate rejects the write as a structured dot/reset-busy.
     ;(providedService as unknown as { resetting: boolean }).resetting = true
     const duringReset = await postRpc(`${base}/mcp.credential.set`, 'mcp.credential.set', { server: 'deepwiki', value: 'x' })

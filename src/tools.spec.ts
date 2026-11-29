@@ -9,7 +9,7 @@ import { OUTSIDE_READ_REFUSAL } from './read-guard.ts'
 import { ArenaQueryError } from './arena-models.ts'
 import { DotError } from './service.ts'
 import { formatTaskModels } from './task-models.ts'
-import { apply as applyReflection, REFLECTION_PROPOSE_TOOL, REFLECTION_SUBMIT_TOOL } from './reflection.ts'
+import { apply as applyReflection, REFLECTION_COGNITION_TOOL, REFLECTION_PROPOSE_TOOL, REFLECTION_SUBMIT_TOOL } from './reflection.ts'
 import { DEFAULT_SETTINGS, TOOL, type DotSettings } from './contracts.ts'
 import { DEFAULT_PERSONA } from './persona.ts'
 import { agreementEntriesFromText, cognitionEntriesFromText } from './memory.ts'
@@ -125,8 +125,8 @@ function loadReflection() {
 const allSchemas = () => [...load(), ...loadReflection()]
 
 describe('dot tools', () => {
-  it('keeps the private reflection preset to history reads and one restricted submission', () => {
-    expect(loadReflection().map(tool => tool.name).sort()).toEqual([TOOL.searchHistory, TOOL.readHistory, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL].sort())
+  it('keeps the private reflection preset to read-only lookups and one restricted submission', () => {
+    expect(loadReflection().map(tool => tool.name).sort()).toEqual([TOOL.searchHistory, TOOL.readHistory, REFLECTION_COGNITION_TOOL, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL].sort())
   })
   it('compiles every dot tool definition through defineTool and keeps 20 dot_* plus show_view', () => {
     const names = load().map(tool => tool.name)

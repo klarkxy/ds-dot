@@ -836,6 +836,23 @@ describe('DotService segments', () => {
     expect(h.calls).toContain(`say ${next} and the changelog`)
   })
 
+  it('skips a context-full rollover when the fixed prompt is half the line and logs once per session', async () => {
+    const logs: string[] = []
+    const h = setup(undefined, undefined, join(tmpdir(), 'dsh-dot-spec-rollover-blocked'), { log: line => { logs.push(line) } })
+    const dot = await h.service.ensureDot()
+    h.events.set(dot, [human('a', 10), reply('b', 20)])
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 30_000, tools: 5_000, messages: 45_000 } })
+
+    await h.service.onDotIdle(dot)
+    await h.service.onDotIdle(dot)
+
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(h.calls).not.toContain(`release-dot ${dot}`)
+    expect(logs.filter(line => line.includes('rollover skipped'))).toEqual([
+      `dsh-dot: rollover skipped for ${dot}: the fixed prompt (35000 tokens) is at least half of the rollover line (70000); trim [agreements] or pinned cognition`,
+    ])
+  })
+
   it('checks the line again before a delivery when the turn-end check could not move', async () => {
     const h = setup()
     const dot = await h.service.ensureDot()
@@ -1645,17 +1662,21 @@ describe('DotService knowledge', () => {
     expect((await h.service.undoAgreements()).agreements.entries.map(entry => entry.text)).toEqual(['call me Captain', 'likes tea'])
   })
 
-  it('accepts entries of any size through every write path', async () => {
+  it('caps model-authored cognition entries while human and agreement paths stay uncapped', async () => {
     const h = setup()
     await h.service.ensureDot()
-    // No per-entry or total limit: the dot tool, the panel edit and the proposal path all accept them.
     await h.service.setAgreements(`- ${'z'.repeat(4500)}\n`)
     expect(await h.service.agreementAdd('x'.repeat(500))).toContain('Recorded as an agreement')
     await h.service.editAgreements({ op: 'add', text: 'y'.repeat(4200) })
-    await h.service.cognitionAdd('q'.repeat(4500))
+
+    await expect(h.service.cognitionAdd('q'.repeat(401))).rejects.toMatchObject({ code: 'dot/invalid', message: expect.stringContaining('under 400 characters') })
+    await h.service.cognitionAdd('q'.repeat(400))
+    await expect(h.service.cognitionUpdate('q'.repeat(400), 'r'.repeat(401))).rejects.toMatchObject({ code: 'dot/invalid', message: expect.stringContaining('under 400 characters') })
+    await h.service.editCognition({ op: 'add', text: 'u'.repeat(1000) })
+
     const texts = h.store.agreementEntries.map(entry => entry.text)
     expect(texts).toEqual(['z'.repeat(4500), 'x'.repeat(500), 'y'.repeat(4200)])
-    expect(h.store.cognitionEntries.map(entry => entry.text)).toContain('q'.repeat(4500))
+    expect(h.store.cognitionEntries.map(entry => entry.text)).toEqual(['q'.repeat(400), 'u'.repeat(1000)])
   })
 
   it('matches cognition entries by text or unique substring, dormant ones too, and refuses pinned ones', async () => {
@@ -1859,6 +1880,38 @@ describe('DotService knowledge', () => {
     expect(await h.service.cognitionList({ query: 'nonexistent-needle' })).toContain('No cognition entries match "nonexistent-needle" (45 stored).')
     await expect(h.service.cognitionList({ offset: -1 })).rejects.toMatchObject({ code: 'dot/invalid' })
     await expect(h.service.cognitionList({ limit: 0 })).rejects.toMatchObject({ code: 'dot/invalid' })
+  })
+
+  it('searches all cognition for reflection with ids, states, query filtering, and 20-entry pages', async () => {
+    const h = setup(undefined, undefined, undefined, { cognitionPromptEntries: 2 })
+    await h.service.ensureDot()
+    expect(await h.service.reflectionCognitionSearch({})).toBe('No cognition entries yet.')
+    await h.service.cognitionAdd('pinned alpha preference')
+    await h.service.editCognition({ op: 'pin', id: 'c1', pinned: true })
+    for (let index = 2; index <= 24; index += 1) {
+      h.advance(10)
+      await h.service.cognitionAdd(`alpha note ${index}`)
+    }
+
+    const first = await h.service.reflectionCognitionSearch({ query: 'Alpha' })
+
+    expect(first).toContain('Cognition entries matching "Alpha" (1–20 of 24)')
+    expect(first).toContain('- c1 · pinned · 1970-01-01 · pinned alpha preference')
+    expect(first).toContain('- c24 · active · 1970-01-01 · alpha note 24')
+    expect(first).toContain('- c23 · dormant · 1970-01-01 · alpha note 23')
+    expect(first).toContain('- c6 · dormant · 1970-01-01 · alpha note 6')
+    expect(first).not.toContain('- c5 ·')
+    expect(first).toContain('More entries remain; pass offset=20 to continue.')
+
+    const second = await h.service.reflectionCognitionSearch({ query: 'alpha', offset: 20 })
+
+    expect(second).toContain('Cognition entries matching "alpha" (21–24 of 24)')
+    expect(second).toContain('- c5 · dormant · 1970-01-01 · alpha note 5')
+    expect(second).toContain('- c2 · dormant · 1970-01-01 · alpha note 2')
+    expect(second).not.toContain('- c24 ·')
+    expect(second).not.toContain('More entries remain')
+    expect(await h.service.reflectionCognitionSearch({ query: 'missing' })).toBe('No cognition entries match "missing" (24 stored).')
+    await expect(h.service.reflectionCognitionSearch({ offset: -1 })).rejects.toMatchObject({ code: 'dot/invalid' })
   })
 
   it('rejects a string pinned flag instead of treating it as truthy', async () => {

@@ -31,10 +31,12 @@ import { cognitionWithActive } from './memory.ts'
 export const REFLECTION_PRESET_ID = 'dot-reflection'
 /** The reflection-only submission tool. Not part of dot's public tools. */
 export const REFLECTION_SUBMIT_TOOL = 'dot_reflection_submit'
+/** The reflection-only cognition search tool. */
+export const REFLECTION_COGNITION_TOOL = 'dot_reflection_cognition'
 /** The reflection-only recipe proposal tool. Proposals wait for the human; nothing is applied here. */
 export const REFLECTION_PROPOSE_TOOL = 'dot_reflection_recipe_propose'
 /** Names the reflection agent scope may see: its own tools only. */
-export const REFLECTION_ALLOW = [TOOL.searchHistory, TOOL.readHistory, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL] as const
+export const REFLECTION_ALLOW = [TOOL.searchHistory, TOOL.readHistory, REFLECTION_COGNITION_TOOL, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL] as const
 
 /** One reflection pass runs at most this long before it is treated as failed. */
 export const REFLECTION_TIMEOUT_MS = 10 * 60_000
@@ -53,7 +55,7 @@ export const REFLECTION_INSTRUCTIONS = [
   `Inspect actual messages via ${TOOL.searchHistory} and ${TOOL.readHistory} before changing anything; trust the recorded transcript over assumptions.`,
   `You may change only [cognition], by calling ${REFLECTION_SUBMIT_TOOL} once with a list of entry operations. Never add, remove, or reword [agreements]: agreements are the human's exact standing rules and only the human edits them.`,
   'When any [agreements] entries appear outdated or mutually contradictory, summarize the issue briefly in agreementNotes so dot can raise it with the human next time. Never ask the human directly.',
-  'Keep [cognition] as short, self-contained entries in two areas: (1) what she understands about the human and how best to collaborate with them, and (2) what she understands about herself — preferences formed here, shared jokes, and what they have accomplished together. Keep each entry to one point in a sentence or two, and the whole list short enough to read at a glance. Exclude transient task details, one-off status notes, or facts easily retrieved from history.',
+  'Keep [cognition] as short, self-contained entries in two areas: (1) what she understands about the human and how best to collaborate with them, and (2) what she understands about herself — preferences formed here, shared jokes, and what they have accomplished together. Keep each entry to one point in a sentence or two, under 400 characters, and the whole list short enough to read at a glance. Exclude transient task details, one-off status notes, or facts easily retrieved from history.',
   'Confirm an entry only when the record since the last pass shows it still holds: pinned and recently confirmed entries are the ones dot sees. Update or merge existing entries instead of adding near-duplicates, and remove entries the record shows no longer hold. Remove or correct any entry that contradicts [agreements] or a later observation; never keep two entries that disagree.',
 ].join('\n')
 
@@ -89,12 +91,25 @@ export function reflectionDue(input: ReflectionGate): boolean {
   return true
 }
 
+export const REFLECTION_DORMANT_LISTED = 20
+
+/** One cognition row in the reflection prompt and search output: id, prompt state, confirmation date, text. */
+export function reflectionCognitionLine(entry: CognitionEntry & { readonly active: boolean }): string {
+  return `- ${entry.id} · ${entry.pinned === true ? 'pinned' : entry.active ? 'active' : 'dormant'} · ${new Date(entry.seenAt).toISOString().slice(0, 10)} · ${entry.text}`
+}
+
 /** The private instruction the runner hands the reflection session. */
 export function buildReflectionInstruction(input: { readonly agreements: readonly AgreementEntry[]; readonly cognition: readonly CognitionEntry[]; readonly limit: number; readonly lastReflectedAt?: number; readonly now: number; readonly recipes?: string; readonly sessions?: readonly { readonly sessionId: string; readonly what: string }[] }): string {
   const since = input.lastReflectedAt !== undefined ? new Date(input.lastReflectedAt).toISOString() : 'the beginning'
   const agreements = input.agreements.length > 0 ? input.agreements.map(entry => `- ${entry.text}`).join('\n') : '(none yet)'
-  const cognition = input.cognition.length > 0
-    ? cognitionWithActive(input.cognition, input.limit).map(entry => `- ${entry.id} · ${entry.pinned === true ? 'pinned' : entry.active ? 'active' : 'dormant'} · ${new Date(entry.seenAt).toISOString().slice(0, 10)} · ${entry.text}`).join('\n')
+  const rankedCognition = cognitionWithActive(input.cognition, input.limit)
+  const promptCognition = rankedCognition.filter(entry => entry.active)
+  const dormantCognition = rankedCognition.filter(entry => !entry.active)
+  const listedDormant = dormantCognition.slice(0, REFLECTION_DORMANT_LISTED)
+  const omittedDormant = dormantCognition.length - listedDormant.length
+  const cognitionRows = [...promptCognition, ...listedDormant]
+  const cognition = cognitionRows.length > 0
+    ? cognitionRows.map(reflectionCognitionLine).join('\n')
     : '(none yet)'
   return [
     "Run dot's private background reflection pass now. The human is not present; do not write a chat reply.",
@@ -112,6 +127,7 @@ export function buildReflectionInstruction(input: { readonly agreements: readonl
     '',
     "[cognition] entries (id · state · last confirmed · text; dormant entries are stored but not in dot's prompt):",
     cognition,
+    ...(omittedDormant > 0 ? [`(${omittedDormant} older dormant entries are not listed; search them with ${REFLECTION_COGNITION_TOOL} before adding an entry that may already exist, and to merge or remove old ones.)`] : []),
     '',
     `Call ${REFLECTION_SUBMIT_TOOL} exactly once with ops for the changes the record supports — confirm, update, add, or remove; merge two entries by updating one and removing the other in the same call — plus agreementNotes when needed.`,
     'Check [agreements] for stale or conflicting entries; if you find any, pass a brief note in agreementNotes on the same call so dot can surface it to the human next turn. Never edit [agreements] yourself.',
@@ -299,6 +315,7 @@ export class ReflectionRunner {
 interface ReflectionDotService {
   searchHistory(input: { query: string; sessionId?: string; scope?: string; tools?: boolean; limit?: number; since?: string; signal?: AbortSignal }): Promise<string>
   readHistory(input: { sessionId: string; seq?: number; before?: number; after?: number; tools?: boolean }): Promise<string>
+  reflectionCognitionSearch(input: { query?: string; offset?: number }): Promise<string>
   reflectionSubmit(ops: string, agreementNotes: string | undefined, sessionId: string): Promise<string>
 }
 
@@ -358,7 +375,7 @@ export function apply(ctx: Context): void {
   const dot = () => host[SERVICE_NAME]
   // Execution gate only; visibility is restricted on the agent scope in
   // setupFor, so only the three tools registered below may run here.
-  gateToolExecution(ctx, [TOOL.searchHistory, TOOL.readHistory, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL])
+  gateToolExecution(ctx, [TOOL.searchHistory, TOOL.readHistory, REFLECTION_COGNITION_TOOL, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL])
   const tool = (definition: ToolInput, readOnly = false) => {
     const made = (defineTool as unknown as (input: ToolInput) => Record<string, unknown>)(definition)
     ctx.effect(() => host.tools.register(readOnly ? { ...made, hostEffect: 'read-only' as const } : made))
@@ -419,6 +436,26 @@ export function apply(ctx: Context): void {
       })
     }),
     presentCall: () => ({ card: 'generic', title: 'Read history', kind: 'other' }),
+  }, true)
+
+  // ── dot_reflection_cognition (read-only) ───────────────────────────────
+  tool({
+    name: REFLECTION_COGNITION_TOOL,
+    description: 'Search all stored cognition entries (pinned, active and dormant) by keywords, 20 per page, with the ids dot_reflection_submit ops need.',
+    parameters: {
+      query: { type: 'string', description: 'Optional keywords; every whitespace-separated word must appear, case-insensitive.' },
+      offset: { type: 'integer', description: 'Zero-based starting offset for paging (default 0).' },
+    },
+    output: TEXT_OUTPUT,
+    isConcurrencySafe: () => false,
+    execute: (args: unknown) => run(() => {
+      const offset = num(args, 'offset')
+      return dot().reflectionCognitionSearch({
+        ...str(args, 'query') !== undefined ? { query: str(args, 'query')! } : {},
+        ...offset === undefined ? {} : { offset },
+      })
+    }),
+    presentCall: () => ({ card: 'generic', title: 'Search cognition', kind: 'other' }),
   }, true)
 
   // ── dot_reflection_submit (the only write, cognition only) ─────────────

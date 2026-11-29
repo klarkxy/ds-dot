@@ -42,6 +42,13 @@ describe('reasonAfterTurn', () => {
     expect(reasonAfterTurn({ usedTokens: 70 })).toBeUndefined()
     expect(reasonAfterTurn({})).toBeUndefined()
   })
+
+  it('does not roll over when the fixed prompt is already half the line', () => {
+    const blocked = { usedTokens: 80, rolloverAt: 70, breakdown: { system: 30, tools: 5, messages: 45 } }
+    expect(reasonAfterTurn(blocked)).toBeUndefined()
+    expect(reasonAfterTurn({ ...blocked, breakdown: { system: 20, tools: 10, messages: 50 } })).toBe('context-full')
+    expect(reasonAfterTurn({ usedTokens: 80, rolloverAt: 70 })).toBe('context-full')
+  })
 })
 
 describe('openingText', () => {

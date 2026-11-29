@@ -294,6 +294,16 @@ describe('reflection ops', () => {
     expect(next.map(entry => entry.id)).toEqual(['c1', 'c5'])
   })
 
+  it('bounds reflection add and update text at 400 normalized characters', () => {
+    const full = 'x'.repeat(400)
+    const over = 'x'.repeat(401)
+    expect(parseCognitionOps(JSON.stringify([{ op: 'add', text: full }]))[0]).toMatchObject({ op: 'add', text: full })
+    expect(parseCognitionOps(JSON.stringify([{ op: 'update', id: 'c1', text: full }]))[0]).toMatchObject({ op: 'update', text: full })
+    expect(() => parseCognitionOps(JSON.stringify([{ op: 'add', text: over }]))).toThrowError(expect.objectContaining({ code: 'dot/invalid' }))
+    expect(() => parseCognitionOps(JSON.stringify([{ op: 'add', text: over }]))).toThrow(/under 400 characters \(this one has 401\)/)
+    expect(() => parseCognitionOps(JSON.stringify([{ op: 'update', id: 'c1', text: over }]))).toThrowError(expect.objectContaining({ code: 'dot/invalid' }))
+  })
+
   it('validates everything first: a bad op drops the whole set', () => {
     const base = [cognition('c1', 'one', 1, 3), cognition('c2', 'two', 2, 4, true)]
     // Pinned entries can only be confirmed.

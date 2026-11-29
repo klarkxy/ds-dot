@@ -557,7 +557,7 @@ export function apply(ctx: Context): void {
     description: 'Inspect or change your [cognition]: your durable understanding of the human (workflow preferences, habits) and of yourself (formed preferences, shared jokes, accomplishments together). action=list searches (optional query) and pages (offset, limit) through all stored entries, including dormant ones outside the prompt. action=add records a new entry; action=update replaces the entry that match identifies; action=remove deletes it. Keep each entry to one self-contained point, update an existing entry instead of adding a near-duplicate, never record transient task status, and remember [agreements] always take precedence. Pinned entries belong to the human: you cannot update or remove them. Updates take effect in the prompt prefix on the next segment.',
     parameters: {
       action: { type: 'string', enum: ['list', 'add', 'update', 'remove'], required: true, description: 'Operation: list, add, update, or remove.' },
-      text: { type: 'string', description: 'add/update: the entry text, one self-contained point.' },
+      text: { type: 'string', description: 'add/update: the entry text, one self-contained point under 400 characters.' },
       match: { type: 'string', description: 'update/remove: the exact entry text or a unique substring of it.' },
       query: { type: 'string', description: 'list: optional search text (case-insensitive words) to filter stored entries, including dormant ones.' },
       offset: { type: 'integer', description: 'list: zero-based starting offset for paging (default 0).' },

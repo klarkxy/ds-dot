@@ -52,18 +52,18 @@ import { ACCEPTED_DELIVERY_HINT, IDLE_SILENCE_HINT } from './task-hints.ts'
 import { AutoUpdater, type PluginManagerLike, type UpdateStatus } from './auto-update.ts'
 import { DOT_TRACE, emitDotTrace, type DotTraceInput } from './trace.ts'
 import type { RunAccess, RunKind, ChangePriority, TaskLink } from './contracts.ts'
-import { KnowledgeError, agreementEntriesFromText, agreementNotesBlock, agreementsSection, applyAgreementEdit, applyCognitionEdit, applyCognitionOps, cognitionSection, cognitionWithActive, filterCognitionEntries, matchEntry, normalizeEntry, parseCognitionOps, parseKnowledgeEdit, sameEntries } from './memory.ts'
+import { KnowledgeError, agreementEntriesFromText, agreementNotesBlock, agreementsSection, applyAgreementEdit, applyCognitionEdit, applyCognitionOps, checkModelEntryLength, cognitionSection, cognitionWithActive, filterCognitionEntries, matchEntry, normalizeEntry, parseCognitionOps, parseKnowledgeEdit, sameEntries } from './memory.ts'
 import { COGNITION_PROMPT_ENTRIES_DEFAULT, type AgreementEntry, type CognitionEntry, type KnowledgeEdit } from './contracts.ts'
 import { deliverPeer, guardRunWriteTool, PeerLedger, refreshChildSeals, sealChildSession, type PeerSendInput } from './peer.ts'
 import { PendingHub, type PendingAnswer } from './pending.ts'
 import { personaSection } from './persona.ts'
 import { goalRequirements, mergedRecipeBody, mergeRecipeOutcomes, recipeBody, recipeBodyAt, recipeRequirements, recipeRevisionStats, recipeStatsLine, recipeVersionAt, requirementsFollowGoal, reviseRecipe as reviseRecipeRecord, sameRecipeBody, upsertRecipeOutcome, type LiveRecipeChange } from './recipes.ts'
-import { ReflectionRunner } from './reflection.ts'
+import { ReflectionRunner, reflectionCognitionLine } from './reflection.ts'
 import { ReminderClock } from './reminders.ts'
 import { routeRequest } from './rules.ts'
 import { ScheduleInputError, describeTiming, onceDelivered, scheduleLines, type ScheduleInput } from './schedule.ts'
 import { KEEPALIVE_MAX_PINGS, cacheTtlMinutes, defaultCacheTtl, keepaliveIntervalMs } from './keepalive.ts'
-import { EMPTY_CAPABILITIES_SIGNATURE, IDLE_MIN_TOKENS, openingText, reasonAfterTurn, reasonBeforeDelivery, type Segment } from './segments.ts'
+import { EMPTY_CAPABILITIES_SIGNATURE, IDLE_MIN_TOKENS, openingText, reasonAfterTurn, reasonBeforeDelivery, rolloverBlocked, type Segment } from './segments.ts'
 import { parseInboxRecord } from './storage.ts'
 import type { DotStore } from './store.ts'
 import { factoryResetArchiveIds, factoryResetCounts, factoryResetStopGap, factoryResetTokenError, issueFactoryResetToken, type FactoryResetStopEvidence } from './factory-reset.ts'
@@ -252,6 +252,7 @@ export class DotService {
   /** Changes to the agreements and cognition run one at a time, so two never start from the same text. */
   private knowledgeLane: Promise<unknown> = Promise.resolve()
   private requestedSegment?: { focus?: string }
+  private rolloverBlockedWarnedSession?: string
   /** Core values this process started with, used only until a delivered update establishes the acknowledged baseline. */
   private readonly startupCoreSettings: DotCoreSettingsSnapshot
   private acknowledgedCoreSettings?: DotCoreSettingsSnapshot
@@ -1428,8 +1429,14 @@ export class DotService {
       const latest = transcriptRows(events).filter(row => row.role === 'dot').at(-1)
       if (latest) await this.store.noteConversation(latest.at, true)
       const requested = this.requestedSegment
-      const reason: RolloverReason | undefined = requested ? 'dot-requested' : reasonAfterTurn(await this.host.dotContext(sessionId))
+      const view = await this.host.dotContext(sessionId)
+      const reason: RolloverReason | undefined = requested ? 'dot-requested' : reasonAfterTurn(view)
       if (!reason) {
+        if (!requested && rolloverBlocked(view) && this.rolloverBlockedWarnedSession !== sessionId) {
+          this.rolloverBlockedWarnedSession = sessionId
+          const fixed = view.breakdown!.system + view.breakdown!.tools
+          this.options.log?.(`dsh-dot: rollover skipped for ${sessionId}: the fixed prompt (${fixed} tokens) is at least half of the rollover line (${view.rolloverAt}); trim [agreements] or pinned cognition`)
+        }
         this.armKeepalive(sessionId, this.repliedInEvents(events).replied)
         return
       }
@@ -3244,7 +3251,10 @@ export class DotService {
     return this.withKnowledge(async () => {
       const before = this.store.cognitionEntries
       let after: readonly CognitionEntry[]
-      try { after = applyCognitionEdit(before, { op: 'add', text }, this.now(), () => this.store.nextKnowledgeId('c')) } catch (error) {
+      try {
+        checkModelEntryLength(text)
+        after = applyCognitionEdit(before, { op: 'add', text }, this.now(), () => this.store.nextKnowledgeId('c'))
+      } catch (error) {
         throw this.knowledgeError(error)
       }
       if (sameEntries(after, before)) return 'That is already in your cognition.'
@@ -3267,7 +3277,10 @@ export class DotService {
       }
       if (target.pinned === true) throw new DotError('dot/pinned', `"${target.text}" is pinned by the human; only the human can change it`)
       let after: readonly CognitionEntry[]
-      try { after = applyCognitionEdit(before, { op: 'edit', id: target.id, text }, this.now(), () => this.store.nextKnowledgeId('c')) } catch (error) {
+      try {
+        checkModelEntryLength(text)
+        after = applyCognitionEdit(before, { op: 'edit', id: target.id, text }, this.now(), () => this.store.nextKnowledgeId('c'))
+      } catch (error) {
         throw this.knowledgeError(error)
       }
       await this.store.setCognitionEntries(after, this.now())
@@ -3313,6 +3326,28 @@ export class DotService {
       ? `Matching cognition entries for "${query}" (${start}–${end} of ${matched.length}; ${ranked.length} total)`
       : `Cognition entries (${start}–${end} of ${matched.length}; prompt limit ${this.cognitionPromptEntries})`
     const lines = page.map(entry => `- [${entry.pinned === true ? 'pinned' : entry.active ? 'active' : 'dormant'}] ${entry.text}`)
+    const next = offset + page.length < matched.length ? `\nMore entries remain; pass offset=${offset + page.length} to continue.` : ''
+    return `${scope}:\n${lines.join('\n')}${next}`
+  }
+
+  /** The reflection pass searches every stored cognition entry, twenty per page, with ids for its ops. */
+  async reflectionCognitionSearch(input: { readonly query?: string; readonly offset?: number }): Promise<string> {
+    const ranked = cognitionWithActive(this.store.cognitionEntries, this.cognitionPromptEntries)
+    if (ranked.length === 0) return 'No cognition entries yet.'
+    const query = input.query === undefined ? undefined : normalizeEntry(input.query)
+    const matched = filterCognitionEntries(ranked, query)
+    if (matched.length === 0) return `No cognition entries match "${query}" (${ranked.length} stored).`
+    const rawOffset = input.offset ?? 0
+    if (!Number.isFinite(rawOffset) || rawOffset < 0) throw new DotError('dot/invalid', 'offset must be a non-negative integer')
+    const offset = Math.trunc(rawOffset)
+    const page = matched.slice(offset, offset + 20)
+    if (page.length === 0) return `No cognition entries at offset ${offset} (${matched.length} matched).`
+    const start = offset + 1
+    const end = offset + page.length
+    const scope = query
+      ? `Cognition entries matching "${query}" (${start}–${end} of ${matched.length})`
+      : `Cognition entries (${start}–${end} of ${matched.length})`
+    const lines = page.map(reflectionCognitionLine)
     const next = offset + page.length < matched.length ? `\nMore entries remain; pass offset=${offset + page.length} to continue.` : ''
     return `${scope}:\n${lines.join('\n')}${next}`
   }

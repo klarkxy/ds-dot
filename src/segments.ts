@@ -87,8 +87,14 @@ export function reasonBeforeDelivery(check: DeliveryCheck): RolloverReason | und
   return undefined
 }
 
+/** A fresh segment would start at least half full, so rolling over cannot relieve it; the preset's in-place compaction handles growth instead. */
+export function rolloverBlocked(check: { readonly usedTokens?: number; readonly rolloverAt?: number; readonly breakdown?: { readonly system: number; readonly tools: number; readonly messages: number } }): boolean {
+  return check.breakdown !== undefined && check.rolloverAt !== undefined && check.breakdown.system + check.breakdown.tools >= check.rolloverAt / 2
+}
+
 /** Checked when dot's turn has ended. */
-export function reasonAfterTurn(check: { readonly usedTokens?: number; readonly rolloverAt?: number }): RolloverReason | undefined {
+export function reasonAfterTurn(check: { readonly usedTokens?: number; readonly rolloverAt?: number; readonly breakdown?: { readonly system: number; readonly tools: number; readonly messages: number } }): RolloverReason | undefined {
+  if (rolloverBlocked(check)) return undefined
   return check.usedTokens !== undefined && check.rolloverAt !== undefined && check.usedTokens >= check.rolloverAt ? 'context-full' : undefined
 }
 

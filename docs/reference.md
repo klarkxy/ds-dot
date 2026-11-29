@@ -56,7 +56,7 @@ The MCP server section of **Settings → Tools** connects remote MCP servers tha
 - **Recommended catalog:** GitHub (`https://api.githubcopilot.com/mcp/readonly`), DeepWiki, Context7, Exa, Microsoft Learn, Cloudflare Docs, Hugging Face.
 - **GitHub token:** needs a [fine-grained PAT](https://github.com/settings/personal-access-tokens/new) with read-only access — Contents, Issues, Pull requests, Actions, Metadata. Tokens are stored in the host credential store (`DOT_MCP_<NAME>_TOKEN`) and never echoed back.
 - **Custom servers:** name plus URL with an optional token. Remote (streamable-http) endpoints only: `https` everywhere, `http` allowed for loopback addresses. No stdio/command entries — a browser panel must not define commands to spawn — and no OAuth flow (DSH has none), so token-auth and no-auth servers only.
-- Servers stay configured across restarts; a factory reset removes them together with their `DOT_MCP_*` credentials.
+- Servers stay configured across restarts; a factory reset removes them together with their `DOT_MCP_*` credentials. Credentials are removed before Dorothy's records are cleared, so a failed reset can retry them; any ref the host credential store refuses to remove is listed after the reset for manual cleanup.
 
 ---
 

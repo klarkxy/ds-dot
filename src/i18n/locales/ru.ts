@@ -288,6 +288,7 @@ const ruUi: UiText = {
   sFactoryCancel: 'Отмена',
   sFactoryBusy: 'Восстановление…',
   sFactoryDone: 'Заводские настройки восстановлены.',
+  sFactoryCredentialsRetained: 'Следующие учётные данные MCP не удалось удалить из хранилища учётных данных хоста; удалите их вручную:',
   sFactoryFailed: 'Не удалось сбросить: ',
   sFactoryScope: 'Будет очищено',
   sFactoryTasks: 'Отслеживаемых сеансов: {n}',

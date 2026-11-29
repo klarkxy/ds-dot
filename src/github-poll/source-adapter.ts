@@ -138,12 +138,6 @@ export class GithubPollSourceAdapter {
 
     // User-stopped runs receive ZERO subsequent messages; finished/active classification
     // still decides whether a thread follow-up is worth inboxing at all.
-    const inlineSpill = formatInlineAndSpill({
-      event,
-      ...(ctx.rawBody !== undefined ? { rawBody: ctx.rawBody } : {}),
-      ...(ctx.directContext !== undefined ? { directContext: ctx.directContext } : {}),
-      homeDir: this.deps.homeDir,
-    })
 
     // PR merged/closed settlement (from poll)
     let closureNotifiedChanges: readonly string[] = []
@@ -179,6 +173,12 @@ export class GithubPollSourceAdapter {
     const shouldSubmitInbox = (admission === 'inbox' || contextOnlySubmits) && (!threadOnlyHasUserStoppedRuns || Boolean(closureMatch))
 
     if (shouldSubmitInbox) {
+      const inlineSpill = formatInlineAndSpill({
+        event,
+        ...(ctx.rawBody !== undefined ? { rawBody: ctx.rawBody } : {}),
+        ...(ctx.directContext !== undefined ? { directContext: ctx.directContext } : {}),
+        homeDir: this.deps.homeDir,
+      })
       const readTag = inlineSpill.spillRelPath ? ` [read: ${inlineSpill.spillRelPath}]` : ''
       const tags = readTag
       let summary: string

@@ -288,6 +288,7 @@ const deUi: UiText = {
   sFactoryCancel: 'Abbrechen',
   sFactoryBusy: 'Wird wiederhergestellt…',
   sFactoryDone: 'Werkseinstellungen wiederhergestellt.',
+  sFactoryCredentialsRetained: 'Die folgenden MCP-Anmeldedaten konnten nicht aus dem Anmeldeinformationsspeicher des Hosts entfernt werden; bitte manuell entfernen:',
   sFactoryFailed: 'Zurücksetzen fehlgeschlagen: ',
   sFactoryScope: 'Wird gelöscht',
   sFactoryTasks: '{n} verfolgte Sitzung(en)',

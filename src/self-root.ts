@@ -310,7 +310,7 @@ export function runSelfBuild(root: string, command: string, signal?: AbortSignal
       signal.addEventListener('abort', onAbort, { once: true })
     }
     child.on('error', error => finish(false, `\n${error instanceof Error ? error.message : String(error)}`))
-    child.on('exit', (code, killSignal) => {
+    child.on('close', (code, killSignal) => {
       if (settled) return
       settled = true
       clearTimeout(timer)

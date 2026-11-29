@@ -288,6 +288,7 @@ const esUi: UiText = {
   sFactoryCancel: 'Cancelar',
   sFactoryBusy: 'Restaurando…',
   sFactoryDone: 'Ajustes de fábrica restaurados.',
+  sFactoryCredentialsRetained: 'Las siguientes credenciales MCP no se pudieron eliminar del almacén de credenciales del host; elimínelas manualmente:',
   sFactoryFailed: 'Error al restablecer: ',
   sFactoryScope: 'Se borrará',
   sFactoryTasks: '{n} sesión(es) seguida(s)',

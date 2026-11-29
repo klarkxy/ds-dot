@@ -289,6 +289,7 @@ const enUi: UiText = {
   sFactoryCancel: 'Cancel',
   sFactoryBusy: 'Restoring…',
   sFactoryDone: 'Factory settings restored.',
+  sFactoryCredentialsRetained: 'These MCP credentials could not be removed from the host credential store; remove them manually:',
   sFactoryFailed: 'Reset failed: ',
   sFactoryScope: 'Will clear',
   sFactoryTasks: '{n} tracked session(s)',

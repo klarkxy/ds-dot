@@ -420,15 +420,16 @@ function FactoryResetField({ locale, api, onSaved }: { locale: CopyLocale; api: 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [done, setDone] = useState('')
+  const [notice, setNotice] = useState('')
   const load = () => {
-    setBusy(true); setError(''); setDone('')
+    setBusy(true); setError(''); setDone(''); setNotice('')
     api.previewFactoryReset!().then(next => { setPreview(next); setBusy(false) }, failure => {
       setError(failure instanceof Error ? failure.message : String(failure)); setBusy(false)
     })
   }
   const confirm = () => {
     if (!preview) return
-    setBusy(true); setError('')
+    setBusy(true); setError(''); setNotice('')
     api.confirmFactoryReset!(preview.token).then(result => {
       setPreview(undefined)
       if (result.archiveFailed.length > 0) {
@@ -436,6 +437,9 @@ function FactoryResetField({ locale, api, onSaved }: { locale: CopyLocale; api: 
         setError(result.archiveFailed.map(row => `${row.sessionId}: ${row.message}`).join('\n'))
       } else {
         setDone(t(locale, 'sFactoryDone'))
+        if (result.credentialsRetained?.length) {
+          setNotice(`${t(locale, 'sFactoryCredentialsRetained')} ${result.credentialsRetained.join(', ')}`)
+        }
       }
       setBusy(false)
       api.settings(new AbortController().signal).then(onSaved, () => {})
@@ -465,12 +469,13 @@ function FactoryResetField({ locale, api, onSaved }: { locale: CopyLocale; api: 
           </div>
           <div className="dsh-ui-actions">
             <Button variant="primary" size="sm" className="dsh-dot-danger" disabled={busy} onClick={confirm}>{busy ? t(locale, 'sFactoryBusy') : t(locale, 'sFactoryConfirm')}</Button>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setPreview(undefined); setError(''); setDone('') }}>{t(locale, 'sFactoryCancel')}</Button>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setPreview(undefined); setError(''); setDone(''); setNotice('') }}>{t(locale, 'sFactoryCancel')}</Button>
           </div>
         </>
       ) : null}
       {error ? <div className="dsh-ui-error" role="alert">{t(locale, 'sFactoryFailed')}{error}</div> : null}
       {done ? <div className="dsh-ui-notice" role="status">{done}</div> : null}
+      {notice ? <div className="dsh-ui-help dsh-ui-warn" role="status">{notice}</div> : null}
     </div>
   )
 }

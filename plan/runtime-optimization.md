@@ -15,7 +15,6 @@ Issue 是问题记录，不是实现真相；动手前仍以代码、host 行为
 
 ### 1. #110 剩余存储 / 记忆正确性
 
-- crash-safe prune ordering / tombstones：保证 WorkBook restore 永远不会因为半写入顺序而锁死。
 - 把 cards、pastSegments、cognition history 等大部头从 `state/current` 拆出。
 - 单一 domain-wide serialized persistence queue，加幂等跨表 replay；不能假装共享队列本身就是跨表事务。
 - dormant entries 的总 prompt/token budget 与检索策略。

@@ -194,7 +194,7 @@ function fakeHost() {
   }
 }
 
-function setup(settings?: Partial<DotSettings>, trace?: { info: (event: string, message: string, context?: Record<string, unknown>) => boolean; debug: (event: string, message: string, context?: Record<string, unknown>) => boolean; warn: (event: string, message: string, error?: unknown, context?: Record<string, unknown>) => boolean }, homeDir = join(tmpdir(), 'dsh-dot-spec'), extra: { pluginManager?: () => unknown; git?: typeof runGit; capabilities?: unknown; cognitionPromptEntries?: number; selfInstall?: { readonly root: string; readonly mode: 'linked' | 'installed' }; selfBuild?: (root: string, signal?: AbortSignal) => Promise<{ readonly ok: boolean; readonly output: string }>; get?: (name: string) => unknown; backgroundLimitMs?: number } = {}) {
+function setup(settings?: Partial<DotSettings>, trace?: { info: (event: string, message: string, context?: Record<string, unknown>) => boolean; debug: (event: string, message: string, context?: Record<string, unknown>) => boolean; warn: (event: string, message: string, error?: unknown, context?: Record<string, unknown>) => boolean }, homeDir = join(tmpdir(), 'dsh-dot-spec'), extra: { pluginManager?: () => unknown; git?: typeof runGit; capabilities?: unknown; cognitionPromptEntries?: number; selfInstall?: { readonly root: string; readonly mode: 'linked' | 'installed' }; selfBuild?: (root: string, signal?: AbortSignal) => Promise<{ readonly ok: boolean; readonly output: string }>; get?: (name: string) => unknown; backgroundLimitMs?: number; credentials?: { describe?(ref: string): Promise<{ readonly configured: boolean; readonly masked?: string } | undefined>; unset?(ref: string): Promise<unknown> }; log?: (message: string) => void } = {}) {
   const fake = fakeHost()
   const clock = manualTimer()
   const store = new DotStore(undefined)
@@ -205,7 +205,7 @@ function setup(settings?: Partial<DotSettings>, trace?: { info: (event: string, 
   // A fresh install defaults to tracked; see DEFAULT_SETTINGS.
   void store.setSettings({ ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0, autoUpdate: false, scope: 'all', ...settings })
   let at = 1000
-  const service = new DotService({ host: fake.host, store, homeDir, approvalGraceMs: 0, timer: clock.timer, now: () => at, ...(trace ? { trace } : {}), ...(extra.pluginManager ? { pluginManager: extra.pluginManager } : {}), ...(extra.git ? { git: extra.git } : {}), ...(extra.capabilities !== undefined ? { capabilities: extra.capabilities as never } : {}), ...(extra.cognitionPromptEntries !== undefined ? { cognitionPromptEntries: extra.cognitionPromptEntries } : {}), ...(extra.selfInstall ? { selfInstall: extra.selfInstall } : {}), ...(extra.selfBuild ? { selfBuild: extra.selfBuild } : {}), ...(extra.get ? { get: extra.get } : {}), ...(extra.backgroundLimitMs !== undefined ? { backgroundLimitMs: extra.backgroundLimitMs } : {}) })
+  const service = new DotService({ host: fake.host, store, homeDir, approvalGraceMs: 0, timer: clock.timer, now: () => at, ...(trace ? { trace } : {}), ...(extra.pluginManager ? { pluginManager: extra.pluginManager } : {}), ...(extra.git ? { git: extra.git } : {}), ...(extra.capabilities !== undefined ? { capabilities: extra.capabilities as never } : {}), ...(extra.cognitionPromptEntries !== undefined ? { cognitionPromptEntries: extra.cognitionPromptEntries } : {}), ...(extra.selfInstall ? { selfInstall: extra.selfInstall } : {}), ...(extra.selfBuild ? { selfBuild: extra.selfBuild } : {}), ...(extra.get ? { get: extra.get } : {}), ...(extra.backgroundLimitMs !== undefined ? { backgroundLimitMs: extra.backgroundLimitMs } : {}), ...(extra.credentials ? { credentials: extra.credentials } : {}), ...(extra.log ? { log: extra.log } : {}) })
   return { ...fake, ...clock, store, service, advance: (ms: number) => { at += ms } }
 }
 
@@ -3768,6 +3768,131 @@ describe('factory reset', () => {
     expect(h.store.settings.approvals).toBe(DEFAULT_SETTINGS.approvals)
     expect(h.store.dotSessionId).toBeTruthy()
     expect(h.store.dotSessionId).not.toBe(dot)
+  })
+
+  it('reports MCP credentials the host store refuses to remove instead of dropping them silently', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-creds-'))
+    const logs: string[] = []
+    const unsetCalls: string[] = []
+    const h = setup({
+      mcpServers: {
+        github: { url: 'https://api.githubcopilot.com/mcp/readonly', headers: { Authorization: 'Bearer ${credential:DOT_MCP_GITHUB_TOKEN}' }, enabled: true },
+        slack: { url: 'https://mcp.slack.example/mcp', headers: { Authorization: 'Bearer ${credential:DOT_MCP_SLACK_TOKEN}' }, enabled: true },
+      },
+    }, undefined, home, {
+      credentials: {
+        unset: async ref => {
+          unsetCalls.push(ref)
+          if (ref === 'DOT_MCP_SLACK_TOKEN') throw new Error('host store unavailable')
+        },
+      },
+      log: line => { logs.push(line) },
+    })
+    try {
+      await h.service.ensureDot()
+      const result = await h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+      expect(result.archiveFailed).toEqual([])
+      expect(result.credentialsRetained).toEqual(['DOT_MCP_SLACK_TOKEN'])
+      expect(unsetCalls).toEqual(expect.arrayContaining(['DOT_MCP_GITHUB_TOKEN', 'DOT_MCP_SLACK_TOKEN']))
+      expect(logs.some(line => line.includes('factory reset could not remove MCP credential DOT_MCP_SLACK_TOKEN'))).toBe(true)
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('omits credentialsRetained when every MCP credential leaves the host store', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-creds-ok-'))
+    const unsetCalls: string[] = []
+    const h = setup({
+      mcpServers: {
+        github: { url: 'https://api.githubcopilot.com/mcp/readonly', headers: { Authorization: 'Bearer ${credential:DOT_MCP_GITHUB_TOKEN}' }, enabled: true },
+      },
+    }, undefined, home, {
+      credentials: { unset: async ref => { unsetCalls.push(ref) } },
+    })
+    try {
+      await h.service.ensureDot()
+      const result = await h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+      expect(result.archiveFailed).toEqual([])
+      expect(unsetCalls).toEqual(['DOT_MCP_GITHUB_TOKEN'])
+      expect('credentialsRetained' in result).toBe(false)
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects new MCP credential writes while a factory reset is in progress', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    let releaseTracked: () => void = () => {}
+    const trackedGate = new Promise<void>(resolve => { releaseTracked = resolve })
+    const tracked = h.service.withMcpCredentialWrite(async () => { await trackedGate; return 'write-done' })
+    const reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // The reset has closed the lifecycle gate and is draining on the in-flight write.
+    await expect(h.service.withMcpCredentialWrite(async () => 'late')).rejects.toMatchObject({ code: 'dot/reset-busy' })
+    releaseTracked()
+    expect(await tracked).toBe('write-done')
+    expect((await reset).archiveFailed).toEqual([])
+    await h.service.dispose()
+  })
+
+  it('awaits an in-flight MCP credential write before the reset drops the server tokens', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-write-drain-'))
+    const order: string[] = []
+    const h = setup({
+      mcpServers: {
+        github: { url: 'https://api.githubcopilot.com/mcp/readonly', headers: { Authorization: 'Bearer ${credential:DOT_MCP_GITHUB_TOKEN}' }, enabled: true },
+      },
+    }, undefined, home, {
+      credentials: { unset: async ref => { order.push(`unset:${ref}`) } },
+    })
+    try {
+      await h.service.ensureDot()
+      let releaseWrite: () => void = () => {}
+      const writeGate = new Promise<void>(resolve => { releaseWrite = resolve })
+      const write = h.service.withMcpCredentialWrite(async () => {
+        order.push('write-start')
+        await writeGate
+        order.push('write-end')
+      })
+      const reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(order).toEqual(['write-start'])
+      releaseWrite()
+      await write
+      const result = await reset
+      expect(result.archiveFailed).toEqual([])
+      expect(order).toEqual(['write-start', 'write-end', 'unset:DOT_MCP_GITHUB_TOKEN'])
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps every MCP credential when the host offers no removal capability', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-no-unset-'))
+    const logs: string[] = []
+    const h = setup({
+      mcpServers: {
+        github: { url: 'https://api.githubcopilot.com/mcp/readonly', headers: { Authorization: 'Bearer ${credential:DOT_MCP_GITHUB_TOKEN}' }, enabled: true },
+      },
+    }, undefined, home, {
+      log: line => { logs.push(line) },
+    })
+    try {
+      await h.service.ensureDot()
+      const result = await h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+      expect(result.archiveFailed).toEqual([])
+      expect(result.credentialsRetained).toEqual(['DOT_MCP_GITHUB_TOKEN'])
+      expect(logs.some(line => line.includes('factory reset could not remove MCP credential DOT_MCP_GITHUB_TOKEN: the host credentials service is unavailable'))).toBe(true)
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   it('re-arms the daily update check when the reset restores auto-update', async () => {
@@ -7591,5 +7716,165 @@ describe('dot-worker preset selection and security hook parity', () => {
     expect(h.service.watchdogDiagnostics().watchdogStops).toBe(0)
     expect(h.service.watchdogDiagnostics().hits).toEqual([])
     await h.service.dispose()
+  })
+})
+
+describe('crash-safe prune recovery at service level', () => {
+  const copyRows = (rows: Record<string, Map<string, unknown>>) => Object.fromEntries(Object.entries(rows).map(([name, table]) => [name, Object.fromEntries([...table].map(([key, value]) => [key, structuredClone(value)]))]))
+
+  function terminalChangeSeed(changeId: string, spec: {
+    updatedAt: number
+    recipe?: { id: string; revision: number }
+    inputs: Array<{ id: string; revision: number; supersedes?: string }>
+    runs: Array<{ id: string; inputRef: string; inputRevision: number; phase: string; usage: { input: number; cacheRead: number; cacheWrite: number; output: number }; wallMs: number; artifactRef?: string }>
+    currentRevision: number
+    currentInputRef: string
+  }): Record<string, Record<string, unknown>> {
+    const inputs: Record<string, unknown> = {}
+    for (const input of spec.inputs) {
+      inputs[input.id] = {
+        id: input.id, changeId, revision: input.revision, goal: 'goal', requirements: [], steps: [],
+        ...(input.supersedes ? { supersedes: input.supersedes } : {}),
+        source: 'user', createdAt: spec.updatedAt,
+      }
+    }
+    const runs: Record<string, unknown> = {}
+    for (const run of spec.runs) {
+      runs[run.id] = {
+        id: run.id, changeId, kind: 'work', inputRevision: run.inputRevision, inputRef: run.inputRef, stepRefs: [],
+        cwd: 'H:/proj', workspaceRoot: 'H:/proj', exclusiveRoot: 'H:/proj', uncertainBoundary: false,
+        writeScope: { kind: 'paths', paths: [] },
+        baselineRefs: run.artifactRef ? [{ workspaceRoot: 'H:/proj', scopeKey: 'scope', artifactRef: run.artifactRef }] : [],
+        requestedSessionId: `sess-${run.id}`, creation: 'confirmed', deliveries: [], phase: run.phase,
+        usage: run.usage, wallMs: run.wallMs,
+        createdAt: spec.updatedAt, updatedAt: spec.updatedAt,
+      }
+    }
+    return {
+      inputs,
+      runs,
+      changes: {
+        [changeId]: {
+          id: changeId, title: changeId, cwd: 'H:/proj', baselineRefs: [],
+          currentRevision: spec.currentRevision, currentInputRef: spec.currentInputRef, control: 'cancelled', steps: [],
+          maxConcurrentRuns: 1, priority: 2,
+          ...(spec.recipe ? { recipe: spec.recipe } : {}),
+          createdAt: spec.updatedAt, updatedAt: spec.updatedAt,
+        },
+      },
+    }
+  }
+
+  it('keeps the first recipe outcome and reclaims orphan snapshots after a crash mid-prune', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-prune-crash-'))
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-dot-prune-cwd-'))
+    try {
+      const base = { ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0, autoUpdate: false, scope: 'all' as const }
+      const makeService = (domain: DotDomainHandle) => {
+        const host = fakeHost()
+        const clock = manualTimer()
+        const store = new DotStore(domain)
+        return { host, clock, store, service: new DotService({ host: host.host, store, homeDir: home, approvalGraceMs: 0, timer: clock.timer, now: () => 1000 }) }
+      }
+
+      // Recipe creation goes through the real service so the row shape is valid.
+      const seeded0 = memoryDomain()
+      const first = makeService(seeded0.domain)
+      await first.store.setSettings(base)
+      await first.service.ensureDot()
+      await first.service.manageRecipe({ action: 'save', name: 'stats', goal: 'run the pass', dir: cwd })
+
+      const seeded = copyRows(seeded0.tables)
+      const recipeId = [...seeded0.tables.recipes!.keys()][0]!
+      const victim = terminalChangeSeed('c-1', {
+        updatedAt: 10,
+        recipe: { id: recipeId, revision: 1 },
+        inputs: [
+          { id: 'input-1', revision: 1 },
+          { id: 'input-2', revision: 2, supersedes: 'input-1' },
+        ],
+        runs: [
+          { id: 'run-a', inputRef: 'input-1', inputRevision: 1, phase: 'failed', usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 8 }, wallMs: 500, artifactRef: 'base-victim' },
+          { id: 'run-b', inputRef: 'input-2', inputRevision: 2, phase: 'failed', usage: { input: 4, cacheRead: 0, cacheWrite: 0, output: 2 }, wallMs: 300 },
+        ],
+        currentRevision: 2, currentInputRef: 'input-2',
+      })
+      const second = terminalChangeSeed('c-2', {
+        updatedAt: 20,
+        inputs: [{ id: 'input-3', revision: 1 }],
+        runs: [{ id: 'run-c', inputRef: 'input-3', inputRevision: 1, phase: 'failed', usage: { input: 2, cacheRead: 0, cacheWrite: 0, output: 1 }, wallMs: 100 }],
+        currentRevision: 1, currentInputRef: 'input-3',
+      })
+      const kept = terminalChangeSeed('c-3', {
+        updatedAt: 30,
+        inputs: [{ id: 'input-4', revision: 1 }],
+        runs: [{ id: 'run-d', inputRef: 'input-4', inputRevision: 1, phase: 'stopped', usage: { input: 1, cacheRead: 0, cacheWrite: 0, output: 1 }, wallMs: 50, artifactRef: 'base-kept' }],
+        currentRevision: 1, currentInputRef: 'input-4',
+      })
+      for (const seed of [victim, second, kept]) {
+        for (const [table, rows] of Object.entries(seed)) {
+          seeded[table] = { ...seeded[table], ...rows }
+        }
+      }
+
+      for (const artifact of ['base-victim', 'base-kept']) {
+        mkdirSync(join(home, 'artifacts', artifact), { recursive: true })
+        writeFileSync(join(home, 'artifacts', artifact, 'manifest.json'), '{}')
+      }
+
+      // First prune: crash right after the parent row delete, at the first child row.
+      const crashingDomain = memoryDomain(seeded)
+      let crashKey: string | undefined = 'runs:run-a'
+      const baseTable = crashingDomain.domain.table
+      crashingDomain.domain.table = ((name: string) => {
+        const inner = baseTable(name as never)
+        return { ...inner, delete: async (key: string) => {
+          if (crashKey === `${name}:${key}`) { crashKey = undefined; throw new Error('crash mid-prune') }
+          return inner.delete(key)
+        } }
+      }) as never
+      const crashing = makeService(crashingDomain.domain)
+      const prune = crashing.service as unknown as { pruneWorkArtifactsIfNeeded(maxKeep?: number): Promise<void> }
+      // The maintenance wrapper swallows the crash; the partial deletion is the evidence.
+      await prune.pruneWorkArtifactsIfNeeded(1)
+      const midRows = copyRows(crashingDomain.tables)
+      expect((midRows.changes as Record<string, unknown>)['c-1']).toBeUndefined()
+      expect((midRows.runs as Record<string, unknown>)['run-a']).toBeDefined()
+      // The outcome was recorded before the parent row went away, with the full
+      // cross-revision failed rounds and the captured tokens.
+      const firstOutcomes = Object.values(midRows.recipes ?? {}) as Array<{ outcomes?: Array<Record<string, unknown>> }>
+      expect(firstOutcomes[0]?.outcomes).toEqual([expect.objectContaining({ changeId: 'c-1', failedRounds: 2 })])
+      expect((firstOutcomes[0]?.outcomes?.[0] as { tokens?: number })?.tokens).toBeGreaterThan(0)
+
+      // Restart from the same durable rows: the victim is gone, its children are orphans.
+      const restartDomain = memoryDomain(copyRows(crashingDomain.tables))
+      const restarted = makeService(restartDomain.domain)
+      const secondPrune = restarted.service as unknown as { pruneWorkArtifactsIfNeeded(maxKeep?: number): Promise<void>; pendingArtifacts: Set<string> }
+      // A delivery snapshot saved but not yet recorded by its verification must survive the sweep.
+      mkdirSync(join(home, 'artifacts', 'sub-pending'), { recursive: true })
+      writeFileSync(join(home, 'artifacts', 'sub-pending', 'manifest.json'), '{}')
+      secondPrune.pendingArtifacts.add('sub-pending')
+      // Both remaining changes fit the keep limit, so only the orphan sweep can trigger snapshot GC.
+      await secondPrune.pruneWorkArtifactsIfNeeded(2)
+      const durable = copyRows(restartDomain.tables)
+      expect(Object.keys(durable.changes ?? {}).sort()).toEqual(['c-2', 'c-3'])
+      expect(existsSync(join(home, 'artifacts', 'sub-pending'))).toBe(true)
+      // The recipe still carries exactly one outcome: the first recording, unchanged.
+      const recipeRows = Object.values(durable.recipes ?? {}) as Array<{ outcomes?: Array<Record<string, unknown>> }>
+      expect(recipeRows[0]?.outcomes).toEqual([expect.objectContaining({ changeId: 'c-1', failedRounds: 2 })])
+      expect((recipeRows[0]?.outcomes?.[0] as { tokens?: number })?.tokens).toBeGreaterThan(0)
+      // Orphan child rows of c-1 are gone from durable storage.
+      const orphanFree = (table: string) => Object.values(durable[table] ?? {}).every(row => (row as { changeId?: string }).changeId !== 'c-1')
+      expect(orphanFree('inputs')).toBe(true)
+      expect(orphanFree('runs')).toBe(true)
+      expect(orphanFree('verifications')).toBe(true)
+      expect((durable.changes as Record<string, unknown>)['c-1']).toBeUndefined()
+      // The victim run's snapshot left disk with the sweep; the kept change's snapshot stays.
+      expect(existsSync(join(home, 'artifacts', 'base-victim'))).toBe(false)
+      expect(existsSync(join(home, 'artifacts', 'base-kept'))).toBe(true)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+      rmSync(cwd, { recursive: true, force: true })
+    }
   })
 })

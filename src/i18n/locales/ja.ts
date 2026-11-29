@@ -288,6 +288,7 @@ const jaUi: UiText = {
   sFactoryCancel: 'キャンセル',
   sFactoryBusy: 'リセット中…',
   sFactoryDone: '出荷時設定にリセットしました。',
+  sFactoryCredentialsRetained: '次の MCP 資格情報はホストの資格情報ストアから削除できませんでした。手動で削除してください：',
   sFactoryFailed: 'リセットに失敗しました：',
   sFactoryScope: '消去される内容',
   sFactoryTasks: '追跡中のセッション {n} 件',

@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
@@ -202,6 +203,111 @@ function setup(settings?: Partial<DotSettings>, trace?: { info: (event: string, 
   const service = new DotService({ host: fake.host, store, homeDir, approvalGraceMs: 0, timer: clock.timer, now: () => at, ...(trace ? { trace } : {}), ...(extra.pluginManager ? { pluginManager: extra.pluginManager } : {}), ...(extra.git ? { git: extra.git } : {}), ...(extra.capabilities !== undefined ? { capabilities: extra.capabilities as never } : {}), ...(extra.cognitionPromptEntries !== undefined ? { cognitionPromptEntries: extra.cognitionPromptEntries } : {}), ...(extra.selfInstall ? { selfInstall: extra.selfInstall } : {}), ...(extra.selfBuild ? { selfBuild: extra.selfBuild } : {}), ...(extra.get ? { get: extra.get } : {}), ...(extra.backgroundLimitMs !== undefined ? { backgroundLimitMs: extra.backgroundLimitMs } : {}) })
   return { ...fake, ...clock, store, service, advance: (ms: number) => { at += ms } }
 }
+
+describe('DotService readable roots', () => {
+  it('computes workspace, task, home, attachment, and office roots live', async () => {
+    const previousDshHome = process.env.DSH_HOME
+    const dshHome = mkdtempSync(join(tmpdir(), 'dsh-dot-dsh-home-'))
+    process.env.DSH_HOME = dshHome
+    try {
+      const home = mkdtempSync(join(tmpdir(), 'dsh-dot-home-root-'))
+      const office = mkdtempSync(join(tmpdir(), 'dsh-dot-office-root-'))
+      const h = setup({}, undefined, home, { get: name => name === 'officeKit' ? { outputDirectory: office } : undefined })
+      const workspace = mkdtempSync(join(tmpdir(), 'dsh-dot-workspace-root-'))
+      await h.host.createWorkspace(workspace, 'Workspace')
+      const changeDir = mkdtempSync(join(tmpdir(), 'dsh-dot-change-root-'))
+      const runDir = mkdtempSync(join(tmpdir(), 'dsh-dot-run-root-'))
+      const change = await h.store.work.createChange({ title: 'Read roots', cwd: changeDir, goal: 'inspect', at: 1 })
+      const reserved = await h.store.work.reserveRun({ changeId: change.id, cwd: runDir, root: { workspaceRoot: runDir }, writeScope: { kind: 'workspace-exclusive' }, at: 2 })
+      expect(reserved.ok).toBe(true)
+      const roots = h.service.readRoots()
+      expect(roots).toEqual(expect.arrayContaining([
+        workspace,
+        h.store.work.listChanges()[0]!.cwd,
+        h.store.work.listRuns()[0]!.workspaceRoot,
+        home,
+        join(dshHome, 'attachments', 'v1', 'files'),
+        office,
+      ]))
+    } finally {
+      if (previousDshHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previousDshHome
+    }
+  })
+
+  it('uses the live attachment service root for attachment reads', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-dot-custom-attachments-'))
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-home-root-'))
+    const attachments = {
+      root,
+      async saveFile(input: { data: Uint8Array; name?: string }) {
+        const hash = createHash('sha256').update(input.data).digest('hex')
+        const name = input.name?.split(/[\/]/).pop() || 'file'
+        const dir = join(root, 'files', hash.slice(0, 2), hash)
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, name), input.data)
+        return { attachmentId: hash, name, bytes: input.data.length }
+      },
+    }
+    const get = (name: string) => name === 'attachments' ? attachments : undefined
+    const bound = bindHost(get)
+    const homeRow = { id: 'home', path: home, title: HOME_TITLE, sessionCount: 0 }
+    const host = Object.assign(bound, {
+      listWorkspaces: () => [homeRow],
+      createWorkspace: async (path: string, title?: string) => path === home ? homeRow : { id: 'w2', path, title: title ?? path, sessionCount: 0 },
+    })
+    const store = new DotStore(undefined)
+    await store.setSettings({ ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0, autoUpdate: false })
+    const service = new DotService({
+      host, store, homeDir: home, approvalGraceMs: 0,
+      timer: { set: () => 1, clear() {}, now: () => 1000 },
+      now: () => 1000,
+      get,
+    })
+    try {
+      const body = 'attachment body through bindHost'
+      const ref = await host.attachFile('note.txt', Buffer.from(body).toString('base64'))
+      const target = join(root, 'files', ref.attachmentId.slice(0, 2), ref.attachmentId, ref.name)
+      expect(target.startsWith(join(root, 'files'))).toBe(true)
+      expect(readFileSync(target, 'utf8')).toBe(body)
+      await expect(service.readWorkspaceFile(undefined, target)).resolves.toContain(body)
+    } finally {
+      await service.dispose()
+      rmSync(root, { recursive: true, force: true })
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('does not let a registered workspace widen reads to the user home', async () => {
+    const h = setup({}, undefined, mkdtempSync(join(tmpdir(), 'dsh-dot-home-root-')))
+    await h.host.createWorkspace(homedir(), 'Home')
+    expect(h.service.readRoots()).not.toContain(homedir())
+    await expect(h.service.readWorkspaceFile(undefined, join(homedir(), 'dsh-dot-unreadable-notes.txt'))).rejects.toThrow(/outside/)
+
+    const nested = mkdtempSync(join(homedir(), 'dsh-dot-workspace-'))
+    try {
+      writeFileSync(join(nested, 'notes.txt'), 'nested workspace')
+      await h.host.createWorkspace(nested, 'Nested')
+      expect(h.service.readRoots()).toContain(nested)
+      await expect(h.service.readWorkspaceFile(undefined, join(nested, 'notes.txt'))).resolves.toContain('nested workspace')
+    } finally {
+      rmSync(nested, { recursive: true, force: true })
+    }
+  })
+
+  it('falls back to the DSH office output directory when the office service has none', () => {
+    const previousDshHome = process.env.DSH_HOME
+    const dshHome = mkdtempSync(join(tmpdir(), 'dsh-dot-dsh-home-'))
+    process.env.DSH_HOME = dshHome
+    try {
+      const h = setup({}, undefined, mkdtempSync(join(tmpdir(), 'dsh-dot-home-root-')), { get: name => name === 'officeKit' ? { outputDirectory: '  ' } : undefined })
+      expect(h.service.readRoots()).toContain(join(dshHome, 'office-kit', 'outputs'))
+    } finally {
+      if (previousDshHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previousDshHome
+    }
+  })
+})
 
 describe('DotService asynchronous card replies', () => {
   const shown = { title: 'Choose target', interactive: true, view: { type: 'options' as const, id: 'target', options: [{ label: 'staging' }] } }

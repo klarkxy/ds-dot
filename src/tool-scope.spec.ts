@@ -5,7 +5,7 @@ import { ToolsService, defineTool } from '@deepseek-ai/dsh-tools'
 import { describe, expect, it } from 'vitest'
 import { TOOL } from './contracts.ts'
 import { gateToolExecution, restrictInheritedTools } from './tool-scope.ts'
-import { DOT_INHERITED_ALLOW } from './tools.ts'
+import { credentialToolGuard, DIRECTORY_SEARCH_REFUSAL, DOT_INHERITED_ALLOW } from './tools.ts'
 
 function fixture() {
   const ctx = new Context()
@@ -58,6 +58,28 @@ describe('dot preset tool restrictions on the rc.3 registry', () => {
     await f.agent.dispose()
     await f.preset.dispose()
     await expect(gate('scoped_secret')).resolves.toEqual({ kind: 'allow' })
+  })
+  it('denies a granted extra when the shared guard refuses it', async () => {
+    const f = fixture()
+    gateToolExecution(f.preset.ctx, ['show_view'], async () => 'next', () => 'outside readable roots')
+    const agentKey = scopeOf(f.agent.ctx)
+    const gate = (name: string) => f.ctx.waterfall(scopeTarget(f.ctx.tools, agentKey), 'tools/pre-execute', { name } as never, async () => ({ kind: 'allow' as const }))
+    bindScopeParent(f.agentKey, f.presetKey)
+    await expect(gate('read')).resolves.toEqual({ kind: 'deny', reason: 'outside readable roots' })
+    await f.agent.dispose()
+    await f.preset.dispose()
+  })
+  it('denies glob and grep even when the capability layer grants them', async () => {
+    const f = fixture()
+    gateToolExecution(f.preset.ctx, ['show_view'], async () => 'next', exec => credentialToolGuard(exec, undefined, []))
+    const agentKey = scopeOf(f.agent.ctx)
+    const gate = (name: string) => f.ctx.waterfall(scopeTarget(f.ctx.tools, agentKey), 'tools/pre-execute', { name } as never, async () => ({ kind: 'allow' as const }))
+    bindScopeParent(f.agentKey, f.presetKey)
+    for (const name of ['glob', 'grep']) {
+      await expect(gate(name)).resolves.toEqual({ kind: 'deny', reason: DIRECTORY_SEARCH_REFUSAL })
+    }
+    await f.agent.dispose()
+    await f.preset.dispose()
   })
   it('names the host never registered are skipped, not fatal', async () => {
     const f = fixture()

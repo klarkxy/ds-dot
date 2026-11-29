@@ -298,6 +298,8 @@ export class DotService {
   private backgroundJobsSubscribedTo?: unknown
   private activeTurnOrigin: RunOrigin | undefined
   private readonly emittedClosures = new Set<string>()
+  /** Snapshots saved but not yet referenced by a committed run or verification; snapshot GC keeps them. */
+  private readonly pendingArtifacts = new Set<string>()
   readonly githubPollCursorStore: GithubPollCursorStore
   private readonly githubPollAdapter: GithubPollSourceAdapter
   private readonly githubPoller: GithubPoller
@@ -4469,7 +4471,7 @@ export class DotService {
       for (const change of terminal.slice(0, excess)) {
         for (const run of runs.filter(row => row.changeId === change.id)) await this.captureRunUsageFor(run.id)
       }
-      const { prunedChanges, keptArtifacts } = await this.store.pruneWorkHistory(maxKeep, async change => {
+      const { prunedChanges, keptArtifacts, sweptRows } = await this.store.pruneWorkHistory(maxKeep, async change => {
         // A leftover isolated worktree goes with its change; a branch carrying
         // commits stays (removeTaskWorktree only -d deletes, which git refuses
         // for unmerged work). A pruned change takes its links with it.
@@ -4491,10 +4493,10 @@ export class DotService {
           at: change.updatedAt,
         }))
       }, this.now())
-      if (prunedChanges.length > 0) {
-        pruneSnapshots(this.options.homeDir, keptArtifacts)
-        await this.checkRecipeRegressions()
-      }
+      // References are re-read right before the synchronous sweep: a snapshot
+      // saved after the prune returned is either committed by now or still pending.
+      if (prunedChanges.length > 0 || sweptRows > 0) pruneSnapshots(this.options.homeDir, new Set([...keptArtifacts, ...this.store.work.referencedArtifacts(), ...this.pendingArtifacts]))
+      if (prunedChanges.length > 0) await this.checkRecipeRegressions()
     } catch { /* best-effort background retention cleanup */ }
   }
 
@@ -4546,11 +4548,19 @@ export class DotService {
       }
     }
     const id = this.nextBaselineArtifact(run.id, this.store.work.revision)
-    saveSnapshot(join(this.options.homeDir, 'artifacts', id), files, attempt?.failOn, { root, empty: files.length === 0, exclusions })
-    return this.publishWorkBaseline(runId, this.store.work.revision, id)
+    this.pendingArtifacts.add(id)
+    try {
+      saveSnapshot(join(this.options.homeDir, 'artifacts', id), files, attempt?.failOn, { root, empty: files.length === 0, exclusions })
+      return await this.publishWorkBaseline(runId, this.store.work.revision, id)
+    } finally {
+      this.pendingArtifacts.delete(id)
+    }
   }
 
-  /** Save the current workspace as the delivery subject and name what changed against the published baselines. */
+  /**
+   * Save the current workspace as the delivery subject and name what changed against the published baselines.
+   * The snapshot stays pending (kept from GC) until the caller releases it after recording the verification.
+   */
   async captureWorkSubject(changeId: string): Promise<DeliverySubject> {
     const change = this.store.work.change(changeId)
     if (!change) throw new DotError('dot/invalid', `unknown change ${changeId}`)
@@ -4598,9 +4608,16 @@ export class DotService {
       .filter(entry => !captured.files.some(file => foldRel(file.path) === foldRel(entry.path)))
       .filter(entry => !ignoreCovered(captured.exclusions, entry.path) && !captured.exclusions.some(item => isLinkReason(item.reason) && foldRel(item.path) === foldRel(entry.path)))
       .map(entry => ({ path: entry.path, deleted: true as const }))
-    const manifest = saveSnapshot(join(this.options.homeDir, 'artifacts', id), [...captured.files, ...deleted], undefined, {
-      root, empty: captured.empty && deleted.length === 0, exclusions: captured.exclusions,
-    })
+    this.pendingArtifacts.add(id)
+    let manifest: ReturnType<typeof saveSnapshot>
+    try {
+      manifest = saveSnapshot(join(this.options.homeDir, 'artifacts', id), [...captured.files, ...deleted], undefined, {
+        root, empty: captured.empty && deleted.length === 0, exclusions: captured.exclusions,
+      })
+    } catch (error) {
+      this.pendingArtifacts.delete(id)
+      throw error
+    }
     const changes: DeliverySubject['changes'][number][] = []
     const protectedDirty: string[] = []
     for (const entry of manifest.saved) {
@@ -5403,42 +5420,47 @@ export class DotService {
       if (!('id' in held)) throw new DotError('dot/invalid', held.message)
     }
     const subject = await this.captureWorkSubject(changeId)
-    // Resolvability: the captured report must exist (one capture retry here if
-    // finish missed it), the scenario must be a filled Report bullet, and the
-    // file a change this delivery captured — deletions included.
-    for (const check of checks) for (const ref of check.evidenceRefs) {
-      const parsed = parseEvidenceRef(ref)!
-      if (parsed.kind === 'run') {
-        let report = this.readRunReport(parsed.runId)
-        if (report === undefined && (await this.captureRunReport(parsed.runId))) report = this.readRunReport(parsed.runId)
-        if (report === undefined) throw this.evidenceRefHint(changeId, ref, `no captured report for ${parsed.runId}.`)
-        if (parsed.scenario && !reportBullet(report, parsed.scenario)) throw this.evidenceRefHint(changeId, ref, `run report ${parsed.runId} has no filled "### Report" bullet for ${parsed.scenario}.`)
-      } else if (!subject.changes.some(item => foldRel(item.path) === foldRel(parsed.path))) {
-        throw this.evidenceRefHint(changeId, ref, `file ${parsed.path} is not in this delivery.`)
+    let recorded: Awaited<ReturnType<DotService['recordWorkVerification']>>
+    try {
+      // Resolvability: the captured report must exist (one capture retry here if
+      // finish missed it), the scenario must be a filled Report bullet, and the
+      // file a change this delivery captured — deletions included.
+      for (const check of checks) for (const ref of check.evidenceRefs) {
+        const parsed = parseEvidenceRef(ref)!
+        if (parsed.kind === 'run') {
+          let report = this.readRunReport(parsed.runId)
+          if (report === undefined && (await this.captureRunReport(parsed.runId))) report = this.readRunReport(parsed.runId)
+          if (report === undefined) throw this.evidenceRefHint(changeId, ref, `no captured report for ${parsed.runId}.`)
+          if (parsed.scenario && !reportBullet(report, parsed.scenario)) throw this.evidenceRefHint(changeId, ref, `run report ${parsed.runId} has no filled "### Report" bullet for ${parsed.scenario}.`)
+        } else if (!subject.changes.some(item => foldRel(item.path) === foldRel(parsed.path))) {
+          throw this.evidenceRefHint(changeId, ref, `file ${parsed.path} is not in this delivery.`)
+        }
       }
+      const writerIds = allRuns.filter(run => run.kind !== 'review' && scopeWrites(run.writeScope)).map(run => run.id)
+      const listedRuns = jsonArray(args.run_ids)?.map(item => String(item))
+      const runIds = listedRuns ?? writerIds
+      const refreshedReview = openReview ? this.store.work.run(openReview.id) : undefined
+      recorded = await this.recordWorkVerification(
+        changeId,
+        checks,
+        runIds,
+        refreshedReview
+          ? {
+              inputRef: expectedRef,
+              inputRevision: expectedRevision,
+              reviewRunId: refreshedReview.id,
+              reviewerSessionId: typeof args.session_id === 'string' ? args.session_id : refreshedReview.sessionId,
+              subject,
+            }
+          : {
+              inputRef: expectedRef,
+              inputRevision: expectedRevision,
+              subject,
+            },
+      )
+    } finally {
+      this.pendingArtifacts.delete(subject.artifactRef)
     }
-    const writerIds = allRuns.filter(run => run.kind !== 'review' && scopeWrites(run.writeScope)).map(run => run.id)
-    const listedRuns = jsonArray(args.run_ids)?.map(item => String(item))
-    const runIds = listedRuns ?? writerIds
-    const refreshedReview = openReview ? this.store.work.run(openReview.id) : undefined
-    const recorded = await this.recordWorkVerification(
-      changeId,
-      checks,
-      runIds,
-      refreshedReview
-        ? {
-            inputRef: expectedRef,
-            inputRevision: expectedRevision,
-            reviewRunId: refreshedReview.id,
-            reviewerSessionId: typeof args.session_id === 'string' ? args.session_id : refreshedReview.sessionId,
-            subject,
-          }
-        : {
-            inputRef: expectedRef,
-            inputRevision: expectedRevision,
-            subject,
-          },
-    )
     if (!('id' in recorded)) throw new DotError('dot/invalid', verifyRefusal(recorded.message))
     if (recorded.verdict !== 'accept' || !recorded.subjectKey) {
       return JSON.stringify({ id: recorded.id, verdict: recorded.verdict, inputRef: recorded.inputRef, subjectKey: recorded.subjectKey })

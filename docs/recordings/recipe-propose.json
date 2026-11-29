@@ -10,8 +10,8 @@
     "ja": "振り返りから前の版へ戻す提案"
   },
   "desc": {
-    "zh": "后台复盘时我会对照每版配方的结果，觉得旧版更合适就递个恢复建议等你决定。录屏来自旧版的自动检测，提案卡片的样子没变。",
-    "en": "During my background review I compare each revision's results and, if an older one looks better, propose restoring it for you to decide. Recorded with the earlier automatic detector; the proposal card looks the same.",
-    "ja": "裏の振り返りで版ごとの結果を見比べ、前の版のほうが良さそうなら復元を提案して判断を待ちます。録画は旧版の自動検出のものですが、提案カードの見た目は同じです。"
+    "zh": "后台复盘觉得旧版更合适时，我会递个恢复建议等你决定；录屏来自旧版自动检测，来源标签不同，审批操作不变。",
+    "en": "When my background review finds an older revision did better, I propose restoring it for you to decide; this recording shows the earlier automatic detector, so the origin tag differs but approval works the same.",
+    "ja": "裏の振り返りで前の版のほうが良いと分かれば復元を提案して判断を待ちます。録画は旧版の自動検出なので出どころのラベルは違いますが、承認の操作は同じです。"
   }
 }

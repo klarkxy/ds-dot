@@ -4,7 +4,7 @@
  * naming a retired field are dropped on load. Nothing is migrated or written
  * back; retired data is simply invisible to the current code.
  */
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -12,7 +12,10 @@ import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
 import { openCompatibleDomain } from '@klarkxy/dsh-plugin-kit/domain'
 import { STATE_KEY, dotDomain } from './storage.ts'
-import { DotStore } from './store.ts'
+import { DotStore, MAX_STORED_CARDS } from './store.ts'
+import { COGNITION_HISTORY_MAX } from './contracts.ts'
+import { MAX_PAST_SEGMENTS } from './segments.ts'
+import type { DotCardRecord } from './card-state.ts'
 import { GithubPollCursorStore } from './github-poll/cursor-store.ts'
 
 describe('old data directory', () => {
@@ -285,6 +288,59 @@ describe('old data directory', () => {
       expect(again.table('cards').get('dot-card-2')).toMatchObject({ title: 'Second card' })
       expect(again.table('cognition').get(STATE_KEY)).toEqual({ entries: cognitionLive })
       await again.close()
+    } finally {
+      await facility.closeAll()
+      await backend.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the per-record state document small after ordinary writes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dot-split-write-size-'))
+    const backend = new JsonStorageBackend(root)
+    const facility = new DomainFacility({
+      storage: { backend: { get: (name: string) => {
+        if (name !== 'json') throw new Error('unexpected backend')
+        return backend
+      } } }, logger: { error() {}, warn() {} }, emit() {},
+    } as never, { backend: 'json' })
+    const splitCard = (number: number): DotCardRecord => ({
+      id: `dot-card-${number}`,
+      number,
+      sessionId: `s${MAX_PAST_SEGMENTS}`,
+      callId: `call-${number}`,
+      title: `Card ${number} ${'x'.repeat(1100)}`,
+      view: { type: 'options' as const, id: 'choice', options: [{ label: 'A' }] },
+      expired: false,
+    })
+    try {
+      const domain = await openCompatibleDomain(spec => facility.open(spec), dotDomain)
+      const store = new DotStore(domain)
+      await store.beginSegment({ sessionId: 's0', startedAt: 0, persona: 'p' })
+      for (let index = 1; index <= MAX_PAST_SEGMENTS; index++) {
+        await store.beginSegment({ sessionId: `s${index}`, startedAt: index, persona: 'p' })
+      }
+      for (let number = 1; number <= MAX_STORED_CARDS; number++) await store.addCard(splitCard(number))
+      for (let index = 1; index <= COGNITION_HISTORY_MAX; index++) {
+        await store.setCognitionEntries([{ id: `c${index}`, text: `cognition version ${index}`, createdAt: index, updatedAt: index, seenAt: index }], index * 10)
+      }
+      await store.flush()
+
+      await store.noteConversation(123456)
+      await store.flush()
+
+      const unitDir = join(root, 'klarkxy_dsh_dot')
+      const stateSize = (await stat(join(unitDir, 'state', 'current.json'))).size
+      let splitSize = 0
+      for (const table of ['cards', 'past_segments', 'cognition', 'cognition_history']) {
+        const dir = join(unitDir, table)
+        for (const file of await readdir(dir)) {
+          if (file.endsWith('.json')) splitSize += (await stat(join(dir, file))).size
+        }
+      }
+      expect(stateSize).toBeLessThan(8 * 1024)
+      expect(splitSize).toBeGreaterThan(100 * 1024)
+      await domain.close()
     } finally {
       await facility.closeAll()
       await backend.close()

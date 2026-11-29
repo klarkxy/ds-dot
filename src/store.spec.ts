@@ -6,7 +6,7 @@ import { MAX_PAST_SEGMENTS, reasonBeforeDelivery } from './segments.ts'
 import { parseSettingProposal, STATE_KEY } from './storage.ts'
 import { DotStore, MAX_STORED_CARDS, type DotDomainHandle } from './store.ts'
 
-function fakeDomain(seed: Record<string, Record<string, unknown>> = {}) {
+function fakeDomain(seed: Record<string, Record<string, unknown>> = {}, options: { failPut?: (table: string, key: string) => boolean } = {}) {
   const tables: Record<string, Map<string, unknown>> = {
     state: new Map(Object.entries(seed.state ?? {})),
     cards: new Map(Object.entries(seed.cards ?? {})),
@@ -34,7 +34,11 @@ function fakeDomain(seed: Record<string, Record<string, unknown>> = {}) {
     table: name => ({
       entries: () => tables[name]!.entries(),
       get: key => tables[name]!.get(key),
-      put: async (key, value) => { puts.push(`${name}:${key}`); tables[name]!.set(key, value) },
+      put: async (key, value) => {
+        if (options.failPut?.(name, key)) throw new Error(`injected put failure: ${name}:${key}`)
+        puts.push(`${name}:${key}`)
+        tables[name]!.set(key, value)
+      },
       delete: async key => { puts.push(`${name}:-${key}`); return tables[name]!.delete(key) },
       update: async (key, recipe) => {
         const rows = tables[name]!
@@ -667,8 +671,8 @@ describe('DotStore split row writes', () => {
     expect(puts).toEqual([
       `cards:dot-card-${MAX_STORED_CARDS}`,
       `cards:dot-card-${MAX_STORED_CARDS + 1}`,
-      'cards:-dot-card-1',
       'state:current',
+      'cards:-dot-card-1',
     ])
   })
 
@@ -703,7 +707,7 @@ describe('DotStore split row writes', () => {
 
     await cappedStore.beginSegment(segment(`s${MAX_PAST_SEGMENTS + 1}`, MAX_PAST_SEGMENTS + 1))
 
-    expect(capped.puts).toEqual([`past_segments:s${MAX_PAST_SEGMENTS}`, 'past_segments:-s0', 'state:current'])
+    expect(capped.puts).toEqual([`past_segments:s${MAX_PAST_SEGMENTS}`, 'state:current', 'past_segments:-s0'])
   })
 
   it('setCognitionEntries writes history, cognition, then state, caps versions, and skips history for confirm-only changes', async () => {
@@ -734,7 +738,7 @@ describe('DotStore split row writes', () => {
 
     await store.setCognitionEntries([current], at)
 
-    expect(puts).toEqual([`cognition_history:${at}`, `cognition_history:-${evicted}`, 'cognition:current', 'state:current'])
+    expect(puts).toEqual([`cognition_history:${at}`, 'cognition:current', 'state:current', `cognition_history:-${evicted}`])
     puts.length = 0
 
     await store.setCognitionEntries([{ ...current, seenAt: at + 1 }], at + 10)
@@ -791,10 +795,10 @@ describe('DotStore split row writes', () => {
 
     expect(puts).toEqual([
       'cards:dot-card-1',
-      'cards:-stale',
       'past_segments:past-1',
       'cognition:current',
       'cognition_history:7',
+      'cards:-stale',
       'state:current',
     ])
     expect(tables.cards!.has('stale')).toBe(false)
@@ -804,6 +808,93 @@ describe('DotStore split row writes', () => {
     expect(tables.cognition_history!.get('7')).toEqual(legacyHistory[0])
     const row = tables.state!.get(STATE_KEY) as Record<string, unknown>
     for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) expect(row).not.toHaveProperty(key)
+  })
+
+  it('keeps legacy state keys authoritative when a migration row copy fails', async () => {
+    const legacyCard = card(1)
+    const legacyPast = { sessionId: 'past-1', startedAt: 1, endedAt: 2, reason: 'manual' as const }
+    const legacyCognition = [cognitionEntry('c1', 'live', 1)]
+    const legacyHistory = [{ at: 7, entries: [cognitionEntry('c2', 'old', 2)] }]
+    let failCognition = true
+    const { domain, tables } = fakeDomain({
+      state: { [STATE_KEY]: {
+        dotSessionId: 'dot-live',
+        cardSequence: 1,
+        knowledgeIdSeq: { a: 0, c: 2 },
+        cards: [legacyCard],
+        pastSegments: [legacyPast],
+        cognitionEntries: legacyCognition,
+        cognitionEntryHistory: legacyHistory,
+      } },
+    }, { failPut: (table, key) => failCognition && table === 'cognition' && key === STATE_KEY })
+
+    const store = new DotStore(domain)
+    await store.flush()
+
+    expect(tables.cognition!.has(STATE_KEY)).toBe(false)
+    let row = tables.state!.get(STATE_KEY) as Record<string, unknown>
+    for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) expect(row).toHaveProperty(key)
+
+    await store.noteConversation(123)
+
+    row = tables.state!.get(STATE_KEY) as Record<string, unknown>
+    expect(row.lastConversationAt).toBe(123)
+    for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) expect(row).toHaveProperty(key)
+
+    failCognition = false
+    const recovered = new DotStore(domain)
+    await recovered.flush()
+
+    row = tables.state!.get(STATE_KEY) as Record<string, unknown>
+    for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) expect(row).not.toHaveProperty(key)
+    expect(recovered.cards.map(entry => entry.id)).toEqual(['dot-card-1'])
+    expect(recovered.pastSegments.map(entry => entry.sessionId)).toEqual(['past-1'])
+    expect(recovered.cognitionEntries).toEqual(legacyCognition)
+    expect(recovered.cognitionEntryHistory).toEqual(legacyHistory)
+    expect(tables.cognition!.get(STATE_KEY)).toEqual({ entries: legacyCognition })
+  })
+
+  it('aborts a capped cognition edit before current, state, or eviction when the history put fails', async () => {
+    const live = [cognitionEntry(`c${COGNITION_HISTORY_MAX + 1}`, 'pre-edit', 20)]
+    const historySeed = Object.fromEntries(Array.from({ length: COGNITION_HISTORY_MAX }, (_, index) => {
+      const at = index + 1
+      return [String(at), { at, entries: [cognitionEntry(`c${at}`, `version ${at}`, at)] }]
+    }))
+    const { domain, tables, puts } = fakeDomain({
+      state: { [STATE_KEY]: { dotSessionId: 'dot-live', knowledgeIdSeq: { a: 0, c: COGNITION_HISTORY_MAX + 1 } } },
+      cognition: { current: { entries: live } },
+      cognition_history: historySeed,
+    }, { failPut: (table, key) => table === 'cognition_history' && key === '100' })
+    const store = new DotStore(domain)
+    await store.flush()
+    puts.length = 0
+    const edited = { ...live[0]!, text: 'post-edit', updatedAt: 100, seenAt: 100 }
+
+    await expect(store.setCognitionEntries([edited], 100)).rejects.toThrow('injected put failure')
+
+    expect(puts).toEqual([])
+    expect(tables.cognition!.get(STATE_KEY)).toEqual({ entries: live })
+    expect(tables.cognition_history!.size).toBe(COGNITION_HISTORY_MAX)
+    expect(tables.cognition_history!.has('1')).toBe(true)
+    const reloaded = new DotStore(domain)
+    expect(reloaded.cognitionEntries).toEqual(live)
+    expect(reloaded.cognitionEntryHistory).toHaveLength(COGNITION_HISTORY_MAX)
+  })
+
+  it('aborts beginSegment before the state row when the past-segment put fails', async () => {
+    const { domain, tables, puts } = fakeDomain({}, {
+      failPut: (table, key) => table === 'past_segments' && key === 'dot-1',
+    })
+    const store = new DotStore(domain)
+    await store.beginSegment(segment('dot-1', 1))
+    puts.length = 0
+
+    await expect(store.beginSegment(segment('dot-2', 2))).rejects.toThrow('injected put failure')
+
+    expect(puts).toEqual([])
+    expect(tables.past_segments!.has('dot-1')).toBe(false)
+    expect((tables.state!.get(STATE_KEY) as { dotSessionId?: string }).dotSessionId).toBe('dot-1')
+    expect(new DotStore(domain).dotSessionId).toBe('dot-1')
   })
 
   it('lifts the cognition counter over table rows and hides a past row for the live session', () => {

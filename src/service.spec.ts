@@ -3823,6 +3823,78 @@ describe('factory reset', () => {
     }
   })
 
+  it('rejects new MCP credential writes while a factory reset is in progress', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    let releaseTracked: () => void = () => {}
+    const trackedGate = new Promise<void>(resolve => { releaseTracked = resolve })
+    const tracked = h.service.withMcpCredentialWrite(async () => { await trackedGate; return 'write-done' })
+    const reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // The reset has closed the lifecycle gate and is draining on the in-flight write.
+    await expect(h.service.withMcpCredentialWrite(async () => 'late')).rejects.toMatchObject({ code: 'dot/reset-busy' })
+    releaseTracked()
+    expect(await tracked).toBe('write-done')
+    expect((await reset).archiveFailed).toEqual([])
+    await h.service.dispose()
+  })
+
+  it('awaits an in-flight MCP credential write before the reset drops the server tokens', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-write-drain-'))
+    const order: string[] = []
+    const h = setup({
+      mcpServers: {
+        github: { url: 'https://api.githubcopilot.com/mcp/readonly', headers: { Authorization: 'Bearer ${credential:DOT_MCP_GITHUB_TOKEN}' }, enabled: true },
+      },
+    }, undefined, home, {
+      credentials: { unset: async ref => { order.push(`unset:${ref}`) } },
+    })
+    try {
+      await h.service.ensureDot()
+      let releaseWrite: () => void = () => {}
+      const writeGate = new Promise<void>(resolve => { releaseWrite = resolve })
+      const write = h.service.withMcpCredentialWrite(async () => {
+        order.push('write-start')
+        await writeGate
+        order.push('write-end')
+      })
+      const reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(order).toEqual(['write-start'])
+      releaseWrite()
+      await write
+      const result = await reset
+      expect(result.archiveFailed).toEqual([])
+      expect(order).toEqual(['write-start', 'write-end', 'unset:DOT_MCP_GITHUB_TOKEN'])
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps every MCP credential when the host offers no removal capability', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-no-unset-'))
+    const logs: string[] = []
+    const h = setup({
+      mcpServers: {
+        github: { url: 'https://api.githubcopilot.com/mcp/readonly', headers: { Authorization: 'Bearer ${credential:DOT_MCP_GITHUB_TOKEN}' }, enabled: true },
+      },
+    }, undefined, home, {
+      log: line => { logs.push(line) },
+    })
+    try {
+      await h.service.ensureDot()
+      const result = await h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+      expect(result.archiveFailed).toEqual([])
+      expect(result.credentialsRetained).toEqual(['DOT_MCP_GITHUB_TOKEN'])
+      expect(logs.some(line => line.includes('factory reset could not remove MCP credential DOT_MCP_GITHUB_TOKEN: the host credentials service is unavailable'))).toBe(true)
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('re-arms the daily update check when the reset restores auto-update', async () => {
     const h = setup()
     await h.service.ensureDot()

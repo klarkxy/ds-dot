@@ -1645,9 +1645,11 @@ export class DotService {
       // Dot-owned MCP tokens leave the host credential store with the servers.
       const mcpRefs = dotOwnedCredentialRefs(Object.values(this.store.settings.mcpServers ?? {}))
       const credentialsRetained: string[] = []
+      const unsetCredential = this.options.credentials?.unset
       for (const ref of mcpRefs) {
         try {
-          await this.options.credentials?.unset?.(ref)
+          if (!unsetCredential) throw new Error('the host credentials service is unavailable')
+          await unsetCredential(ref)
         } catch (failure) {
           credentialsRetained.push(ref)
           this.options.log?.(`dsh-dot: factory reset could not remove MCP credential ${ref}: ${messageOf(failure)}`)
@@ -4039,6 +4041,9 @@ export class DotService {
     void run.then(() => this.inFlight.delete(run), () => this.inFlight.delete(run))
     return run
   }
+
+  /** MCP credential writes are tracked like any other operation: a reset drains in-flight writes and refuses new ones with `dot/reset-busy`. */
+  withMcpCredentialWrite<T>(work: () => Promise<T>): Promise<T> { return this.track(work) }
 
   private assertOpen(): void {
     if (this.closing) throw new DotError('dot/disposed', 'dot is shutting down')

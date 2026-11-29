@@ -222,7 +222,11 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     globalMcpNames,
     credentials: {
       describe: async (ref: string) => credentialsService()?.describe?.(await credentialRefFor(ref)),
-      unset: async (ref: string) => credentialsService()?.unset?.(await credentialRefFor(ref)),
+      unset: async (ref: string) => {
+        const svc = credentialsService()
+        if (svc?.unset === undefined) throw new Error('the host credentials service is unavailable')
+        return svc.unset(await credentialRefFor(ref))
+      },
     },
   })
   // The ds-dot/mcp preset row reads settings and reports tool-set changes
@@ -788,29 +792,33 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         case 'capabilities.catalog': return { ok: true, value: await service.capabilitiesView() }
         case 'mcp.list': return { ok: true, value: await service.mcpServersView() }
         case 'mcp.credential.set': {
-          const server = field(payload, 'server')
-          const value = field(payload, 'value')
-          // The panel saves the server row before writing its token, so only
-          // a stored `mcpServers` name is valid here.
-          const known = new Set(Object.keys(store.settings.mcpServers ?? {}))
-          const problem = validateMcpCredentialSet(server, value, known)
-          if (problem === 'bad-server') return { ok: false, error: { code: 'dot/mcp-bad-server', message: `invalid server name: ${String(server)}` } }
-          if (problem === 'unknown-server') return { ok: false, error: { code: 'dot/mcp-bad-server', message: `unknown MCP server: ${String(server)}` } }
-          if (problem === 'bad-credential') return { ok: false, error: { code: 'dot/mcp-bad-credential', message: `credential value must be a non-empty string of at most ${MCP_CREDENTIAL_VALUE_MAX} characters` } }
-          const credentials = credentialsService()
-          if (credentials?.set === undefined || credentials.describe === undefined) return { ok: false, error: { code: 'dot/mcp-unavailable', message: 'the host credentials service is unavailable' } }
-          const ref = await credentialRefFor(mcpCredentialName(server as string))
-          await credentials.set(ref, value as string)
-          const info = await credentials.describe(ref)
-          return { ok: true, value: { configured: info?.configured === true, masked: info?.masked } }
+          return service.withMcpCredentialWrite(async () => {
+            const server = field(payload, 'server')
+            const value = field(payload, 'value')
+            // The panel saves the server row before writing its token, so only
+            // a stored `mcpServers` name is valid here.
+            const known = new Set(Object.keys(store.settings.mcpServers ?? {}))
+            const problem = validateMcpCredentialSet(server, value, known)
+            if (problem === 'bad-server') return { ok: false, error: { code: 'dot/mcp-bad-server', message: `invalid server name: ${String(server)}` } }
+            if (problem === 'unknown-server') return { ok: false, error: { code: 'dot/mcp-bad-server', message: `unknown MCP server: ${String(server)}` } }
+            if (problem === 'bad-credential') return { ok: false, error: { code: 'dot/mcp-bad-credential', message: `credential value must be a non-empty string of at most ${MCP_CREDENTIAL_VALUE_MAX} characters` } }
+            const credentials = credentialsService()
+            if (credentials?.set === undefined || credentials.describe === undefined) return { ok: false, error: { code: 'dot/mcp-unavailable', message: 'the host credentials service is unavailable' } }
+            const ref = await credentialRefFor(mcpCredentialName(server as string))
+            await credentials.set(ref, value as string)
+            const info = await credentials.describe(ref)
+            return { ok: true, value: { configured: info?.configured === true, masked: info?.masked } }
+          })
         }
         case 'mcp.credential.unset': {
-          const server = field(payload, 'server')
-          if (typeof server !== 'string' || !MCP_SERVER_NAME_PATTERN.test(server)) return { ok: false, error: { code: 'dot/mcp-bad-server', message: `invalid server name: ${String(server)}` } }
-          const credentials = credentialsService()
-          if (credentials?.unset === undefined) return { ok: false, error: { code: 'dot/mcp-unavailable', message: 'the host credentials service is unavailable' } }
-          await credentials.unset(await credentialRefFor(mcpCredentialName(server)))
-          return { ok: true, value: { configured: false } }
+          return service.withMcpCredentialWrite(async () => {
+            const server = field(payload, 'server')
+            if (typeof server !== 'string' || !MCP_SERVER_NAME_PATTERN.test(server)) return { ok: false, error: { code: 'dot/mcp-bad-server', message: `invalid server name: ${String(server)}` } }
+            const credentials = credentialsService()
+            if (credentials?.unset === undefined) return { ok: false, error: { code: 'dot/mcp-unavailable', message: 'the host credentials service is unavailable' } }
+            await credentials.unset(await credentialRefFor(mcpCredentialName(server)))
+            return { ok: true, value: { configured: false } }
+          })
         }
         case 'settings.decide': {
           const id = field(payload, 'id')

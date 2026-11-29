@@ -5,7 +5,7 @@
  * let a new segment read back what its handoff only summarized.
  */
 import { cardText } from './cards.ts'
-import { splitCarriedNotice, textOf, type RawEvent } from './chat.ts'
+import { splitCarriedNotice, stripSettingsUpdateBlock, textOf, type RawEvent } from './chat.ts'
 import { stamp } from './transcript.ts'
 
 export type HistoryRole = 'human' | 'notice' | 'dot' | 'tool-call' | 'tool-result'
@@ -63,7 +63,7 @@ export function historyRows(events: Iterable<RawEvent>, tools = false, skip: Rea
         const parts = splitCarriedNotice(data.source, data.content)
         if (parts.notice) push('notice', parts.notice)
         push('human', parts.text)
-      } else if (kind === 'agent-message') push('notice', textOf(data.content))
+      } else if (kind === 'agent-message') push('notice', stripSettingsUpdateBlock(textOf(data.content)))
     } else if (event.type === 'assistant/message') {
       push('dot', textOf(rec(data.message)?.content))
     } else if (tools && event.type === 'tool/call') {

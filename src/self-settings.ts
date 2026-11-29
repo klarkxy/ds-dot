@@ -1,5 +1,6 @@
 import { DotError, messageOf, type DotService } from './service.ts'
-import { DEFAULT_SETTINGS, SETTING_FIELDS, TOOL, type CapabilityGroupView, type DotSettings, type SettingField, type SettingProposal } from './contracts.ts'
+import { SETTINGS_UPDATE_HEAD, SETTINGS_UPDATE_TRUST_LINE, SETTING_FIELDS, TOOL, type CapabilityGroupView, type DotSettings, type SettingField, type SettingProposal } from './contracts.ts'
+import { coreSettingsSnapshot } from './core-settings.ts'
 import { type CopyLocale } from './i18n/index.ts'
 import { lockedField, patchSettings } from './settings.ts'
 import { defaultAddress, defaultPersona } from './persona.ts'
@@ -24,22 +25,20 @@ export function proposalText(proposal: SettingProposal): string {
   return `${proposal.field}\nBefore: ${textOf(proposal.before)}\nAfter: ${textOf(proposal.after)}\nWhy: ${proposal.reason}`
 }
 
-/**
- * Compact read-only snapshot of the core hard-switch settings injected into
- * dot's system prompt. Rendered on every request so a settings change reaches
- * dot in the same segment without requiring a new segment rollover.
- */
-export function settingsSnapshotBlock(settings: DotSettings): string {
+/** Trusted current-value context carried with the next real delivery; it is not a prompt section or a user instruction. */
+export function settingsUpdateBlock(settings: DotSettings): string {
+  const core = coreSettingsSnapshot(settings)
   return [
-    '[settings snapshot — read-only; use dot_settings to propose a change]',
-    `scope: ${settings.scope}`,
-    `approvals: ${settings.approvals}`,
-    `questions: ${settings.questions}`,
-    `taskPermission: ${settings.taskPermission}`,
-    `defaultTaskPreset: ${settings.defaultTaskPreset ?? DEFAULT_SETTINGS.defaultTaskPreset}`,
-    `reflection: ${settings.reflection}`,
-    `idleCheckMinutes: ${settings.idleCheckMinutes}`,
-    `watchdogMode: ${settings.watchdogMode}`,
+    SETTINGS_UPDATE_HEAD,
+    SETTINGS_UPDATE_TRUST_LINE,
+    `scope: ${core.scope}`,
+    `approvals: ${core.approvals}`,
+    `questions: ${core.questions}`,
+    `taskPermission: ${core.taskPermission}`,
+    `defaultTaskPreset: ${core.defaultTaskPreset}`,
+    `reflection: ${core.reflection}`,
+    `idleCheckMinutes: ${core.idleCheckMinutes}`,
+    `watchdogMode: ${core.watchdogMode}`,
   ].join('\n')
 }
 

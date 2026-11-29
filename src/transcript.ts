@@ -5,7 +5,7 @@
  * not the machinery around it.
  */
 import { cardText } from './cards.ts'
-import { splitCarriedNotice, textOf, type RawEvent } from './chat.ts'
+import { splitCarriedNotice, stripSettingsUpdateBlock, textOf, type RawEvent } from './chat.ts'
 
 export type TranscriptRole = 'human' | 'notice' | 'dot'
 
@@ -49,7 +49,7 @@ export function transcriptRows(events: Iterable<RawEvent>): TranscriptRow[] {
         if (parts.notice) rows.push({ role: 'notice', text: parts.notice.trim(), at })
         if (parts.text.trim()) rows.push({ role: 'human', text: parts.text.trim(), at })
       } else if (kind === 'agent-message') {
-        const text = textOf(data.content).trim()
+        const text = stripSettingsUpdateBlock(textOf(data.content)).trim()
         if (text) rows.push({ role: 'notice', text, at })
       }
     } else if (event.type === 'assistant/message') {

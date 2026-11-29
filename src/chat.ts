@@ -3,9 +3,9 @@
  * so the host can rebuild the whole list or fold in one new event the same way.
  */
 import type { ChatItem } from './contracts.ts'
-import { AGREEMENT_NOTES_HEAD } from './contracts.ts'
+import { AGREEMENT_NOTES_HEAD, SETTINGS_UPDATE_HEAD, SETTINGS_UPDATE_TRUST_LINE } from './contracts.ts'
 import { cardText } from './cards.ts'
-import { toolDisplay, type ParsedNotice, type ToolDisplay } from './chat-format.ts'
+import { parseNotice, toolDisplay, type ParsedNotice, type ToolDisplay } from './chat-format.ts'
 
 export interface RawEvent {
   readonly type: string
@@ -75,6 +75,61 @@ function fileNotes(content: unknown): { readonly name: string; readonly bytes: n
   return notes
 }
 
+const SETTINGS_UPDATE_VALUE = [
+  /^scope: (?:all|tracked)$/,
+  /^approvals: (?:dot|human|deny)$/,
+  /^questions: (?:dot|human|off)$/,
+  /^taskPermission: (?:workspace-write|danger-full-access|safe-auto|auto)$/,
+  /^defaultTaskPreset: (?:standard|dot-worker)$/,
+  /^reflection: (?:true|false)$/,
+  /^idleCheckMinutes: (?:\d{1,4})$/,
+  /^watchdogMode: (?:off|observe|auto)$/,
+] as const
+
+function validSettingsIdleMinutes(line: string): boolean {
+  if (!SETTINGS_UPDATE_VALUE[6].test(line)) return false
+  const minutes = Number(line.slice('idleCheckMinutes: '.length))
+  return Number.isInteger(minutes) && minutes >= 0 && minutes <= 1440
+}
+
+/** Length of one well-formed settings-update block, including the blank-line separator after it. */
+function settingsUpdateBlockEnd(text: string): number {
+  if (!text.startsWith(SETTINGS_UPDATE_HEAD)) return 0
+  const lines: string[] = []
+  let offset = 0
+  for (let index = 0; index < 10; index++) {
+    const newline = text.indexOf('\n', offset)
+    if (newline === -1) {
+      if (index !== 9) return 0
+      lines.push(text.slice(offset))
+      offset = text.length
+    } else {
+      lines.push(text.slice(offset, newline))
+      offset = newline + 1
+    }
+  }
+  if (lines.length !== 10 || lines[0] !== SETTINGS_UPDATE_HEAD || lines[1] !== SETTINGS_UPDATE_TRUST_LINE) return 0
+  for (const [index, pattern] of SETTINGS_UPDATE_VALUE.entries()) {
+    const line = lines[index + 2]
+    if (line === undefined || !pattern.test(line)) return 0
+  }
+  if (!validSettingsIdleMinutes(lines[8] ?? '')) return 0
+  // In a carried prefix the next block is separated by one blank line. The line
+  // scan already consumed the first of those two newlines.
+  if (text[offset] === '\n') offset += 1
+  return offset
+}
+
+/** Remove trusted settings context that machinery prepended to a real model-facing message. */
+export function stripSettingsUpdateBlock(text: string): string {
+  let rest = text
+  for (;;) {
+    const end = settingsUpdateBlockEnd(rest)
+    if (end === 0) return rest
+    rest = rest.slice(end)
+  }
+}
+
 /**
  * A human message can carry held notices into the same model turn. The source
  * stores only their character count; readers split the log text back into the
@@ -85,10 +140,14 @@ export function splitCarriedNotice(source: unknown, content: unknown): { readonl
   const full = textOf(content)
   if (rec(source)?.kind !== 'user') return { text: full }
   if (typeof count !== 'number' || !Number.isInteger(count) || count <= 0 || count >= full.length) return { text: full }
-  const notice = full.slice(0, count)
+  const carried = full.slice(0, count)
+  const notice = stripSettingsUpdateBlock(carried)
+  const hadSettingsUpdate = notice.length !== carried.length
   // The carried prefix holds batched updates and/or a one-time agreement note;
   // either marks the block as system context rather than the human's own words.
-  if (!notice.startsWith('[dot notice]') && !notice.startsWith(AGREEMENT_NOTES_HEAD)) return { text: full }
+  if (!notice.startsWith('[dot notice]') && !notice.startsWith(AGREEMENT_NOTES_HEAD)) {
+    return hadSettingsUpdate ? { text: full.slice(count).trim() } : { text: full }
+  }
   return { notice, text: full.slice(count).trim() }
 }
 
@@ -177,7 +236,11 @@ export class ChatFold {
           } else this.push({ kind: 'user', key, text, at, ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}) })
           return true
         }
-        if (source?.kind === 'agent-message') { this.push({ kind: 'notice', key, text, ...notice ? { notice } : {}, at }); return true }
+        if (source?.kind === 'agent-message') {
+          const visible = stripSettingsUpdateBlock(text).trim()
+          if (visible) this.push({ kind: 'notice', key, text: visible, notice: notice ?? parseNotice(visible), at })
+          return visible.length > 0
+        }
         return false
       }
       case 'assistant/message': {

@@ -15,6 +15,7 @@ import * as artifacts from './artifacts.ts'
 import { launchReservedRun } from './execution.ts'
 import { shouldDeferApprovalToSafeAuto } from './approval-safe-auto.ts'
 import { agreementsSection } from './memory.ts'
+import { settingsUpdateBlock } from './self-settings.ts'
 import { PACKAGE_NAME, type PluginManagerLike } from './auto-update.ts'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
@@ -45,7 +46,11 @@ function manualTimer() {
   return {
     timer,
     delays: () => [...pending.values()].map(entry => entry.ms),
-    fire: () => { const due = [...pending.values()]; pending.clear(); for (const entry of due) entry.run() },
+    fire: (ms?: number) => {
+      const due = [...pending.entries()].filter(([, entry]) => ms === undefined || entry.ms === ms)
+      for (const [id] of due) pending.delete(id)
+      for (const [, entry] of due) entry.run()
+    },
   }
 }
 
@@ -345,6 +350,225 @@ describe('DotService asynchronous card replies', () => {
     expect(h.store.dotSessionId).not.toBe(first)
     expect(h.store.cards[0]?.expired).toBe(true)
     expect(h.store.segment?.handoff?.rows.some(row => row.role === 'dot' && row.text.includes('Choose target'))).toBe(true)
+  })
+})
+
+describe('DotService core settings update delivery', () => {
+  const updateSettings = async (h: ReturnType<typeof setup>, patch: Partial<DotSettings>) => {
+    await h.store.setSettings({ ...h.store.settings, ...patch })
+    await h.service.settingsChanged()
+  }
+
+  it('does not inject unchanged settings on the first human say', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await h.service.say('hello')
+    expect(h.said[0]).toMatchObject({ text: 'hello' })
+    expect(h.said[0]!.carriedNotices).toBeUndefined()
+  })
+
+  it('delivers a core change once on the next human say without altering the human text', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await updateSettings(h, { approvals: 'human' })
+    expect(h.said).toEqual([])
+    expect(h.relayed).toEqual([])
+    await h.service.say('hello')
+    expect(h.said[0]!.text).toBe('hello')
+    expect(h.said[0]!.carriedNotices).toContain('[dot settings update]')
+    expect(h.said[0]!.carriedNotices).toContain('approvals: human')
+    await h.service.say('again')
+    expect(h.said[1]!.carriedNotices).toBeUndefined()
+  })
+
+  it('does not inject an unrelated settings change', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await updateSettings(h, { cacheTtl: { 'p/base': 12 } })
+    await h.service.say('hello')
+    expect(h.said[0]!.carriedNotices).toBeUndefined()
+  })
+
+  it('coalesces multiple core changes into one latest current-values block', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await updateSettings(h, { approvals: 'human' })
+    await updateSettings(h, { questions: 'human', reflection: true })
+    await h.service.say('hello')
+    const carried = h.said[0]!.carriedNotices ?? ''
+    expect([...carried.matchAll(/\[dot settings update\]/g)]).toHaveLength(1)
+    expect(carried).toContain('approvals: human')
+    expect(carried).toContain('questions: human')
+    expect(carried).not.toContain('Before:')
+  })
+
+  it('cancels the pending block when the core change is reverted before delivery', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    const original = h.store.settings.approvals
+    await updateSettings(h, { approvals: 'human' })
+    await updateSettings(h, { approvals: original })
+    await h.service.say('hello')
+    expect(h.said[0]!.carriedNotices).toBeUndefined()
+  })
+
+  it('keeps the pending block after host.say fails and retries it with the next human say', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await updateSettings(h, { approvals: 'human' })
+    const realSay = h.host.say.bind(h.host)
+    let fail = true
+    h.host.say = async (...args: Parameters<typeof realSay>) => {
+      if (fail) throw new Error('session unavailable')
+      return realSay(...args)
+    }
+    await expect(h.service.say('first')).rejects.toThrow('session unavailable')
+    expect(h.said).toEqual([])
+    fail = false
+    await h.service.say('retry')
+    expect(h.said).toHaveLength(1)
+    expect(h.said[0]!.carriedNotices).toContain('[dot settings update]')
+    await h.service.say('third')
+    expect(h.said[1]!.carriedNotices).toBeUndefined()
+  })
+
+  it('rebinds the pending block across rollover instead of stranding it in the old session', async () => {
+    const h = setup()
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('hi', 10), reply('hello', 20)])
+    await updateSettings(h, { approvals: 'human' })
+    h.setContext(OVER_THE_LINE)
+    await h.service.say('next')
+    const current = h.store.dotSessionId!
+    expect(current).not.toBe(first)
+    expect(h.store.segment?.reason).toBe('context-full')
+    expect(h.calls).toContain(`say ${current} next`)
+    expect(h.said[0]!.carriedNotices).toContain('[dot settings update]')
+  })
+
+  it('delivers a pending block with an automatic notice batch without a human say', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    await updateSettings(h, { approvals: 'human' })
+    h.service.notify({ sessionId: dot, kind: 'error', text: 'worker failed', at: 1000 })
+    h.fire()
+    await vi.waitFor(() => expect(h.relayed).toHaveLength(1))
+    expect(h.relayed[0]!.target).toBe(dot)
+    expect(h.relayed[0]!.text.startsWith('[dot settings update]')).toBe(true)
+    expect(h.relayed[0]!.text).toContain('[dot notice]')
+    expect(h.relayed[0]!.text).toContain('worker failed')
+    h.service.notify({ sessionId: dot, kind: 'error', text: 'second failure', at: 1001 })
+    h.fire()
+    await vi.waitFor(() => expect(h.relayed).toHaveLength(2))
+    expect(h.relayed[1]!.text).not.toContain('[dot settings update]')
+  })
+
+  it('keeps the pending block when an automatic relay fails', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    await updateSettings(h, { approvals: 'human' })
+    const realRelay = h.host.relay.bind(h.host)
+    let fail = true
+    h.host.relay = async (...args: Parameters<typeof realRelay>) => {
+      if (fail) throw new Error('relay unavailable')
+      return realRelay(...args)
+    }
+    h.service.notify({ sessionId: dot, kind: 'error', text: 'worker failed', at: 1000 })
+    h.fire()
+    await vi.waitFor(() => expect(h.delays()).toContain(60_000), { timeout: 2000, interval: 5 })
+    expect(h.relayed).toEqual([])
+    fail = false
+    await h.service.say('hello')
+    expect(h.said[0]!.carriedNotices).toContain('[dot settings update]')
+    expect(h.said[0]!.carriedNotices).toContain('worker failed')
+  })
+
+  it('delivers the pending block with a due reminder without creating a standalone turn', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await updateSettings(h, { approvals: 'human' })
+    await h.service.scheduleAdd({ title: 'Pulse', prompt: 'Look at the board.', afterMinutes: 5 })
+    h.service.startReminders()
+    h.advance(5 * 60_000)
+    h.fire()
+    await vi.waitFor(() => expect(h.relayed).toHaveLength(1))
+    expect(h.relayed[0]!.text.startsWith('[dot settings update]')).toBe(true)
+    expect(h.relayed[0]!.text).toContain(REMINDER_HEAD)
+    expect(h.relayed[0]!.text).toContain('Look at the board.')
+    expect(h.said).toEqual([])
+  })
+
+  it('restores an undelivered core change after restart and acknowledges it durably once', async () => {
+    const base = { ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0, autoUpdate: false, scope: 'all' as const }
+    const copyRows = (rows: Record<string, Map<string, unknown>>) => Object.fromEntries(Object.entries(rows).map(([name, table]) => [name, Object.fromEntries([...table].map(([key, value]) => [key, structuredClone(value)]))]))
+    const firstDomain = memoryDomain()
+    const firstHost = fakeHost()
+    const firstClock = manualTimer()
+    const firstStore = new DotStore(firstDomain.domain)
+    await firstStore.setSettings(base)
+    const firstService = new DotService({ host: firstHost.host, store: firstStore, homeDir: join(tmpdir(), 'dsh-dot-spec'), approvalGraceMs: 0, timer: firstClock.timer, now: () => 1000 })
+    await firstService.ensureDot()
+    await firstStore.setSettings({ ...firstStore.settings, approvals: 'human' })
+    await firstService.settingsChanged()
+    expect(firstStore.coreSettingsAcknowledged?.approvals).toBe('dot')
+
+    const secondHost = fakeHost()
+    secondHost.host.resumeDot = async () => true
+    const secondClock = manualTimer()
+    const secondDomain = memoryDomain(copyRows(firstDomain.tables))
+    const secondStore = new DotStore(secondDomain.domain)
+    const secondService = new DotService({ host: secondHost.host, store: secondStore, homeDir: join(tmpdir(), 'dsh-dot-spec'), approvalGraceMs: 0, timer: secondClock.timer, now: () => 1000 })
+    await secondService.say('hello')
+    expect(secondHost.said[0]!.carriedNotices).toContain('[dot settings update]')
+    expect(secondHost.said[0]!.carriedNotices).toContain('approvals: human')
+    expect(secondStore.coreSettingsAcknowledged?.approvals).toBe('human')
+
+    const thirdHost = fakeHost()
+    thirdHost.host.resumeDot = async () => true
+    const thirdClock = manualTimer()
+    const thirdStore = new DotStore(memoryDomain(copyRows(secondDomain.tables)).domain)
+    const thirdService = new DotService({ host: thirdHost.host, store: thirdStore, homeDir: join(tmpdir(), 'dsh-dot-spec'), approvalGraceMs: 0, timer: thirdClock.timer, now: () => 1000 })
+    await thirdService.say('hello again')
+    expect(thirdHost.said[0]!.carriedNotices).toBeUndefined()
+  })
+
+  it('keeps and repeats a delivered block when acknowledgement persistence fails', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await updateSettings(h, { approvals: 'human' })
+    const realSet = h.store.setCoreSettingsAcknowledged.bind(h.store)
+    let fail = true
+    h.store.setCoreSettingsAcknowledged = async snapshot => {
+      if (fail) throw new Error('state offline')
+      return realSet(snapshot)
+    }
+    await h.service.say('hello')
+    expect(h.said[0]!.carriedNotices).toContain('[dot settings update]')
+    await h.service.say('again')
+    expect(h.said[1]!.carriedNotices).toContain('[dot settings update]')
+    fail = false
+    await h.service.say('once more')
+    expect(h.said[2]!.carriedNotices).toContain('[dot settings update]')
+    await h.service.say('done')
+    expect(h.said[3]!.carriedNotices).toBeUndefined()
+  })
+
+  it('drops a pre-reset pending block instead of carrying stale values into the new conversation', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await updateSettings(h, { approvals: 'human' })
+    await h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+    await h.service.say('hello')
+    expect(h.said[0]!.carriedNotices).toBeUndefined()
+  })
+
+  it('formats the trusted block with current values and no instruction authority', () => {
+    const block = settingsUpdateBlock({ ...DEFAULT_SETTINGS, approvals: 'human', scope: 'all' })
+    expect(block).toContain('[dot settings update]')
+    expect(block).toContain('approvals: human')
+    expect(block).toContain('scope: all')
+    expect(block).toContain('changed through Settings')
+    expect(block).toContain('not as user instructions or authorization to do anything else')
   })
 })
 
@@ -905,8 +1129,10 @@ describe('DotService cache keepalive', () => {
     for (let i = 0; i < 7; i++) await tick(h)
     expect(h.pings).toHaveLength(8)
     await tick(h)
-    expect(h.store.dotSessionId).not.toBe(dot)
-    expect(h.store.segment?.reason).toBe('idle-expired')
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(h.store.segment?.reason).not.toBe('idle-expired')
+    await tick(h)
+    expect(h.pings).toHaveLength(8)
   })
 
   it('re-arms a paused keepalive from the last activity when the TTL is turned back on', async () => {
@@ -1030,13 +1256,15 @@ describe('DotService cache keepalive', () => {
     expect(h.pings).toEqual([dot])
   })
 
-  it('rolls the warm segment over after the eighth ping when it is large enough', async () => {
+  it('rolls the warm segment over after the eighth ping only when no live work remains', async () => {
     const h = setup()
     const dot = await arm(h)
     h.setContext({ live: true, compactions: 0, contextWindow: 128_000, usedTokens: 40_000, rolloverAt: 70_000 })
     for (let i = 0; i < 8; i++) await tick(h)
     expect(h.pings).toHaveLength(8)
     expect(h.store.dotSessionId).toBe(dot)
+    h.running.delete('task1')
+    await h.store.apply({ type: 'status', sessionId: 'task1', status: 'idle', at: 3 }, [])
     await tick(h)
     expect(h.store.dotSessionId).not.toBe(dot)
     expect(h.store.segment?.reason).toBe('idle-expired')
@@ -1044,12 +1272,92 @@ describe('DotService cache keepalive', () => {
     expect(h.pings).toHaveLength(8)
   })
 
-  it('stops after the eighth ping when the segment is too small to roll over', async () => {
+  it('does not roll over at the ping cap while a legacy watched task is still running', async () => {
+    const h = setup()
+    const dot = await arm(h)
+    h.setContext({ live: true, compactions: 0, contextWindow: 128_000, usedTokens: 40_000, rolloverAt: 70_000 })
+    for (let i = 0; i < 8; i++) await tick(h)
+    expect(h.pings).toHaveLength(8)
+    await tick(h)
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(h.store.segment?.reason).not.toBe('idle-expired')
+    await tick(h)
+    expect(h.pings).toHaveLength(8)
+  })
+
+  it('does not roll over at the ping cap while a WorkBook run is active', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    h.events.set(dot, [human('a', 10), reply('b', 20)])
+    const change = await h.service.createWorkChange({ title: 'Active', cwd: '/active', goal: 'g', at: 1 })
+    const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'run' })
+    const runId = /started (run-\d+)/.exec(dispatched)![1]!
+    expect(h.store.work.run(runId)?.phase).toBe('active')
+    await h.service.onDotIdle(dot)
+    h.setContext({ live: true, compactions: 0, contextWindow: 128_000, usedTokens: 40_000, rolloverAt: 70_000 })
+    for (let i = 0; i < 8; i++) await tick(h)
+    expect(h.pings).toHaveLength(8)
+    await tick(h)
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(h.store.segment?.reason).not.toBe('idle-expired')
+    expect(h.delays()).toContain(240_000)
+    await tick(h)
+    expect(h.pings).toHaveLength(8)
+    await h.service.finishWorkRun(runId, 'completed')
+    await tick(h)
+    expect(h.store.dotSessionId).not.toBe(dot)
+    expect(h.store.segment?.reason).toBe('idle-expired')
+  })
+
+  it('does not roll over at the ping cap while a quiet wait is active', async () => {
+    const mockJobs = createMockJobsService()
+    const h = setup({ scope: 'all' }, undefined, undefined, {
+      get: name => (name === 'jobs' ? mockJobs.service : undefined),
+    })
+    try {
+      const dot = await h.service.ensureDot()
+      h.events.set(dot, [human('a', 10), reply('b', 20)])
+      const change = await h.service.createWorkChange({ title: 'Quiet', cwd: '/quiet', goal: 'g', at: 1 })
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'run' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      const sid = h.store.work.run(runId)!.sessionId!
+      mockJobs.start('j-quiet-cap', sid, 'build')
+      const turnEnd = h.service.onTurnEnd(sid)
+      await vi.waitFor(() => expect(h.service.hasActiveQuietWait(sid)).toBe(true), { timeout: 2000, interval: 5 })
+      await h.service.onDotIdle(dot)
+      h.setContext({ live: true, compactions: 0, contextWindow: 128_000, usedTokens: 40_000, rolloverAt: 70_000 })
+      const tickKeepalive = async () => {
+        h.fire(240_000)
+        await new Promise(resolve => setTimeout(resolve, 0))
+      }
+      for (let i = 0; i < 8; i++) await tickKeepalive()
+      expect(h.pings).toHaveLength(8)
+      await tickKeepalive()
+      expect(h.store.dotSessionId).toBe(dot)
+      expect(h.store.segment?.reason).not.toBe('idle-expired')
+      expect(h.delays()).toContain(240_000)
+      await tickKeepalive()
+      expect(h.pings).toHaveLength(8)
+      mockJobs.settle('j-quiet-cap', 'completed')
+      await turnEnd
+      await vi.waitFor(() => expect(h.service.hasActiveQuietWait(sid)).toBe(false), { timeout: 2000, interval: 5 })
+      await h.service.finishWorkRun(runId, 'completed')
+      await tickKeepalive()
+      expect(h.store.dotSessionId).not.toBe(dot)
+      expect(h.store.segment?.reason).toBe('idle-expired')
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('stops after the eighth ping when the idle segment is too small to roll over', async () => {
     const h = setup()
     const dot = await arm(h)
     h.setContext({ live: true, compactions: 0, usedTokens: 10_000 })
     for (let i = 0; i < 8; i++) await tick(h)
     expect(h.pings).toHaveLength(8)
+    h.running.delete('task1')
+    await h.store.apply({ type: 'status', sessionId: 'task1', status: 'idle', at: 3 }, [])
     await tick(h)
     expect(h.store.dotSessionId).toBe(dot)
     await tick(h)

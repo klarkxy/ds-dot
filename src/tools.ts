@@ -17,7 +17,7 @@ import { SHOW_VIEW_DEFERRED_META, SHOW_VIEW_MIXED_SUMMARY, showViewSharesStep, t
 import { cardPresentation, type DotCardMeta } from './cards.ts'
 import { SERVICE_NAME, TOOL } from './contracts.ts'
 import { personaSection } from './persona.ts'
-import { settingsSnapshotBlock, type SelfSettings } from './self-settings.ts'
+import type { SelfSettings } from './self-settings.ts'
 import { DotError, messageOf, type DotService } from './service.ts'
 import { DEV_INDEX_TOOLS, installDotDevIndex } from './dev-index-scope.ts'
 import { dotReadRefusal, expandHome, CREDENTIAL_READ_REFUSAL } from './read-guard.ts'
@@ -48,8 +48,6 @@ const AGREEMENTS_ORDER = 2
 const COGNITION_ORDER = 3
 /** What the segment was handed from the conversation before it. */
 const HANDOFF_ORDER = 4
-/** Last of the frozen blocks: the settings snapshot reads live so a change takes effect at once. */
-const SETTINGS_SNAPSHOT_ORDER = 5
 
 /** The part of an assembly context these sections read: the agent the prompt is built for. */
 interface AssemblyContext { readonly agent?: { readonly session?: { readonly id?: string } } }
@@ -170,8 +168,6 @@ export function apply(ctx: Context): void {
   ctx.effect(() => host.systemPrompt.section({ name: 'dsh-dot:cognition', order: COGNITION_ORDER, interpolate: false, text: context => { const segment = segmentOf(context); return segment ? segment.cognition ?? '' : dot().currentCognitionBlock() } }))
   // Empty in dot's very first segment; the host drops empty sections.
   ctx.effect(() => host.systemPrompt.section({ name: 'dsh-dot:handoff', order: HANDOFF_ORDER, interpolate: false, text: context => segmentOf(context)?.opening ?? '' }))
-  // Core hard-switch state: always reads live settings so a change takes effect immediately.
-  ctx.effect(() => host.systemPrompt.section({ name: 'dsh-dot:settings-snapshot', order: SETTINGS_SNAPSHOT_ORDER, interpolate: false, text: () => settingsSnapshotBlock(dot().store.settings) }))
 
   // Attach hostEffect after defineTool: the standard host drops unknown options.
   const tool = (definition: ToolInput, readOnly = false) => {

@@ -8,6 +8,7 @@ import { ZERO_USAGE, addUsage } from './context.ts'
 import { applyEvent, createTask, ledgerSummary, markSeen, sortTasks, withPending, type LedgerEvent, type NewTask } from './ledger.ts'
 import { MAX_PAST_SEGMENTS, type PastSegment, type Segment } from './segments.ts'
 import { parseSettings } from './settings.ts'
+import type { DotCoreSettingsSnapshot } from './core-settings.ts'
 import { isCopyLocale, type CopyLocale } from './i18n/index.ts'
 import { maxEntrySuffix, sameCognitionContent, sameEntries } from './memory.ts'
 import { STATE_KEY, parseRecipeProposal, parseRecipeRecord, parseScheduleRecord, parseSettingProposal, parseState, parseTask, parseTaskLink, type DotState } from './storage.ts'
@@ -450,6 +451,11 @@ export class DotStore {
 
   get settings(): DotSettings { return this.current }
   get uiLocale(): CopyLocale | undefined { return this.localePref }
+  get coreSettingsAcknowledged(): DotCoreSettingsSnapshot | undefined { return this.state.coreSettingsAcknowledged }
+
+  setCoreSettingsAcknowledged(snapshot: DotCoreSettingsSnapshot): Promise<void> {
+    return this.setDot({ coreSettingsAcknowledged: snapshot })
+  }
 
   setSettings(next: DotSettings): Promise<void> {
     this.current = next

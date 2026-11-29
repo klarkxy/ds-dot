@@ -23,7 +23,7 @@ import { detectWorkspaceRoot } from './git-root.ts'
 import { dshHomeDir } from './dsh-home.ts'
 import { expandHome } from './read-guard.ts'
 import { commitDelivery, createTaskWorktree, listTaskWorktrees, mergeInto, removeTaskWorktree, runGit, sanitizeRemoteDisplay, taskWorktreeRoot, type GitRunner, type TaskWorktree } from './git-worktree.ts'
-import { defaultSelfBuild, insideOrEqual, libHashOf, realpathOrResolve, type SelfBackup, type SelfInstall, type SelfUpgradeMarker } from './self-root.ts'
+import { clearSelfUpgradeJournal, defaultSelfBuild, insideOrEqual, libHashOf, realpathOrResolve, restoreSelfUpgradeLib, writeSelfUpgradeJournal, type SelfBackup, type SelfInstall, type SelfUpgradeMarker } from './self-root.ts'
 import {
   WRITE_PATHS_EXAMPLE, artifactName, constraintList, jsonArray,
   occupantOf, pathScope, plannedOccupant, plannedScope, requirementList, samePathList,
@@ -261,6 +261,8 @@ export class DotService {
   private resetArmed?: { readonly token: string; readonly expiresAt: number }
   /** Bumped by every factory reset so a report captured across it skips link writes. */
   private resetGeneration = 0
+  /** Set while factory reset owns the lifecycle; independent background work refuses to start. */
+  private resetting = false
   private currentLocale: CopyLocale | undefined
   private readonly updates: AutoUpdater
   private readonly timer: Timer
@@ -352,7 +354,12 @@ export class DotService {
       // The reflection check and a usage pass ride the reminder clock's
       // periodic wake-up; usage goes straight in (not revision-gated) so a
       // drained backlog still resumes on the next tick.
-      onPeriodic: () => { void this.captureRunUsage(); void this.checkRecipeRegressions().catch(() => undefined); void this.reflection.tick().catch(() => undefined) },
+      onPeriodic: () => {
+        if (this.resetting) return
+        void this.captureRunUsage()
+        void this.checkRecipeRegressions().catch(() => undefined)
+        void this.reflection.tick().catch(() => undefined)
+      },
       ...options.timer ? { timer: options.timer } : {},
       ...options.log ? { log: options.log } : {},
     })
@@ -362,7 +369,21 @@ export class DotService {
       settings: () => options.store.settings,
       isQuiet: () => {
         const dot = this.store.dotSessionId
-        return !this.closing && (dot === undefined || !this.host.isRunning(dot)) && this.batcher.pendingNonQuiet === 0 && this.pending.list().length === 0
+        const workBusy = this.store.work.occupying().some(run => {
+          if (run.phase === 'active') return true
+          if (run.phase !== 'reserved' && run.phase !== 'settling') return false
+          const sessionId = run.sessionId ?? run.requestedSessionId
+          return sessionId !== undefined && this.host.isRunning(sessionId)
+        })
+        return !this.closing
+          && !this.resetting
+          && (dot === undefined || !this.host.isRunning(dot))
+          && this.batcher.pendingNonQuiet === 0
+          && this.pending.list().length === 0
+          && !workBusy
+          && this.quietWaits.activeSessionIds().length === 0
+          && !this.reflection.running
+          && this.selfDeployPending === 0
       },
       now: this.now,
       timer: options.timer ?? realTimer,
@@ -937,7 +958,7 @@ export class DotService {
       try {
         await this.host.say(dot, message, carried || undefined, cardReply?.answer, pictures.length > 0 ? pictures : undefined, notices.length ? formatNoticeDisplay(notices) : undefined, documents)
       } catch (error) {
-        this.batcher.restore(this.liveNotices(notices))
+        this.batcher.requeueCarried(this.liveNotices(notices))
         throw error
       }
       for (const id of fileIds) this.fileReceipts.delete(id)
@@ -1481,27 +1502,68 @@ export class DotService {
    * human's own), wipes her ledger, and starts a clean session.
    */
   confirmFactoryReset(token: string): Promise<FactoryResetResult> {
-    return this.serial(async () => {
-      this.assertOpen()
-      const error = factoryResetTokenError(this.resetArmed, token, this.now())
-      this.resetArmed = undefined
-      if (error) throw new DotError('dot/invalid', error)
-      // Cancel before sessions stop or the store is wiped: those both make
-      // isQuiet true and would otherwise let a waiting check install.
-      this.updates.interrupt()
+    this.assertOpen()
+    const error = factoryResetTokenError(this.resetArmed, token, this.now())
+    this.resetArmed = undefined
+    if (error) return Promise.reject(new DotError('dot/invalid', error))
+    // Validate and close the lifecycle gate before waiting on anything. The
+    // drain deliberately happens outside this.serial: a tracked operation may
+    // itself be waiting for that lane, and holding the lane here would deadlock.
+    this.updates.interrupt()
+    this.resetting = true
+    this.usageStopped = true
+    return (async () => {
+      let drainCompleted = false
       try {
-        return await this.runFactoryReset()
+        await this.drainFactoryResetWork()
+        drainCompleted = true
+        // Entering the lane only after the independent drain gives earlier
+        // serialized operations their happens-before ordering without letting
+        // a lane-waiting tracked operation deadlock the barrier.
+        return await this.serial(() => this.runFactoryReset())
       } catch (failure) {
         this.updates.settingsChanged()
         throw failure
+      } finally {
+        this.resetting = false
+        this.usageStopped = false
+        if (!this.closing) {
+          // Only a completed drain proves the old self-deploy chain settled;
+          // a partial drain stays fail-closed instead of re-arming too early.
+          if (drainCompleted) this.selfDeployAbort = new AbortController()
+          // refresh is a no-op before start() and after dispose(); on a reset
+          // failure it restores the clock whose pre-reset records survived.
+          this.reminders.refresh()
+        }
       }
-    })
+    })()
+  }
+
+  /** Drain independent background channels whose writes must not cross the artifact wipe. */
+  private async drainFactoryResetWork(): Promise<void> {
+    this.selfDeployAbort.abort()
+    this.quietWaits.abortAll(this.now(), 'factory-reset')
+    if (this.usageHandle !== undefined) { this.timer.clear(this.usageHandle); this.usageHandle = undefined }
+    this.reminders.cancel()
+    this.updates.interrupt()
+    await this.reflection.cancelActive()
+    while (this.inFlight.size > 0) {
+      await Promise.allSettled([...this.inFlight])
+    }
+    await Promise.allSettled([
+      this.watchedSync,
+      this.knowledgeLane,
+      this.selfDeployChain,
+      this.usagePass,
+    ])
   }
 
   private async runFactoryReset(): Promise<FactoryResetResult> {
-    // No usage pass may start or commit while the book is being wiped; the flag
-    // is cleared on the way out whether the reset completes or throws.
-    this.usageStopped = true
+    if (this.inFlight.size > 0) {
+      throw new DotError('dot/reset-busy', 'factory reset cannot start while tracked work is still in flight')
+    }
+    // confirmFactoryReset closed the usage gate before the independent drain;
+    // it reopens only after this body succeeds or fails.
     this.resetGeneration += 1
     try {
       const archiveIds = factoryResetArchiveIds(this.store)
@@ -2277,6 +2339,7 @@ export class DotService {
    * list leaves every watch as it was. Sessions dot started are not touched.
    */
   async syncWatched(signal?: AbortSignal): Promise<void> {
+    if (this.resetting) return
     if (!this.watchedSync) {
       const run = this.syncWatchedNow().finally(() => {
         if (this.watchedSync === run) this.watchedSync = undefined
@@ -3114,6 +3177,7 @@ export class DotService {
   /** Run queued agreements/cognition changes one at a time, so none is lost. */
   private withKnowledge<T>(work: () => Promise<T>): Promise<T> {
     if (this.closing) return Promise.reject(new DotError('dot/disposed', 'dot is shutting down'))
+    if (this.resetting) return Promise.reject(new DotError('dot/reset-busy', 'factory reset is in progress'))
     const run = this.knowledgeLane.then(() => { this.assertOpen(); return work() })
     this.knowledgeLane = run.catch(() => undefined)
     return run
@@ -3824,7 +3888,7 @@ export class DotService {
       const reminder = parseNotice(text)
       const display = formatNoticeDisplay(notices)
       try { await this.host.relay(dot, dot, message, undefined, undefined, { ...reminder, entries: [...reminder.entries, ...display.entries] }) } catch (error) {
-        this.batcher.restore(this.liveNotices(notices))
+        this.batcher.requeueCarried(this.liveNotices(notices))
         throw error
       }
       await this.ackInboxWakes(notices).catch(error => this.options.log?.(`dsh-dot: inbox event was not marked delivered: ${messageOf(error)}`))
@@ -3918,6 +3982,7 @@ export class DotService {
   /** Deliveries and segment changes run one at a time, so a message never lands in a segment that is being left. */
   private track<T>(work: () => Promise<T>): Promise<T> {
     if (this.closing) return Promise.reject(new DotError('dot/disposed', 'dot is shutting down'))
+    if (this.resetting) return Promise.reject(new DotError('dot/reset-busy', 'factory reset is in progress'))
     const run = Promise.resolve().then(() => { this.assertOpen(); return work() })
     this.inFlight.add(run)
     void run.then(() => this.inFlight.delete(run), () => this.inFlight.delete(run))
@@ -4196,6 +4261,7 @@ export class DotService {
    * dot's session through the same held-notice path integrated() uses.
    */
   private selfDeployChain: Promise<void> = Promise.resolve()
+  private selfDeployPending = 0
   private selfDeployAbort = new AbortController()
 
   /** Specs await queued self-upgrade deploys here; production never waits on them. */
@@ -4204,10 +4270,11 @@ export class DotService {
   private queueSelfDeploy(isolation: TaskIsolation, commitSha: string | undefined, change: ChangeRecord): boolean {
     const self = this.options.selfInstall
     if (self?.mode !== 'linked' || !this.sameRealPath(isolation.repoRoot, self.root)) return false
-    if (this.closing || this.selfDeployAbort.signal.aborted) return false
+    if (this.closing || this.resetting || this.selfDeployAbort.signal.aborted) return false
     const root = self.root
     const sha = commitSha ?? isolation.baseSha
     const signal = this.selfDeployAbort.signal
+    this.selfDeployPending += 1
     this.selfDeployChain = this.selfDeployChain.then(async () => {
       if (this.closing || signal.aborted) return
       const text = await this.deploySelfBuild(root, sha, signal)
@@ -4215,6 +4282,7 @@ export class DotService {
       const dot = this.store.dotSessionId
       if (dot) this.notify({ sessionId: dot, kind: 'turn-end', text: `Isolated task ${change.id} "${change.title}": ${text}.`, at: this.now() })
     }).catch(error => this.options.log?.(`dsh-dot: self-upgrade deploy failed: ${messageOf(error)}`))
+      .finally(() => { this.selfDeployPending = Math.max(0, this.selfDeployPending - 1) })
     return true
   }
 
@@ -4239,20 +4307,63 @@ export class DotService {
     } catch (error) {
       return `merged, but the previous lib could not be backed up so dot was not rebuilt: ${messageOf(error)}`
     }
+    try {
+      writeSelfUpgradeJournal(this.options.homeDir, {
+        version: 1,
+        phase: 'building',
+        root,
+        backupDir,
+        lib: join(backupDir, 'lib'),
+        startedAt: this.now(),
+        sha,
+      })
+    } catch (error) {
+      return `merged, but the self-upgrade transaction journal could not be written so dot was not rebuilt: ${messageOf(error)}`
+    }
     const build = await (this.options.selfBuild ?? defaultSelfBuild)(root, signal).catch(error => ({ ok: false as const, output: messageOf(error) }))
     if (!build.ok) {
-      try {
-        rmSync(join(root, 'lib'), { recursive: true, force: true })
-        cpSync(join(backupDir, 'lib'), join(root, 'lib'), { recursive: true })
-        try { rmSync(backupDir, { recursive: true, force: true }) } catch { /* best-effort drop of the failed attempt */ }
-        return `merged, but the rebuild failed and the previous lib was restored from ${join(backupDir, 'lib')}. Build output: ${build.output}`
-      } catch (error) {
-        return `merged, but the rebuild failed and the previous lib could not be restored from ${join(backupDir, 'lib')}: ${messageOf(error)}. Build output: ${build.output}`
+      const restored = restoreSelfUpgradeLib({
+        version: 1,
+        phase: 'building',
+        root,
+        backupDir,
+        lib: join(backupDir, 'lib'),
+        startedAt: this.now(),
+        sha,
+      })
+      if (!restored.ok) {
+        return `merged, but the rebuild failed and the previous lib could not be restored and verified from ${join(backupDir, 'lib')}: ${restored.error}. The transaction journal and backup are preserved for the next start. Build output: ${build.output}`
       }
+      try {
+        clearSelfUpgradeJournal(this.options.homeDir)
+      } catch (error) {
+        return `merged, but the rebuild failed and the previous lib was restored; however the transaction journal could not be cleared: ${messageOf(error)}. Remove ${join(this.options.homeDir, 'self-upgrade', 'pending.json')} after checking the restore. Build output: ${build.output}`
+      }
+      try { rmSync(backupDir, { recursive: true, force: true }) } catch { /* best-effort drop of the failed attempt */ }
+      return `merged, but the rebuild failed and the previous lib was restored from ${join(backupDir, 'lib')}. Build output: ${build.output}`
     }
-    await this.store.setSelfUpgrade({ at: this.now(), commitSha: sha, backupDir, libHash: libHashOf(root) ?? '' })
-    await this.store.setSelfBackup({ dir: join(backupDir, 'lib'), lib: join(root, 'lib') })
+    try {
+      clearSelfUpgradeJournal(this.options.homeDir)
+    } catch (error) {
+      return `merged and dot was rebuilt, but the transaction journal could not be cleared: ${messageOf(error)}. The completed build is left in place; remove ${join(this.options.homeDir, 'self-upgrade', 'pending.json')} before restarting or recovery will restore the pre-build backup.`
+    }
+    const markerFailures: string[] = []
+    try {
+      await this.store.setSelfUpgrade({ at: this.now(), commitSha: sha, backupDir, libHash: libHashOf(root) ?? '' })
+    } catch (error) {
+      markerFailures.push(`selfUpgrade marker: ${messageOf(error)}`)
+    }
+    try {
+      await this.store.setSelfBackup({ dir: join(backupDir, 'lib'), lib: join(root, 'lib') })
+    } catch (error) {
+      markerFailures.push(`selfBackup marker: ${messageOf(error)}`)
+    }
     this.pruneSelfUpgradeBackups()
+    if (markerFailures.length > 0) {
+      const detail = markerFailures.join('; ')
+      this.options.log?.(`dsh-dot: self-upgrade build completed but announcement bookkeeping failed: ${detail}`)
+      return `merged and dot was rebuilt, but the upgrade bookkeeping could not be persisted (${detail}). The completed build is left in place and the previous lib is kept at ${join(backupDir, 'lib')}. Restart DeepSeek Harness to load it.`
+    }
     return `merged and dot was rebuilt; the previous lib is kept at ${join(backupDir, 'lib')}. Restart DeepSeek Harness to load it.`
   }
 
@@ -4614,10 +4725,11 @@ export class DotService {
   private async captureRunReport(runId: string): Promise<boolean> {
     // A pre-reset run's report must not link a post-reset change reusing the id.
     const generation = this.resetGeneration
+    if (this.resetting) return false
     const run = this.store.work.run(runId)
     if (!run?.sessionId || typeof this.host.latestReply !== 'function') return false
     const reply = await this.host.latestReply(run.sessionId, 20_000).catch(() => undefined)
-    if (!reply?.trim()) return false
+    if (!reply?.trim() || this.resetting || this.resetGeneration !== generation) return false
     try {
       const dir = join(this.options.homeDir, 'artifacts', 'evidence')
       mkdirSync(dir, { recursive: true })

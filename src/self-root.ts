@@ -1,6 +1,6 @@
 /** Locate dot's own installation so write work never lands in her live checkout. */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -122,6 +122,113 @@ export function libHashOf(root: string): string | undefined {
     return hash.digest('hex')
   } catch {
     return undefined
+  }
+}
+
+
+/** Durable in-progress self-upgrade transaction. The journal is filesystem state,
+ * separate from the user-facing success marker stored in Dorothy's domain. */
+export interface SelfUpgradeJournal {
+  readonly version: 1
+  readonly phase: 'building'
+  readonly root: string
+  readonly backupDir: string
+  readonly lib: string
+  readonly startedAt: number
+  readonly sha: string
+}
+
+export type SelfUpgradeJournalRead =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'pending'; readonly journal: SelfUpgradeJournal; readonly path: string }
+  | { readonly kind: 'corrupt'; readonly path: string; readonly reason: string }
+
+export function selfUpgradeJournalPath(homeDir: string): string {
+  return join(homeDir, 'self-upgrade', 'pending.json')
+}
+
+/** Atomically replace the transaction journal from a same-directory temporary file. */
+export function writeSelfUpgradeJournal(homeDir: string, journal: SelfUpgradeJournal): void {
+  const dir = join(homeDir, 'self-upgrade')
+  mkdirSync(dir, { recursive: true })
+  const path = selfUpgradeJournalPath(homeDir)
+  const temp = join(dir, `pending.json.${process.pid}.${Date.now()}.tmp`)
+  writeFileSync(temp, JSON.stringify(journal, null, 2) + '\n')
+  renameSync(temp, path)
+}
+
+function validJournal(value: unknown, homeDir: string, self: SelfInstall): SelfUpgradeJournal | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const row = value as Partial<SelfUpgradeJournal>
+  if (row.version !== 1 || row.phase !== 'building') return undefined
+  if (typeof row.root !== 'string' || typeof row.backupDir !== 'string' || typeof row.lib !== 'string' || typeof row.sha !== 'string') return undefined
+  if (typeof row.startedAt !== 'number' || !Number.isFinite(row.startedAt) || row.sha.trim() === '') return undefined
+  if (canonicalPath(realpathOrResolve(row.root)) !== canonicalPath(realpathOrResolve(self.root))) return undefined
+  const upgradeRoot = realpathOrResolve(join(homeDir, 'self-upgrade'))
+  const backup = realpathOrResolve(row.backupDir)
+  if (!insideOrEqual(upgradeRoot, backup) || canonicalPath(backup) === canonicalPath(upgradeRoot)) return undefined
+  const expectedLib = realpathOrResolve(join(row.backupDir, 'lib'))
+  if (canonicalPath(realpathOrResolve(row.lib)) !== canonicalPath(expectedLib)) return undefined
+  return row as SelfUpgradeJournal
+}
+
+/** Read and strictly validate the pending transaction. Corruption is evidence, never a delete instruction. */
+export function readSelfUpgradeJournal(homeDir: string, self: SelfInstall): SelfUpgradeJournalRead {
+  const path = selfUpgradeJournalPath(homeDir)
+  if (!existsSync(path)) return { kind: 'none' }
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
+    const journal = validJournal(parsed, homeDir, self)
+    if (!journal) return { kind: 'corrupt', path, reason: 'journal failed validation' }
+    return { kind: 'pending', journal, path }
+  } catch (error) {
+    return { kind: 'corrupt', path, reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+export function clearSelfUpgradeJournal(homeDir: string): void {
+  rmSync(selfUpgradeJournalPath(homeDir), { force: true })
+}
+
+/** Restore a validated journal's lib and verify the copied bytes by hash. */
+export function restoreSelfUpgradeLib(
+  journal: SelfUpgradeJournal,
+  copy: (from: string, to: string) => void = (from, to) => cpSync(from, to, { recursive: true }),
+): { readonly ok: true; readonly libHash: string } | { readonly ok: false; readonly error: string } {
+  try {
+    const expected = libHashOf(journal.backupDir)
+    if (!expected) return { ok: false, error: `backup lib ${journal.lib} is missing or empty` }
+    rmSync(join(journal.root, 'lib'), { recursive: true, force: true })
+    copy(journal.lib, join(journal.root, 'lib'))
+    const restored = libHashOf(journal.root)
+    if (restored !== expected) return { ok: false, error: `restored lib hash ${restored ?? '(missing)'} does not match backup ${expected}` }
+    return { ok: true, libHash: expected }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/**
+ * Recover a crash between backup and build completion. The backup is copied back
+ * first; the journal is removed only after the restored hash is verified.
+ */
+export function recoverSelfUpgrade(homeDir: string, self: SelfInstall, log?: (message: string) => void): 'none' | 'recovered' | 'corrupt' | 'failed' {
+  const found = readSelfUpgradeJournal(homeDir, self)
+  if (found.kind === 'none') return 'none'
+  if (found.kind === 'corrupt') {
+    log?.(`dsh-dot: self-upgrade journal ${found.path} is corrupt or foreign; preserving it for inspection: ${found.reason}`)
+    return 'corrupt'
+  }
+  const { journal } = found
+  try {
+    const restored = restoreSelfUpgradeLib(journal)
+    if (!restored.ok) throw new Error(restored.error)
+    clearSelfUpgradeJournal(homeDir)
+    log?.(`dsh-dot: interrupted self-upgrade restored ${join(journal.root, 'lib')} from ${journal.lib}`)
+    return 'recovered'
+  } catch (error) {
+    log?.(`dsh-dot: interrupted self-upgrade could not be restored; journal and backup are preserved: ${error instanceof Error ? error.message : String(error)}`)
+    return 'failed'
   }
 }
 

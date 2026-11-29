@@ -88,10 +88,21 @@ export class NoticeBatcher {
     if (items.length && !this.disposed) this.options.onEmpty?.()
     return items
   }
-  restore(batch: readonly Notice[]): void {
+  /** Requeue notices already taken for an explicit human/reminder delivery that failed. */
+  requeueCarried(batch: readonly Notice[]): void {
     if (this.disposed || !batch.length) return
     this.options.onEnqueue?.()
     this.items.unshift(...batch.map(notice => ({ notice, wake: true, dueAt: 0 })))
+    this.retryAt = this.timer.now() + 60_000
+    if (this.handle !== undefined) { this.timer.clear(this.handle); this.handle = undefined }
+    this.schedule(60_000)
+  }
+
+  private restore(batch: readonly Entry[]): void {
+    if (this.disposed || !batch.length) return
+    this.options.onEnqueue?.()
+    this.items.unshift(...batch.map(entry => ({ ...entry, dueAt: 0 })))
+    if (!batch.some(entry => entry.wake)) return
     this.retryAt = this.timer.now() + 60_000
     if (this.handle !== undefined) { this.timer.clear(this.handle); this.handle = undefined }
     this.schedule(60_000)
@@ -108,7 +119,7 @@ export class NoticeBatcher {
     this.flushing = true
     let failed = false
     try { await this.flush(ready.map(entry => entry.notice)) }
-    catch { failed = true; this.restore(ready.map(entry => entry.notice)) }
+    catch { failed = true; this.restore(ready) }
     finally {
       this.flushing = false
       if (!failed && !this.items.length) this.options.onEmpty?.()

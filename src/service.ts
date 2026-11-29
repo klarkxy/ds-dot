@@ -45,7 +45,7 @@ import { READ_ROWS_DEFAULT, READ_ROWS_MAX, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MA
 import { InboxLedger, fenceUntrusted, inboxNotice, memoryInboxTable } from './inbox.ts'
 import { type DotHost, type WorkspaceRow } from './host.ts'
 import { clip, ledgerSummary } from './ledger.ts'
-import { applyLinkEvent, linkMatchesSubject, makeTaskLink, parseLinkRef, scanReportLinks, taskLinkId } from './links.ts'
+import { applyLinkEvent, inboxBackfillOrder, linkMatchesSubject, makeTaskLink, parseLinkRef, scanReportLinks, taskLinkId } from './links.ts'
 import { directoriesConflict } from './lock.ts'
 import { IdleChecker, idleCandidates } from './idle-check.ts'
 import { ACCEPTED_DELIVERY_HINT, IDLE_SILENCE_HINT } from './task-hints.ts'
@@ -3734,7 +3734,7 @@ export class DotService {
   /** A fresh link still learns from inbox rows stored before it existed (a pull_request event may predate the run report). */
   private learnFromStoredInbox(link: TaskLink): TaskLink {
     let next = link
-    for (const record of this.inbox.list()) {
+    for (const record of inboxBackfillOrder(this.inbox.list())) {
       if (!linkMatchesSubject(next, record)) continue
       next = applyLinkEvent(next, record, this.now()) ?? next
     }

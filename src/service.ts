@@ -2971,15 +2971,21 @@ export class DotService {
 
   /**
    * The [recipes] section of the reflection instruction: up to three recipes
-   * with at least three finished outcomes on the current revision, with
+   * with at least three finished outcomes on the current revision, most recent
+   * result first so a recipe with new outcomes is not crowded out, with
    * objective per-revision counts for earlier restorable revisions.
    */
   private reflectionRecipeHints(): string {
     const finished = (row: { readonly accepted: number; readonly cancelled: number }) => row.accepted + row.cancelled
+    const candidates = this.store.recipes
+      .map(recipe => {
+        const live = this.liveRecipeChanges(recipe.id)
+        return { recipe, live, latest: mergeRecipeOutcomes(recipe.outcomes, live)[0]?.at ?? 0 }
+      })
+      .sort((a, b) => b.latest - a.latest)
     const rows: string[] = []
-    for (const recipe of this.store.recipes) {
+    for (const { recipe, live } of candidates) {
       if (rows.length >= 3) break
-      const live = this.liveRecipeChanges(recipe.id)
       const stats = recipeRevisionStats(recipe, live)
       const current = stats.find(row => row.revision === recipe.revision)
       if (!current || finished(current) < 3) continue

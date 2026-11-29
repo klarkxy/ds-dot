@@ -5573,15 +5573,40 @@ describe('recipe proposals', () => {
     return h.store.recipeProposal('rpp-old')!
   }
 
-  it('raises no automatic proposal for a regressed recipe on the periodic tick or after pruning', async () => {
+  it('raises no automatic proposal for a regressed recipe on the periodic tick', async () => {
     const h = setup()
     await h.service.ensureDot()
     await regressed(h)
     await (h.service as unknown as { reminders: { tick(): Promise<void> } }).reminders.tick()
-    await (h.service as unknown as { pruneWorkArtifactsIfNeeded(maxKeep?: number): Promise<void> }).pruneWorkArtifactsIfNeeded(1)
     // Let any fire-and-forget periodic work settle before asserting nothing was filed.
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(h.store.recipeProposals).toHaveLength(0)
+    await h.service.dispose()
+  })
+
+  it('raises no automatic proposal for a regressed recipe after history pruning removes a change', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await regressed(h)
+    for (const [title, at] of [['old', 1], ['new', 2]] as const) {
+      const change = await h.service.createWorkChange({ title, goal: title, cwd: dir(), at })
+      await h.store.work.setControl(change.id, 'cancelled', at)
+    }
+    await (h.service as unknown as { pruneWorkArtifactsIfNeeded(maxKeep?: number): Promise<void> }).pruneWorkArtifactsIfNeeded(1)
+    expect(h.store.work.listChanges().map(change => change.title)).toEqual(['new'])
+    expect(h.store.recipeProposals).toHaveLength(0)
+    await h.service.dispose()
+  })
+
+  it('rotates reflection hints toward recipes with the most recent results', async () => {
+    const h = setup()
+    for (const name of ['a', 'b', 'c']) await regressed(h, name)
+    let late = await regressed(h, 'z')
+    late = upsertRecipeOutcome(late, { changeId: 'late', title: 'late', revision: 2, result: 'accepted', failedRounds: 0, at: 99 })
+    await h.store.putRecipe(late)
+    const hints = (h.service as unknown as { reflectionRecipeHints(): string }).reflectionRecipeHints()
+    expect(hints.split('\n')[0]).toContain(`- ${late.id} "z"`)
+    expect(hints.match(/^- /gm)).toHaveLength(3)
     await h.service.dispose()
   })
 

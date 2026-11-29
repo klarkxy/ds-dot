@@ -27,6 +27,8 @@ import { TASK_BRANCH_PREFIX, TASK_WORKTREES_DIR, listTaskWorktrees, runGit } fro
 import { killProcessTree, libHashOf, runSelfBuild, selfUpgradeJournalPath } from './self-root.ts'
 import { canonicalPath, onDiskPath } from './work.ts'
 import { upsertRecipeOutcome } from './recipes.ts'
+import { handoffTokens } from './segments.ts'
+import { transcriptRows } from './transcript.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
@@ -836,6 +838,169 @@ describe('DotService segments', () => {
     expect(h.calls).toContain(`say ${next} and the changelog`)
   })
 
+  it('skips a context-full rollover when the fixed prompt is half the line and logs once per session', async () => {
+    const logs: string[] = []
+    const h = setup(undefined, undefined, join(tmpdir(), 'dsh-dot-spec-rollover-blocked'), { log: line => { logs.push(line) } })
+    const dot = await h.service.ensureDot()
+    h.events.set(dot, [human('a', 10), reply('b', 20)])
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 30_000, tools: 5_000, messages: 45_000 } })
+
+    await h.service.onDotIdle(dot)
+    await h.service.onDotIdle(dot)
+
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(h.calls).not.toContain(`release-dot ${dot}`)
+    expect(logs.filter(line => line.includes('rollover skipped'))).toEqual([
+      `dsh-dot: rollover skipped for ${dot}: the fixed prompt (35000 tokens) is at least half of the rollover line (70000); trim [agreements] or pinned cognition`,
+    ])
+  })
+
+  it('does not count the replaceable handoff as fixed prompt when checking rollover', async () => {
+    const h = setup()
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('a', 10), reply('b', 20)])
+    const dot = await h.service.newSegment()
+    expect(dot).not.toBe(first)
+
+    const handoff = handoffTokens(h.store.segment?.opening)
+    expect(handoff).toBeGreaterThan(0)
+    h.events.set(dot, [human('c', 30), reply('d', 40)])
+    h.setContext({
+      ...OVER_THE_LINE,
+      breakdown: { system: 34_998 + handoff, tools: 1, messages: 45_000 },
+    })
+
+    await h.service.onDotIdle(dot)
+
+    expect(h.store.dotSessionId).not.toBe(dot)
+    expect(h.store.segment).toMatchObject({ reason: 'context-full' })
+  })
+
+  it('latches a context-full segment that is already full after its first inbound turn', async () => {
+    const logs: string[] = []
+    const h = setup(undefined, undefined, join(tmpdir(), 'dsh-dot-spec-context-stall'), { log: line => { logs.push(line) } })
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('a', 10), reply('b', 20)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(first)
+    const dot = h.store.dotSessionId!
+    expect(h.store.segment).toMatchObject({ sessionId: dot, reason: 'context-full' })
+
+    h.events.set(dot, [human('c', 30), reply('d', 40)])
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 100, tools: 100, messages: 79_800 } })
+    await h.service.onDotIdle(dot)
+
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(logs.filter(line => line.includes('rollover skipped'))).toEqual([
+      `dsh-dot: rollover skipped for ${dot}: this segment opened after a context-full rollover and is already full after its first turn; in-place compaction continues instead`,
+    ])
+    expect((await h.service.contextView()).rolloverAt).toBeUndefined()
+
+    h.events.set(dot, [human('c', 30), reply('d', 40), human('e', 50), reply('f', 60)])
+    await h.service.onDotIdle(dot)
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(logs.filter(line => line.includes('rollover skipped'))).toHaveLength(1)
+
+    await h.service.say('go on')
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(h.calls).toContain(`say ${dot} go on`)
+    expect(h.calls).not.toContain(`release-dot ${dot}`)
+  })
+
+  it('latches when the first inbound message carries a notice with the human body', async () => {
+    const logs: string[] = []
+    const h = setup(undefined, undefined, join(tmpdir(), 'dsh-dot-spec-context-stall-notice'), { log: line => { logs.push(line) } })
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('a', 10), reply('b', 20)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(first)
+    const dot = h.store.dotSessionId!
+    expect(h.store.segment).toMatchObject({ sessionId: dot, reason: 'context-full' })
+
+    const carried = '[dot notice] watched task finished'
+    const carriedMessage: RawEvent = {
+      type: 'user/message',
+      time: 30,
+      data: {
+        content: [{ type: 'text', text: `${carried}\n\nplease check it` }],
+        source: { kind: 'user', dshDot: { carriedChars: carried.length } },
+      },
+    }
+    const events = [carriedMessage, reply('looking', 40)]
+    expect(transcriptRows(events).map(row => row.role)).toEqual(['notice', 'human', 'dot'])
+    h.events.set(dot, events)
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 100, tools: 100, messages: 79_800 } })
+
+    await h.service.onDotIdle(dot)
+
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(h.calls).not.toContain(`release-dot ${dot}`)
+    expect(logs.filter(line => line.includes('this segment opened after a context-full rollover'))).toEqual([
+      `dsh-dot: rollover skipped for ${dot}: this segment opened after a context-full rollover and is already full after its first turn; in-place compaction continues instead`,
+    ])
+  })
+
+  it('latches a stalled context-full move when delivery arrives before the after-turn check', async () => {
+    const logs: string[] = []
+    const h = setup(undefined, undefined, join(tmpdir(), 'dsh-dot-spec-context-stall-delivery'), { log: line => { logs.push(line) } })
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('a', 10), reply('b', 20)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(first)
+    const dot = h.store.dotSessionId!
+    expect(h.store.segment).toMatchObject({ sessionId: dot, reason: 'context-full' })
+
+    h.events.set(dot, [human('c', 30), reply('d', 40)])
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 100, tools: 100, messages: 79_800 } })
+
+    await h.service.say('go on')
+
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(h.calls).toContain(`say ${dot} go on`)
+    expect(h.calls).not.toContain(`release-dot ${dot}`)
+    expect(logs.filter(line => line.includes('this segment opened after a context-full rollover'))).toEqual([
+      `dsh-dot: rollover skipped for ${dot}: this segment opened after a context-full rollover and is already full after its first turn; in-place compaction continues instead`,
+    ])
+
+    await h.service.onDotIdle(dot)
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(logs.filter(line => line.includes('this segment opened after a context-full rollover'))).toHaveLength(1)
+  })
+
+  it('rolls a context-full segment normally when only a later inbound turn fills it', async () => {
+    const h = setup()
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('a', 10), reply('b', 20)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(first)
+    const dot = h.store.dotSessionId!
+
+    h.events.set(dot, [human('c', 30), reply('d', 40)])
+    h.setContext({ ...OVER_THE_LINE, usedTokens: 1_000 })
+    await h.service.onDotIdle(dot)
+    expect(h.store.dotSessionId).toBe(dot)
+
+    h.events.set(dot, [human('c', 30), reply('d', 40), human('e', 50), reply('f', 60)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(dot)
+    expect(h.store.dotSessionId).not.toBe(dot)
+    expect(h.store.segment).toMatchObject({ reason: 'context-full' })
+  })
+
+  it('rolls a first full inbound turn normally when the segment opened for another reason', async () => {
+    const h = setup()
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('a', 10), reply('b', 20)])
+    const manual = await h.service.newSegment()
+    expect(h.store.segment).toMatchObject({ sessionId: manual, reason: 'manual' })
+
+    h.events.set(manual, [human('c', 30), reply('d', 40)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(manual)
+    expect(h.store.dotSessionId).not.toBe(manual)
+    expect(h.store.segment).toMatchObject({ reason: 'context-full' })
+  })
+
   it('checks the line again before a delivery when the turn-end check could not move', async () => {
     const h = setup()
     const dot = await h.service.ensureDot()
@@ -879,6 +1044,34 @@ describe('DotService segments', () => {
     expect(third).not.toBe(second)
     expect(h.calls).toContain(`handoff-view ${second} ${third}`)
     expect(h.store.segment?.openCard).toBeUndefined()
+  })
+
+  it('omits the rollover line from the context view when the fixed-prompt guard blocks rollover', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 30_000, tools: 5_000, messages: 45_000 } })
+
+    const blocked = await h.service.contextView()
+
+    expect(blocked.usedTokens).toBe(80_000)
+    expect(blocked.rolloverAt).toBeUndefined()
+
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 20_000, tools: 5_000, messages: 45_000 } })
+    expect((await h.service.contextView()).rolloverAt).toBe(70_000)
+  })
+
+  it('omits the rollover line from clearUsage exactly when the rollover guard holds', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 30_000, tools: 5_000, messages: 45_000 } })
+
+    const blocked = await h.service.clearUsage()
+
+    expect(blocked.rolloverAt).toBeUndefined()
+    expect(blocked.usage).toEqual({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0 })
+
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 20_000, tools: 5_000, messages: 45_000 } })
+    expect((await h.service.clearUsage()).rolloverAt).toBe(70_000)
   })
 
   it('accumulates token usage across segment rollovers and supports clearing mid-segment', async () => {
@@ -1645,17 +1838,47 @@ describe('DotService knowledge', () => {
     expect((await h.service.undoAgreements()).agreements.entries.map(entry => entry.text)).toEqual(['call me Captain', 'likes tea'])
   })
 
-  it('accepts entries of any size through every write path', async () => {
+  it('caps model-authored cognition entries while human and agreement paths stay uncapped', async () => {
     const h = setup()
     await h.service.ensureDot()
-    // No per-entry or total limit: the dot tool, the panel edit and the proposal path all accept them.
     await h.service.setAgreements(`- ${'z'.repeat(4500)}\n`)
     expect(await h.service.agreementAdd('x'.repeat(500))).toContain('Recorded as an agreement')
     await h.service.editAgreements({ op: 'add', text: 'y'.repeat(4200) })
-    await h.service.cognitionAdd('q'.repeat(4500))
+
+    await expect(h.service.cognitionAdd('q'.repeat(401))).rejects.toMatchObject({ code: 'dot/invalid', message: expect.stringContaining('under 400 characters') })
+    await h.service.cognitionAdd('q'.repeat(400))
+    await expect(h.service.cognitionUpdate('q'.repeat(400), 'r'.repeat(401))).rejects.toMatchObject({ code: 'dot/invalid', message: expect.stringContaining('under 400 characters') })
+    await h.service.editCognition({ op: 'add', text: 'u'.repeat(1000) })
+    await expect(h.service.cognitionUpdate('u'.repeat(1000), 'u'.repeat(1000))).resolves.toContain('Updated')
+
     const texts = h.store.agreementEntries.map(entry => entry.text)
     expect(texts).toEqual(['z'.repeat(4500), 'x'.repeat(500), 'y'.repeat(4200)])
-    expect(h.store.cognitionEntries.map(entry => entry.text)).toContain('q'.repeat(4500))
+    expect(h.store.cognitionEntries.map(entry => entry.text)).toEqual(['q'.repeat(400), 'u'.repeat(1000)])
+  })
+
+  it('wakes an existing long cognition entry instead of rejecting its unchanged text', async () => {
+    const h = setup(undefined, undefined, undefined, { cognitionPromptEntries: 1 })
+    const long = 'w'.repeat(500)
+    await h.service.editCognition({ op: 'add', text: long })
+    h.advance(10)
+    await h.service.cognitionAdd('fresh short')
+
+    const dormant = (await h.service.knowledgeView()).cognition.entries.find(entry => entry.text === long)
+    expect(dormant).toMatchObject({ id: 'c1', active: false, seenAt: 1000 })
+
+    h.advance(10)
+    await h.service.cognitionAdd(long)
+    expect(h.store.cognitionEntries.find(entry => entry.id === 'c1')).toMatchObject({ text: long, seenAt: 1020 })
+
+    const applyOps = h.service as unknown as { applyCognitionOps(ops: string, baseVersion: number): Promise<void> }
+    h.advance(10)
+    await applyOps.applyCognitionOps(JSON.stringify([{ op: 'add', text: long }]), h.store.cognitionVersion)
+    expect(h.store.cognitionEntries.find(entry => entry.id === 'c1')).toMatchObject({ text: long, seenAt: 1030 })
+
+    await expect(applyOps.applyCognitionOps(JSON.stringify([{ op: 'add', text: 'x'.repeat(401) }]), h.store.cognitionVersion))
+      .rejects.toMatchObject({ code: 'dot/invalid', message: expect.stringContaining('under 400 characters') })
+    await expect(applyOps.applyCognitionOps(JSON.stringify([{ op: 'update', id: 'c2', text: 'y'.repeat(401) }]), h.store.cognitionVersion))
+      .rejects.toMatchObject({ code: 'dot/invalid', message: expect.stringContaining('under 400 characters') })
   })
 
   it('matches cognition entries by text or unique substring, dormant ones too, and refuses pinned ones', async () => {
@@ -1859,6 +2082,38 @@ describe('DotService knowledge', () => {
     expect(await h.service.cognitionList({ query: 'nonexistent-needle' })).toContain('No cognition entries match "nonexistent-needle" (45 stored).')
     await expect(h.service.cognitionList({ offset: -1 })).rejects.toMatchObject({ code: 'dot/invalid' })
     await expect(h.service.cognitionList({ limit: 0 })).rejects.toMatchObject({ code: 'dot/invalid' })
+  })
+
+  it('searches all cognition for reflection with ids, states, query filtering, and 20-entry pages', async () => {
+    const h = setup(undefined, undefined, undefined, { cognitionPromptEntries: 2 })
+    await h.service.ensureDot()
+    expect(await h.service.reflectionCognitionSearch({})).toBe('No cognition entries yet.')
+    await h.service.cognitionAdd('pinned alpha preference')
+    await h.service.editCognition({ op: 'pin', id: 'c1', pinned: true })
+    for (let index = 2; index <= 24; index += 1) {
+      h.advance(10)
+      await h.service.cognitionAdd(`alpha note ${index}`)
+    }
+
+    const first = await h.service.reflectionCognitionSearch({ query: 'Alpha' })
+
+    expect(first).toContain('Cognition entries matching "Alpha" (1–20 of 24)')
+    expect(first).toContain('- c1 · pinned · 1970-01-01 · pinned alpha preference')
+    expect(first).toContain('- c24 · active · 1970-01-01 · alpha note 24')
+    expect(first).toContain('- c23 · dormant · 1970-01-01 · alpha note 23')
+    expect(first).toContain('- c6 · dormant · 1970-01-01 · alpha note 6')
+    expect(first).not.toContain('- c5 ·')
+    expect(first).toContain('More entries remain; pass offset=20 to continue.')
+
+    const second = await h.service.reflectionCognitionSearch({ query: 'alpha', offset: 20 })
+
+    expect(second).toContain('Cognition entries matching "alpha" (21–24 of 24)')
+    expect(second).toContain('- c5 · dormant · 1970-01-01 · alpha note 5')
+    expect(second).toContain('- c2 · dormant · 1970-01-01 · alpha note 2')
+    expect(second).not.toContain('- c24 ·')
+    expect(second).not.toContain('More entries remain')
+    expect(await h.service.reflectionCognitionSearch({ query: 'missing' })).toBe('No cognition entries match "missing" (24 stored).')
+    await expect(h.service.reflectionCognitionSearch({ offset: -1 })).rejects.toMatchObject({ code: 'dot/invalid' })
   })
 
   it('rejects a string pinned flag instead of treating it as truthy', async () => {

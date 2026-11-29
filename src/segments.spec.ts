@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { IDLE_MIN_TOKENS, IDLE_ROLLOVER_MS, openingText, reasonAfterTurn, reasonBeforeDelivery, type DeliveryCheck } from './segments.ts'
+import { IDLE_MIN_TOKENS, IDLE_ROLLOVER_MS, handoffTokens, openingText, reasonAfterTurn, reasonBeforeDelivery, type DeliveryCheck } from './segments.ts'
 
 const base: DeliveryCheck = { replied: true, now: 10 * IDLE_ROLLOVER_MS, persona: 'p', frozenPersona: 'p', model: 'a/b@', frozenModel: 'a/b@' }
 
@@ -41,6 +41,22 @@ describe('reasonAfterTurn', () => {
     expect(reasonAfterTurn({ usedTokens: 69, rolloverAt: 70 })).toBeUndefined()
     expect(reasonAfterTurn({ usedTokens: 70 })).toBeUndefined()
     expect(reasonAfterTurn({})).toBeUndefined()
+  })
+
+  it('does not roll over when the fixed prompt is already half the line', () => {
+    const blocked = { usedTokens: 80, rolloverAt: 70, breakdown: { system: 30, tools: 5, messages: 45 } }
+    expect(reasonAfterTurn(blocked)).toBeUndefined()
+    expect(reasonAfterTurn({ ...blocked, breakdown: { system: 20, tools: 10, messages: 50 } })).toBe('context-full')
+    expect(reasonAfterTurn({ usedTokens: 80, rolloverAt: 70 })).toBe('context-full')
+  })
+
+  it('excludes the replaceable handoff from the fixed prompt check', () => {
+    const opening = 'x'.repeat(39)
+    expect(handoffTokens(undefined)).toBe(0)
+    expect(handoffTokens(opening)).toBe(10)
+    const blocked = { usedTokens: 80, rolloverAt: 70, breakdown: { system: 30, tools: 5, messages: 45 } }
+    expect(reasonAfterTurn(blocked, handoffTokens(opening))).toBe('context-full')
+    expect(reasonAfterTurn(blocked, 0)).toBeUndefined()
   })
 })
 

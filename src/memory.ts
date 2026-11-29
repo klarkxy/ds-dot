@@ -25,6 +25,18 @@ export function normalizeEntry(text: string): string {
   return text.replace(/\s*\r?\n\s*/g, ' ').trim().replace(BULLET, '').trim()
 }
 
+export const COGNITION_ENTRY_MAX_CHARS = 400
+
+/** Model-authored cognition is one small point; waking or confirming an existing long entry writes no new text. */
+export function checkModelWrites(before: readonly CognitionEntry[], after: readonly CognitionEntry[]): void {
+  const prior = new Map(before.map(entry => [entry.id, entry.text]))
+  for (const entry of after) {
+    if (prior.get(entry.id) !== entry.text && entry.text.length > COGNITION_ENTRY_MAX_CHARS) {
+      throw new KnowledgeError('dot/invalid', `a cognition entry holds one point; keep it under ${COGNITION_ENTRY_MAX_CHARS} characters (this one has ${entry.text.length})`)
+    }
+  }
+}
+
 /** Whitespace- and case-insensitive comparison key for matching; never stored. */
 export function entryKey(text: string): string {
   return text.replace(/\s+/g, ' ').trim().toLowerCase()

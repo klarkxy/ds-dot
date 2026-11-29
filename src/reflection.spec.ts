@@ -3,7 +3,7 @@ import { DEFAULT_SETTINGS, TOOL, type CognitionEntry } from './contracts.ts'
 import type { RawEvent } from './chat.ts'
 import type { DotHost } from './host.ts'
 import { applyCognitionOps, parseCognitionOps } from './memory.ts'
-import { ReflectionRunner, REFLECTION_FAILURE_COOLDOWN_MS, REFLECTION_INSTRUCTIONS, REFLECTION_INTERVAL_MS, REFLECTION_PRESET_ID, REFLECTION_PROPOSE_TOOL, REFLECTION_SUBMIT_TOOL, apply as applyReflection, buildReflectionInstruction, reflectionDue } from './reflection.ts'
+import { ReflectionRunner, REFLECTION_ALLOW, REFLECTION_COGNITION_TOOL, REFLECTION_FAILURE_COOLDOWN_MS, REFLECTION_INSTRUCTIONS, REFLECTION_INTERVAL_MS, REFLECTION_PRESET_ID, REFLECTION_PROPOSE_TOOL, REFLECTION_SUBMIT_TOOL, apply as applyReflection, buildReflectionInstruction, reflectionDue } from './reflection.ts'
 import { DotStore } from './store.ts'
 
 const entry = (id: string, text: string, seenAt = 1, pinned?: true): CognitionEntry => ({ id, text, createdAt: seenAt, updatedAt: seenAt, seenAt, ...(pinned ? { pinned } : {}) })
@@ -294,6 +294,28 @@ describe('buildReflectionInstruction', () => {
     expect(buildReflectionInstruction({ agreements: [], cognition: [], limit: 30, now: 0 })).toContain('(none yet)')
   })
 
+  it('lists every pinned and active entry but only the twenty most recent dormant entries', () => {
+    const dormant = Array.from({ length: 25 }, (_, index) => entry(`c-d${String(index + 1).padStart(2, '0')}`, `dormant note ${index + 1}`, index + 1))
+    const cognition = [
+      entry('c-p', 'a pinned fact', 1, true),
+      entry('c-a', 'an active fact', 1000),
+      ...dormant,
+    ]
+    const text = buildReflectionInstruction({ agreements: [], cognition, limit: 2, now: 0 })
+
+    expect(text).toContain('- c-p · pinned · 1970-01-01 · a pinned fact')
+    expect(text).toContain('- c-a · active · 1970-01-01 · an active fact')
+    const dormantLines = text.match(/^- c-d\d+ · dormant · /gm) ?? []
+    expect(dormantLines).toHaveLength(20)
+    expect(dormantLines[0]).toContain('c-d25')
+    expect(dormantLines.at(-1)).toContain('c-d06')
+    expect(text).not.toContain('c-d05')
+    expect(text).toContain('(5 older dormant entries are not listed; search them with dot_reflection_cognition before adding an entry that may already exist, and to merge or remove old ones.)')
+
+    const twenty = buildReflectionInstruction({ agreements: [], cognition: [...cognition.slice(0, 2), ...dormant.slice(0, 20)], limit: 2, now: 0 })
+    expect(twenty).not.toContain('older dormant entries are not listed')
+  })
+
   it('adds the recipes section only when hints exist', () => {
     const plain = buildReflectionInstruction({ agreements: [], cognition: [], limit: 30, now: 0 })
     expect(plain).not.toContain('[recipes]')
@@ -319,7 +341,7 @@ describe('buildReflectionInstruction', () => {
 })
 
 describe('reflection preset tool row', () => {
-  it('registers only the three internal tools and hides inherited global tools', () => {
+  it('registers only the internal reflection tools and hides inherited global tools', () => {
     const registered: Array<Record<string, unknown>> = []
     const filters: Array<{ allow?: readonly string[] }> = []
     const ctx = {
@@ -332,7 +354,8 @@ describe('reflection preset tool row', () => {
       effect: (fn: () => unknown) => { fn(); return () => {} },
     }
     applyReflection(ctx as never)
-    expect(registered.map(tool => tool.name).sort()).toEqual([TOOL.searchHistory, TOOL.readHistory, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL].sort())
+    expect(registered.map(tool => tool.name).sort()).toEqual([TOOL.searchHistory, TOOL.readHistory, REFLECTION_COGNITION_TOOL, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL].sort())
+    expect(REFLECTION_ALLOW).toContain(REFLECTION_COGNITION_TOOL)
     // Model-facing reflection tools never bind cognition to a fixed character.
     expect(JSON.stringify(registered)).not.toMatch(/Dorothy|桃乐丝/)
     // Visibility is no longer restricted on the preset scope (that also hid the

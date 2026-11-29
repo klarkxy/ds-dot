@@ -4,6 +4,7 @@
  * decisions: when a segment ends and what the next one opens with.
  */
 import { TOOL, type RolloverReason } from './contracts.ts'
+import { CHARS_PER_TOKEN } from './context-surface.ts'
 import { handoffText, type Handoff } from './handoff.ts'
 import { stamp } from './transcript.ts'
 
@@ -87,8 +88,19 @@ export function reasonBeforeDelivery(check: DeliveryCheck): RolloverReason | und
   return undefined
 }
 
+/** The estimated token count of the frozen handoff section; a rollover replaces it rather than carrying it forward. */
+export function handoffTokens(opening: string | undefined): number {
+  return opening ? Math.ceil(opening.length / CHARS_PER_TOKEN) : 0
+}
+
+/** A fresh segment would start at least half full, so rolling over cannot relieve it; the preset's in-place compaction handles growth instead. */
+export function rolloverBlocked(check: { readonly usedTokens?: number; readonly rolloverAt?: number; readonly breakdown?: { readonly system: number; readonly tools: number; readonly messages: number } }, handoff = 0): boolean {
+  return check.breakdown !== undefined && check.rolloverAt !== undefined && check.breakdown.system + check.breakdown.tools - handoff >= check.rolloverAt / 2
+}
+
 /** Checked when dot's turn has ended. */
-export function reasonAfterTurn(check: { readonly usedTokens?: number; readonly rolloverAt?: number }): RolloverReason | undefined {
+export function reasonAfterTurn(check: { readonly usedTokens?: number; readonly rolloverAt?: number; readonly breakdown?: { readonly system: number; readonly tools: number; readonly messages: number } }, handoff = 0): RolloverReason | undefined {
+  if (rolloverBlocked(check, handoff)) return undefined
   return check.usedTokens !== undefined && check.rolloverAt !== undefined && check.usedTokens >= check.rolloverAt ? 'context-full' : undefined
 }
 

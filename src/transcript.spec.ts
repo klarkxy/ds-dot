@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RawEvent } from './chat.ts'
-import { awaitingReply, clipTokens, estimateTokens, exchanges, formatRows, openCardState, transcriptRows } from './transcript.ts'
+import { awaitingReply, clipTokens, estimateTokens, exchanges, formatRows, inboundMessageCount, openCardState, transcriptRows } from './transcript.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
 import { settingsUpdateBlock } from './self-settings.ts'
 
@@ -53,6 +53,16 @@ describe('transcriptRows', () => {
       { role: 'notice', text: carried, at: 1 },
       { role: 'human', text: 'please check it', at: 1 },
     ])
+  })
+
+  it('counts a carried-notice user message as one inbound message', () => {
+    const carried = '[dot notice] watched task finished'
+    expect(inboundMessageCount([
+      human(1, `${carried}\n\nplease check it`, { dshDot: { carriedChars: carried.length } }),
+      notice(2, '[dot notice] relayed update'),
+      reply(3, 'checking'),
+      { seq: 4, type: 'user/message', data: { content: text('checkpoint'), source: { kind: 'compact-checkpoint' } } },
+    ])).toBe(2)
   })
 
   it('omits settings-only carried context and preserves the human words', () => {

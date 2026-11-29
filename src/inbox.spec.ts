@@ -16,7 +16,7 @@ import { DotStore, type DotDomainHandle } from './store.ts'
 import { makeTaskLink } from './links.ts'
 
 function memoryDomain() {
-  const names = ['state', 'tasks', 'tickets', 'schedules', 'proposals', 'recipes', 'links', 'recipe_proposals', 'changes', 'inputs', 'runs', 'verifications', 'peers', 'inbox']
+  const names = ['state', 'cards', 'past_segments', 'cognition', 'cognition_history', 'tasks', 'tickets', 'schedules', 'proposals', 'recipes', 'links', 'recipe_proposals', 'changes', 'inputs', 'runs', 'verifications', 'peers', 'inbox']
   const tables: Record<string, Map<string, unknown>> = {}
   for (const name of names) tables[name] = new Map()
   const handles = new Map<string, ReturnType<DotDomainHandle['table']>>()

@@ -34,7 +34,8 @@ import { WorkBook } from './work.ts'
 
 function makeFakeDomain() {
   const tables: Record<string, Map<string, unknown>> = {
-    state: new Map(), tasks: new Map(), tickets: new Map(), schedules: new Map(), proposals: new Map(),
+    state: new Map(), cards: new Map(), past_segments: new Map(), cognition: new Map(), cognition_history: new Map(),
+    tasks: new Map(), tickets: new Map(), schedules: new Map(), proposals: new Map(),
     recipes: new Map(), links: new Map(), recipe_proposals: new Map(), changes: new Map(), inputs: new Map(), runs: new Map(), verifications: new Map(), peers: new Map(),
   }
   const deletes: string[] = []
@@ -453,6 +454,8 @@ describe('6. Bounded state.cards, durable task-table deletes, and WorkBook histo
     }
     expect(store.cards.length).toBeLessThanOrEqual(MAX_STORED_CARDS)
     expect(store.cardSequence).toBe(MAX_STORED_CARDS + 15)
+    expect(tables.cards!.size).toBe(store.cards.length)
+    expect(tables.state!.get('current') as Record<string, unknown>).not.toHaveProperty('cards')
 
     for (let i = 1; i <= MAX_TASKS + 5; i++) {
       await store.track({ sessionId: `s-${i}`, origin: 'started', title: `T${i}`, goal: 'g', cwd: '/w', at: i })

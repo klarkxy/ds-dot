@@ -224,4 +224,71 @@ describe('old data directory', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  it('opens a v12 state row under v13, splits its large fields, and rereads them from the new tables', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dot-v12-open-'))
+    const backend = new JsonStorageBackend(root)
+    const facility = new DomainFacility({
+      storage: { backend: { get: (name: string) => {
+        if (name !== 'json') throw new Error('unexpected backend')
+        return backend
+      } } }, logger: { error() {}, warn() {} }, emit() {},
+    } as never, { backend: 'json' })
+    const cardOne = {
+      id: 'dot-card-1', number: 1, sessionId: 'dot-old', callId: 'call-1', title: 'First card',
+      view: { type: 'confirm', id: 'ok' }, expired: true,
+    }
+    const cardTwo = {
+      id: 'dot-card-2', number: 2, sessionId: 'dot-live', callId: 'call-2', title: 'Second card',
+      view: { type: 'options', id: 'choice', options: [{ label: 'A' }] }, expired: false,
+    }
+    const cognitionLive = [{ id: 'c3', text: 'live understanding', createdAt: 3, updatedAt: 3, seenAt: 3 }]
+    const cognitionOld = [{ id: 'c2', text: 'older understanding', createdAt: 2, updatedAt: 2, seenAt: 2 }]
+    const v12Document = {
+      unit: { name: 'klarkxy_dsh_dot', version: 12 },
+      global: null,
+      tables: {
+        state: { [STATE_KEY]: {
+          dotSessionId: 'dot-live',
+          cardSequence: 2,
+          knowledgeIdSeq: { a: 0, c: 3 },
+          segment: { sessionId: 'dot-live', startedAt: 30, persona: 'persona' },
+          cards: [cardOne, cardTwo],
+          pastSegments: [{ sessionId: 'dot-old', startedAt: 10, endedAt: 20, reason: 'manual' }],
+          cognitionEntries: cognitionLive,
+          cognitionEntryHistory: [{ at: 25, entries: cognitionOld }],
+        } },
+      },
+    }
+    await writeFile(join(root, 'klarkxy_dsh_dot.json'), JSON.stringify(v12Document), 'utf8')
+    try {
+      const domain = await openCompatibleDomain(spec => facility.open(spec), dotDomain)
+      const store = new DotStore(domain)
+      expect(store.cards.map(row => row.id)).toEqual(['dot-card-1', 'dot-card-2'])
+      expect(store.pastSegments).toEqual([{ sessionId: 'dot-old', startedAt: 10, endedAt: 20, reason: 'manual' }])
+      expect(store.cognitionEntries).toEqual(cognitionLive)
+      expect(store.cognitionEntryHistory).toEqual([{ at: 25, entries: cognitionOld }])
+
+      await store.flush()
+      const stripped = domain.table('state').get(STATE_KEY) as Record<string, unknown>
+      for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) {
+        expect(key in stripped, key).toBe(false)
+      }
+      await domain.close()
+
+      const again = await openCompatibleDomain(spec => facility.open(spec), dotDomain)
+      const store2 = new DotStore(again)
+      expect(store2.cards.map(row => row.id)).toEqual(['dot-card-1', 'dot-card-2'])
+      expect(store2.pastSegments).toEqual([{ sessionId: 'dot-old', startedAt: 10, endedAt: 20, reason: 'manual' }])
+      expect(store2.cognitionEntries).toEqual(cognitionLive)
+      expect(store2.cognitionEntryHistory).toEqual([{ at: 25, entries: cognitionOld }])
+      expect(again.table('cards').get('dot-card-2')).toMatchObject({ title: 'Second card' })
+      expect(again.table('cognition').get(STATE_KEY)).toEqual({ entries: cognitionLive })
+      await again.close()
+    } finally {
+      await facility.closeAll()
+      await backend.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })

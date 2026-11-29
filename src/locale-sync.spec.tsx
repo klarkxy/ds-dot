@@ -33,6 +33,10 @@ import { apply as applyClient, createDotCards } from './client.tsx'
 function fakeDomain(seed: Record<string, Record<string, unknown>> = {}) {
   const tables: Record<string, Map<string, unknown>> = {
     state: new Map(Object.entries(seed.state ?? {})),
+    cards: new Map(Object.entries(seed.cards ?? {})),
+    past_segments: new Map(Object.entries(seed.past_segments ?? {})),
+    cognition: new Map(Object.entries(seed.cognition ?? {})),
+    cognition_history: new Map(Object.entries(seed.cognition_history ?? {})),
     tasks: new Map(Object.entries(seed.tasks ?? {})),
     tickets: new Map(Object.entries(seed.tickets ?? {})),
     schedules: new Map(Object.entries(seed.schedules ?? {})),

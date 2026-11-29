@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, SETTING_FIELDS, validateMcpCredentialSet } from './contracts.ts'
 import { DEFAULT_ADDRESS, DEFAULT_PERSONA, PERSONA_MAX_CHARS } from './persona.ts'
 import { lockedField, parseSettings, patchSettings } from './settings.ts'
-import { DotStore } from './store.ts'
+import { DotStore, type DotDomainHandle } from './store.ts'
 
 describe('parseSettings', () => {
   it('validates idle check interval with zero as disabled', () => {
@@ -161,10 +161,18 @@ describe('patchSettings', () => {
 
 describe('DotStore settings', () => {
   it('keeps settings next to the dot session id', async () => {
-    const rows = new Map<string, unknown>()
-    const table = { entries: () => rows.entries(), get: (key: string) => rows.get(key), put: async (key: string, value: unknown) => { rows.set(key, value) } }
-    const empty = new Map<string, unknown>()
-    const domain = { table: (name: 'state' | 'tasks') => name === 'state' ? table : { entries: () => empty.entries(), get: () => undefined, put: async () => {} }, close: async () => {} }
+    const names = ['state', 'cards', 'past_segments', 'cognition', 'cognition_history', 'tasks', 'schedules', 'proposals', 'recipes', 'links', 'recipe_proposals', 'changes', 'inputs', 'runs', 'verifications', 'peers', 'inbox', 'github_poll', 'watchdog']
+    const tables: Record<string, Map<string, unknown>> = {}
+    for (const name of names) tables[name] = new Map()
+    const domain: DotDomainHandle = {
+      table: name => ({
+        entries: () => tables[name]!.entries(),
+        get: key => tables[name]!.get(key),
+        put: async (key, value) => { tables[name]!.set(key, value) },
+        delete: async key => tables[name]!.delete(key),
+      }),
+      close: async () => {},
+    }
     const store = new DotStore(domain)
     await store.setDot({ dotSessionId: 'dot1' })
     await store.setSettings(patchSettings(store.settings, { scope: 'tracked' }))

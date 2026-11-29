@@ -288,6 +288,7 @@ const frUi: UiText = {
   sFactoryCancel: 'Annuler',
   sFactoryBusy: 'Restauration…',
   sFactoryDone: 'Paramètres d’usine rétablis.',
+  sFactoryCredentialsRetained: 'Les identifiants MCP suivants n’ont pas pu être supprimés du magasin d’identifiants de l’hôte ; supprimez-les manuellement :',
   sFactoryFailed: 'Échec de la réinitialisation : ',
   sFactoryScope: 'Sera effacé',
   sFactoryTasks: '{n} session(s) suivie(s)',

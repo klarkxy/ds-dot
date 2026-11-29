@@ -436,6 +436,9 @@ function FactoryResetField({ locale, api, onSaved }: { locale: CopyLocale; api: 
         setError(result.archiveFailed.map(row => `${row.sessionId}: ${row.message}`).join('\n'))
       } else {
         setDone(t(locale, 'sFactoryDone'))
+        if (result.credentialsRetained?.length) {
+          setError(`${t(locale, 'sFactoryCredentialsRetained')} ${result.credentialsRetained.join(', ')}`)
+        }
       }
       setBusy(false)
       api.settings(new AbortController().signal).then(onSaved, () => {})

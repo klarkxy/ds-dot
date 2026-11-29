@@ -289,6 +289,19 @@ describe('runSelfBuild', () => {
       cleanup()
     }
   })
+
+  it('collects the full output tail when the child writes more than a pipe buffer', async () => {
+    const { dir, cleanup } = makeRoot('dot-self-close-')
+    try {
+      const script = `process.stdout.write('x'.repeat(200000));process.stderr.write('TAIL-MARKER')`
+      const command = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`
+      const result = await runSelfBuild(dir, command)
+      expect(result.ok).toBe(true)
+      expect(result.output.endsWith('TAIL-MARKER')).toBe(true)
+    } finally {
+      cleanup()
+    }
+  })
 })
 
 async function viWaitForFileGrow(target: string): Promise<void> {

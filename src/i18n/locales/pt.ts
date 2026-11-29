@@ -288,6 +288,7 @@ const ptUi: UiText = {
   sFactoryCancel: 'Cancelar',
   sFactoryBusy: 'Restaurando…',
   sFactoryDone: 'Configurações de fábrica restauradas.',
+  sFactoryCredentialsRetained: 'As seguintes credenciais MCP não puderam ser removidas do armazenamento de credenciais do host; remova-as manualmente:',
   sFactoryFailed: 'Falha na restauração: ',
   sFactoryScope: 'Será limpo',
   sFactoryTasks: '{n} sessão(ões) acompanhada(s)',

@@ -268,6 +268,41 @@ describe('factory reset', () => {
     expect([...document.querySelectorAll('button')].some(button => button.textContent === 'Restore factory settings')).toBe(true)
     await act(async () => root.unmount())
   })
+
+  it('shows retained MCP credentials alongside the done notice', async () => {
+    const api = {
+      models: async () => ({ groups: [] }),
+      settings: async () => current,
+      settingProposals: async () => [],
+      decideSetting: async () => 'ok',
+      setSettings: async (patch: Partial<DotSettings>) => { current = { ...current, ...patch } as DotSettings; return current },
+      previewFactoryReset: async () => ({
+        token: 'tok-creds', expiresAt: Date.now() + 60_000,
+        tasks: 1, changes: 1, runs: 1, schedules: 0, recipes: 0, proposals: 0, cards: 0, inbox: 0,
+        ownedSessions: 1, pastSegments: 0, reflections: 0, hasAgreements: false, hasCognition: false,
+        archiveSessionIds: ['s-owned'],
+      }),
+      confirmFactoryReset: async () => ({ archived: ['s-owned'], archiveFailed: [], sessionId: 'dot-new', at: 1, credentialsRetained: ['DOT_MCP_SLACK_TOKEN'] }),
+    }
+    let current: DotSettings = { ...DEFAULT_SETTINGS }
+    function Harness() {
+      const [settings, setSettings] = useState<DotSettings>(current)
+      return <SettingsPanel locale="en" api={api as never} settings={settings} onSaved={setSettings} />
+    }
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(<Harness />))
+    await act(async () => { await Promise.resolve() })
+    const previewBtn = [...document.querySelectorAll('button')].find(button => button.textContent === 'Preview what will be cleared')!
+    await act(async () => previewBtn.click())
+    await act(async () => { await Promise.resolve() })
+    const confirm = [...document.querySelectorAll('button')].find(button => button.textContent === 'Restore factory settings')!
+    await act(async () => confirm.click())
+    await act(async () => { await Promise.resolve() })
+    expect(document.body.textContent).toContain('Factory settings restored.')
+    expect(document.body.textContent).toContain('could not be removed from the host credential store')
+    expect(document.body.textContent).toContain('DOT_MCP_SLACK_TOKEN')
+    await act(async () => root.unmount())
+  })
 })
 
 describe('auto update setting', () => {

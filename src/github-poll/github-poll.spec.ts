@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -666,6 +666,55 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
     await migrated.updateRepoState('acme/widgets', { lastMode: 'webhook', lastDeliveredAt: 100 })
     await migrated.recordDelivery('acme/widgets', 'poll', 101)
     expect(deliveryHandoff(migrated.getRepoState('acme/widgets'), 'poll')).toBe(100)
+
+    const sameModePoll = new GithubPollCursorStore(undefined)
+    await sameModePoll.updateRepoState('acme/widgets', { lastMode: 'poll', lastDeliveredAt: 200 })
+    await sameModePoll.recordDelivery('acme/widgets', 'poll', 150)
+    expect(sameModePoll.getRepoState('acme/widgets')?.lastPollDeliveredAt).toBe(200)
+
+    const sameModeWebhook = new GithubPollCursorStore(undefined)
+    await sameModeWebhook.updateRepoState('acme/widgets', { lastMode: 'webhook', lastDeliveredAt: 200 })
+    await sameModeWebhook.recordDelivery('acme/widgets', 'webhook', 150)
+    expect(sameModeWebhook.getRepoState('acme/widgets')?.lastWebhookDeliveredAt).toBe(200)
+  })
+
+  it('does not write a spill file for a context-only event that never reaches the inbox', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-spill-home-'))
+    try {
+      const cursorStore = new GithubPollCursorStore(undefined)
+      const submitted: InboxEventInput[] = []
+      const settings = patchSettings(DEFAULT_SETTINGS, {
+        githubPoll: { enabled: true, repos: ['acme/widgets'], webhookRepos: [], ghPath: 'gh', intervalSec: 120, streams: { issues: true, pulls: true, comments: true, ci: false }, ignoredActors: ['codecov[bot]'] },
+      })
+      const adapter = new GithubPollSourceAdapter({
+        settings: () => settings.githubPoll!,
+        cursorStore,
+        homeDir: home,
+        links: () => [],
+        putLink: async () => {},
+        change: () => undefined,
+        runsForChange: () => [],
+        markClosureReady: async () => ({ ok: true }),
+        emitResultNotice: () => {},
+        inboxList: () => [],
+        submitInbox: async input => { submitted.push(input); return 'stored' },
+        dotSessionId: () => undefined,
+        now: () => 200,
+      })
+      const longBody = `coverage details ${'x'.repeat(650)}`
+      const result = await adapter.receive({
+        source: 'github', sourceId: 'primary-github', deliveryId: 'gh-poll:bot-spill',
+        type: 'issue_comment.created', subject: 'acme/widgets#55', title: 'Codecov',
+        actor: 'codecov[bot]', summary: longBody, receivedAt: 150, originSource: 'github-poll',
+      }, { repo: 'acme/widgets', rawBody: longBody, senderType: 'Bot' })
+      expect(result.action).toBe('context-only')
+      expect(result.inboxResult).toBeUndefined()
+      expect(submitted).toHaveLength(0)
+      const spillDir = join(home, 'artifacts', 'inbox')
+      expect(existsSync(spillDir) ? readdirSync(spillDir).length : 0).toBe(0)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   it('accepts poll-to-webhook events only after the opposite-mode handoff timestamp', async () => {

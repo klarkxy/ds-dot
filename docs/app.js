@@ -2,7 +2,7 @@ async function loadBlogContent() {
   const catalogResponse = await fetch('content/catalog.jsonl');
   if (!catalogResponse.ok) throw new Error(`catalog request failed with HTTP ${catalogResponse.status}`);
   const catalogText = await catalogResponse.text();
-  const entries = catalogText.split(/\r?\n/).filter((line) => line.trim()).map((line, index) => {
+  const parsedEntries = catalogText.split(/\r?\n/).filter((line) => line.trim()).map((line, index) => {
     let row;
     try {
       row = JSON.parse(line);
@@ -19,6 +19,7 @@ async function loadBlogContent() {
     }
     return { kind, file };
   });
+  const entries = [...new Map(parsedEntries.map((entry) => [entry.file, entry])).values()];
   const loaded = await Promise.all(entries.map(async (entry) => {
     const response = await fetch(entry.file);
     if (!response.ok) throw new Error(`${entry.file} request failed with HTTP ${response.status}`);

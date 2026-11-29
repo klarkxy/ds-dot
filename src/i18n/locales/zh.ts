@@ -289,6 +289,7 @@ export const zhUi = {
   sFactoryCancel: '取消',
   sFactoryBusy: '正在恢复…',
   sFactoryDone: '已恢复出厂设置。',
+  sFactoryCredentialsRetained: '以下 MCP 凭据未能从宿主凭据库删除，请手动删除：',
   sFactoryFailed: '恢复失败：',
   sFactoryScope: '将清除',
   sFactoryTasks: '{n} 个受跟踪的会话',

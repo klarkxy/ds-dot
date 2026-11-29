@@ -1644,12 +1644,18 @@ export class DotService {
       await this.usagePass
       // Dot-owned MCP tokens leave the host credential store with the servers.
       const mcpRefs = dotOwnedCredentialRefs(Object.values(this.store.settings.mcpServers ?? {}))
+      const credentialsRetained: string[] = []
+      for (const ref of mcpRefs) {
+        try {
+          await this.options.credentials?.unset?.(ref)
+        } catch (failure) {
+          credentialsRetained.push(ref)
+          this.options.log?.(`dsh-dot: factory reset could not remove MCP credential ${ref}: ${messageOf(failure)}`)
+        }
+      }
       try {
         await this.store.factoryReset(this.now())
         sharedDotMcp().onSettingsChanged?.()
-        for (const ref of mcpRefs) {
-          try { await this.options.credentials?.unset?.(ref) } catch { /* best effort */ }
-        }
       } catch (failure) {
         throw new DotError('dot/reset-incomplete', `Factory reset is incomplete: sessions were archived and artifact files were removed, but clearing Dorothy's records failed (${messageOf(failure)}). Request a new preview to retry the remaining cleanup.`)
       }
@@ -1694,7 +1700,7 @@ export class DotService {
         sessionId,
         data: { archived: archived.length, archiveFailed: archiveFailed.length },
       })
-      return { archived, archiveFailed, sessionId, at: this.now() }
+      return { archived, archiveFailed, sessionId, at: this.now(), ...(credentialsRetained.length > 0 ? { credentialsRetained } : {}) }
     } finally {
       this.usageStopped = false
     }

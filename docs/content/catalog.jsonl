@@ -1,3 +1,4 @@
+{"kind":"recording","file":"recordings/unified-proposals.json"}
 {"kind":"recording","file":"recordings/github-admission.json"}
 {"kind":"recording","file":"recordings/settings-redesign.json"}
 {"kind":"recording","file":"recordings/composer-files.json"}
@@ -17,12 +18,12 @@
 {"kind":"recording","file":"recordings/mcp-servers.json"}
 {"kind":"recording","file":"recordings/entry-knowledge.json"}
 {"kind":"post","file":"posts/welcome.json"}
+{"kind":"post","file":"posts/notes-and-quiet.json"}
 {"kind":"post","file":"posts/github-watch.json"}
 {"kind":"post","file":"posts/oranges-and-hello.json"}
 {"kind":"post","file":"posts/recipe-book.json"}
 {"kind":"post","file":"posts/extra-hands.json"}
 {"kind":"post","file":"posts/memory-in-lines.json"}
-{"kind":"post","file":"posts/notes-and-quiet.json"}
 {"kind":"post","file":"posts/run-watchdog.json"}
 {"kind":"post","file":"posts/boundaries.json"}
 {"kind":"post","file":"posts/parallel-and-diff.json"}

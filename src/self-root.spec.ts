@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PACKAGE_NAME } from './auto-update.ts'
-import { detectSelfInstall, insideOrEqual, killProcessTree, libHashOf, realpathOrResolve, runSelfBuild } from './self-root.ts'
+import { detectSelfInstall, insideOrEqual, killProcessTree, libHashOf, readSelfUpgradeJournal, realpathOrResolve, recoverSelfUpgrade, restoreSelfUpgradeLib, runSelfBuild, writeSelfUpgradeJournal } from './self-root.ts'
 
 function makeRoot(prefix: string): { dir: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -145,6 +145,101 @@ describe('libHashOf', () => {
       expect(libHashOf(dir)).toBe(first)
     } finally {
       cleanup()
+    }
+  })
+})
+
+
+describe('self-upgrade transaction journal', () => {
+  function journalFixture(prefix: string) {
+    const root = mkdtempSync(join(tmpdir(), `${prefix}root-`))
+    const home = mkdtempSync(join(tmpdir(), `${prefix}home-`))
+    mkdirSync(join(root, 'lib'), { recursive: true })
+    writeFileSync(join(root, 'lib', 'index.js'), 'old lib')
+    const backupDir = join(home, 'self-upgrade', '1000-abcdef12')
+    mkdirSync(join(backupDir, 'lib'), { recursive: true })
+    writeFileSync(join(backupDir, 'lib', 'index.js'), 'old lib')
+    const self = { root: realpathSync.native(root), mode: 'linked' as const }
+    const journal = {
+      version: 1 as const,
+      phase: 'building' as const,
+      root: self.root,
+      backupDir,
+      lib: join(backupDir, 'lib'),
+      startedAt: 1000,
+      sha: 'abcdef1234567890',
+    }
+    return {
+      root: self.root, home, backupDir, self, journal,
+      cleanup: () => { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) },
+    }
+  }
+
+  it('restores a damaged lib from a valid crash journal and clears it only after verification', () => {
+    const f = journalFixture('dot-self-journal-')
+    try {
+      writeSelfUpgradeJournal(f.home, f.journal)
+      writeFileSync(join(f.root, 'lib', 'index.js'), 'broken partial build')
+      const logs: string[] = []
+      expect(recoverSelfUpgrade(f.home, f.self, message => logs.push(message))).toBe('recovered')
+      expect(readFileSync(join(f.root, 'lib', 'index.js'), 'utf8')).toBe('old lib')
+      expect(readSelfUpgradeJournal(f.home, f.self).kind).toBe('none')
+      expect(readFileSync(join(f.backupDir, 'lib', 'index.js'), 'utf8')).toBe('old lib')
+      expect(logs.some(row => row.includes('interrupted self-upgrade restored'))).toBe(true)
+    } finally {
+      f.cleanup()
+    }
+  })
+
+  it('rejects foreign or unsafe journal paths without deleting or restoring anything', () => {
+    const f = journalFixture('dot-self-journal-reject-')
+    const foreign = mkdtempSync(join(tmpdir(), 'dot-self-foreign-'))
+    try {
+      writeSelfUpgradeJournal(f.home, { ...f.journal, backupDir: foreign, lib: join(foreign, 'lib') })
+      writeFileSync(join(f.root, 'lib', 'index.js'), 'damaged but preserved')
+      expect(readSelfUpgradeJournal(f.home, f.self).kind).toBe('corrupt')
+      expect(recoverSelfUpgrade(f.home, f.self)).toBe('corrupt')
+      expect(readFileSync(join(f.root, 'lib', 'index.js'), 'utf8')).toBe('damaged but preserved')
+      expect(readSelfUpgradeJournal(f.home, f.self).kind).toBe('corrupt')
+      expect(readFileSync(join(f.backupDir, 'lib', 'index.js'), 'utf8')).toBe('old lib')
+
+      writeSelfUpgradeJournal(f.home, { ...f.journal, root: foreign })
+      expect(readSelfUpgradeJournal(f.home, f.self).kind).toBe('corrupt')
+      expect(recoverSelfUpgrade(f.home, f.self)).toBe('corrupt')
+    } finally {
+      f.cleanup()
+      rmSync(foreign, { recursive: true, force: true })
+    }
+  })
+
+  it('shared restore verification rejects an incomplete copy and preserves the pending journal', () => {
+    const f = journalFixture('dot-self-journal-partial-')
+    try {
+      writeSelfUpgradeJournal(f.home, f.journal)
+      const restored = restoreSelfUpgradeLib(f.journal, (_from, to) => {
+        mkdirSync(to, { recursive: true })
+        writeFileSync(join(to, 'index.js'), 'partial')
+      })
+      expect(restored.ok).toBe(false)
+      expect(readFileSync(join(f.root, 'lib', 'index.js'), 'utf8')).toBe('partial')
+      expect(readSelfUpgradeJournal(f.home, f.self).kind).toBe('pending')
+      expect(readFileSync(join(f.backupDir, 'lib', 'index.js'), 'utf8')).toBe('old lib')
+    } finally {
+      f.cleanup()
+    }
+  })
+
+  it('preserves journal and backup when the backup cannot be restored completely', () => {
+    const f = journalFixture('dot-self-journal-fail-')
+    try {
+      rmSync(join(f.backupDir, 'lib'), { recursive: true, force: true })
+      writeSelfUpgradeJournal(f.home, f.journal)
+      expect(recoverSelfUpgrade(f.home, f.self)).toBe('failed')
+      expect(readSelfUpgradeJournal(f.home, f.self).kind).toBe('pending')
+      writeFileSync(join(f.root, 'lib', 'index.js'), 'still damaged')
+      expect(readFileSync(join(f.root, 'lib', 'index.js'), 'utf8')).toBe('still damaged')
+    } finally {
+      f.cleanup()
     }
   })
 })

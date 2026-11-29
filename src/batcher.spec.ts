@@ -54,6 +54,45 @@ describe('idle notice queue', () => {
     b.push(n('a')); await b.drain(); b.hold(n('b')); c.advance(60_000); await Promise.resolve()
     expect(batches).toEqual([['a'], ['a', 'b']])
   })
+  it('restores mixed failed deliveries with original wake and quiet metadata', async () => {
+    const c = clock(), batches: string[][] = []
+    let fail = true
+    const b = new NoticeBatcher(async items => {
+      batches.push(items.map(item => item.sessionId))
+      if (fail) { fail = false; throw Error('offline') }
+    }, { timer: c.timer, isIdle: () => true })
+    b.push(n('wake'))
+    b.hold(n('held'))
+    b.hold(n('quiet'), { quiet: true })
+    await b.drain()
+    expect(batches).toEqual([['wake', 'held', 'quiet']])
+    expect(b.size).toBe(3)
+    expect(b.waking).toBe(1)
+    expect(b.pendingNonQuiet).toBe(2)
+    c.advance(59_000)
+    await Promise.resolve()
+    expect(batches).toHaveLength(1)
+    c.advance(1_000)
+    await Promise.resolve()
+    expect(batches).toEqual([['wake', 'held', 'quiet'], ['wake', 'held', 'quiet']])
+    expect(b.size).toBe(0)
+  })
+
+  it('restores an all-held failed batch without autonomous retry scheduling', () => {
+    const c = clock()
+    const b = new NoticeBatcher(async () => {}, { timer: c.timer, isIdle: () => true })
+    const internal = b as unknown as { restore(entries: readonly { notice: Notice; wake: boolean; dueAt: number; quiet?: boolean }[]): void }
+    internal.restore([
+      { notice: n('held'), wake: false, dueAt: 0 },
+      { notice: n('quiet'), wake: false, dueAt: 0, quiet: true },
+    ])
+    expect(b.size).toBe(2)
+    expect(b.waking).toBe(0)
+    expect(b.pendingNonQuiet).toBe(1)
+    expect(c.advance(60_000)).toBeUndefined()
+    expect(b.size).toBe(2)
+  })
+
   it('does not let new arrivals or idle wake bypass the 60 second retry deadline', async () => {
     const c = clock(), calls: number[] = []
     let fail = true

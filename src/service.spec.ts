@@ -23,7 +23,7 @@ import { openCompatibleDomain } from '@klarkxy/dsh-plugin-kit/domain'
 import { dotDomain } from './storage.ts'
 import { DotStore, type DotDomainHandle } from './store.ts'
 import { TASK_BRANCH_PREFIX, TASK_WORKTREES_DIR, listTaskWorktrees, runGit } from './git-worktree.ts'
-import { killProcessTree, libHashOf, runSelfBuild } from './self-root.ts'
+import { killProcessTree, libHashOf, runSelfBuild, selfUpgradeJournalPath } from './self-root.ts'
 import { canonicalPath, onDiskPath } from './work.ts'
 import { upsertRecipeOutcome } from './recipes.ts'
 import { Context } from '@deepseek-ai/cordis'
@@ -3508,7 +3508,183 @@ async function failedLaunchReopen(present: boolean) {
   return result
 }
 
+describe('auto-update lifecycle quiet gate', () => {
+  function updateHarness(home: string, extra: Parameters<typeof setup>[3] = {}) {
+    const calls: { updatedTo?: string; versions: number } = { versions: 0 }
+    const manager: PluginManagerLike = {
+      listBundles: async () => [{ name: PACKAGE_NAME, version: '0.3.0', update: 'registry' }],
+      listVersions: async () => { calls.versions += 1; return { status: 'listed' as const, installed: '0.3.0', registry: 'https://registry.test', versions: [{ version: '0.3.1', prerelease: false, bundle: true }] } },
+      updateBundle: async (_name, to) => {
+        calls.updatedTo = to
+        return { from: '0.3.0', to, result: { application: 'applied' } }
+      },
+    }
+    const h = setup({ autoUpdate: true }, undefined, home, { ...extra, pluginManager: () => manager })
+    return { h, calls }
+  }
+
+  async function eventually(assertion: () => void): Promise<void> {
+    const started = Date.now()
+    let last: unknown
+    while (Date.now() - started < 2_000) {
+      try { assertion(); return } catch (error) { last = error }
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    throw last instanceof Error ? last : new Error('timed out waiting for test condition')
+  }
+
+  async function beginQuietBlockedCheck(h: ReturnType<typeof setup>, calls: { updatedTo?: string; versions: number }) {
+    const checking = h.service.checkUpdates()
+    await eventually(() => expect(calls.versions).toBe(1))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(h.delays()).toContain(60_000)
+    expect(calls.updatedTo).toBeUndefined()
+    return { checking }
+  }
+
+  async function finishQuietCheck(h: ReturnType<typeof setup>, checking: Promise<unknown>, calls: { updatedTo?: string; versions: number }) {
+    await h.service.flushNotices()
+    h.fire()
+    await checking
+    expect(calls.updatedTo).toBe('0.3.1')
+  }
+
+  it('waits for an active WorkBook run and resumes after it clears', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-update-active-'))
+    const { h, calls } = updateHarness(home)
+    try {
+      await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Active', cwd: '/active', goal: 'g', at: 1 })
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'run' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      const { checking } = await beginQuietBlockedCheck(h, calls)
+      await h.service.finishWorkRun(runId, 'completed')
+      await finishQuietCheck(h, checking, calls)
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('waits for an active quiet wait and resumes after the wait and run clear', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-update-quietwait-'))
+    const mockJobs = createMockJobsService()
+    const { h, calls } = updateHarness(home, { get: name => (name === 'jobs' ? mockJobs.service : undefined) })
+    try {
+      await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Quiet', cwd: '/quiet', goal: 'g', at: 1 })
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'run' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      const sid = h.store.work.run(runId)!.sessionId!
+      mockJobs.start('j-update', sid, 'build')
+      const turnEnd = h.service.onTurnEnd(sid)
+      await eventually(() => expect(h.service.hasActiveQuietWait(sid)).toBe(true))
+      const { checking } = await beginQuietBlockedCheck(h, calls)
+      mockJobs.settle('j-update', 'completed')
+      await turnEnd
+      await h.service.finishWorkRun(runId, 'completed')
+      await finishQuietCheck(h, checking, calls)
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('waits for a running reflection pass and resumes when the pass finishes', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-update-reflection-'))
+    const { h, calls } = updateHarness(home)
+    try {
+      await h.service.ensureDot()
+      await h.store.setSettings({ ...h.store.settings, reflection: true })
+      await h.store.noteConversation(1)
+      h.advance(24 * 60 * 60_000)
+      let releaseReflection: () => void = () => {}
+      const gate = new Promise<void>(resolve => { releaseReflection = resolve })
+      h.reflectionHooks.promptHook = () => gate
+      expect(await h.service.reflection.tick()).toBe(true)
+      expect(h.service.reflection.running).toBe(true)
+      const { checking } = await beginQuietBlockedCheck(h, calls)
+      releaseReflection()
+      await eventually(() => expect(h.service.reflection.running).toBe(false))
+      await finishQuietCheck(h, checking, calls)
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('waits for a queued self-deploy build and resumes after it settles', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-update-selfdeploy-home-'))
+    const root = mkdtempSync(join(tmpdir(), 'dsh-dot-update-selfdeploy-root-'))
+    mkdirSync(join(root, 'lib'), { recursive: true })
+    writeFileSync(join(root, 'lib', 'index.js'), 'old lib')
+    let releaseBuild: () => void = () => {}
+    const gate = new Promise<void>(resolve => { releaseBuild = resolve })
+    const { h, calls } = updateHarness(home, {
+      selfInstall: { root, mode: 'linked' },
+      git: async () => '',
+      selfBuild: async () => { await gate; return { ok: true, output: 'built' } },
+    })
+    try {
+      await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Self', cwd: root, goal: 'g', at: 1 })
+      const queued = (h.service as unknown as { queueSelfDeploy(isolation: unknown, sha: string, change: unknown): boolean }).queueSelfDeploy(
+        { kind: 'worktree', repoRoot: root, worktree: root, branch: 'dot/task-x', baseSha: '0123456789abcdef', state: 'merged', at: 1 },
+        '0123456789abcdef',
+        change,
+      )
+      expect(queued).toBe(true)
+      const { checking } = await beginQuietBlockedCheck(h, calls)
+      releaseBuild()
+      await h.service.selfDeploysSettled()
+      await finishQuietCheck(h, checking, calls)
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('factory reset', () => {
+  it('drains a lane-waiting tracked task outside the reset lane instead of deadlocking', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    let releaseLane: () => void = () => {}
+    let releaseTracked: () => void = () => {}
+    const laneGate = new Promise<void>(resolve => { releaseLane = resolve })
+    const trackedGate = new Promise<void>(resolve => { releaseTracked = resolve })
+    const laneHold = h.service.serialSettings(async () => { await laneGate; return 'lane-held' })
+    const order: string[] = []
+    const tracked = (h.service as unknown as { track<T>(work: () => Promise<T>): Promise<T> }).track(async () => {
+      await trackedGate
+      return h.service.serialSettings(async () => {
+        await h.store.setAgreementEntries([{ id: 'a-stale', text: 'pre-reset write', createdAt: 1, updatedAt: 1 }])
+        order.push('tracked-write')
+        return 'tracked-done'
+      })
+    })
+    const reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+    // Let reset reach its independent drain, then make the already tracked task
+    // queue for the lane before releasing the lane holder. The old ordering
+    // deadlocked here: reset held the lane while drain awaited this task.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    releaseTracked()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    releaseLane()
+    expect(await tracked).toBe('tracked-done')
+    expect(await laneHold).toBe('lane-held')
+    const result = await reset
+    expect(result.archiveFailed).toEqual([])
+    expect(order).toEqual(['tracked-write'])
+    // The write completed before the barrier and therefore was wiped instead of
+    // crossing it as post-reset state.
+    expect(h.store.agreementEntries).toEqual([])
+    // A failed/completed reset does not leave the lifecycle gate closed.
+    await expect(h.service.read(result.sessionId)).resolves.toBeTypeOf('string')
+    await h.service.dispose()
+  })
+
   it('resets released Dorothy segments and reflections without resuming their agents', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-cold-'))
     const h = setup(undefined, undefined, home)
@@ -3545,6 +3721,25 @@ describe('factory reset', () => {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })
     }
+  })
+
+  it('re-arms reminders and reopens tracked work when reset fails after the drain', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    h.service.startReminders()
+    const added = await h.service.scheduleAdd({ title: 'proof', prompt: 'still armed', everyMinutes: 10 })
+    const id = /sch-[0-9a-f]+/.exec(added)![0]!
+    expect(h.delays()).toContain(600_000)
+    const originalArchive = h.host.archive
+    h.host.archive = async sessionId => { if (sessionId === dot) throw new Error('archive storage unavailable'); return originalArchive(sessionId) }
+    await expect(h.service.confirmFactoryReset(h.service.previewFactoryReset().token)).rejects.toMatchObject({ code: 'dot/reset-incomplete' })
+    // The failure happened after drain cancelled the clock; because records were
+    // retained for retry, the same ten-minute wake is armed again.
+    expect(h.delays()).toContain(600_000)
+    // resetting was cleared on the failure path, so ordinary tracked and knowledge work is usable.
+    await expect(h.service.scheduleRemove(id)).resolves.toMatch(/removed|delete/i)
+    await expect((h.service as unknown as { withKnowledge<T>(work: () => Promise<T>): Promise<T> }).withKnowledge(async () => 'knowledge-open')).resolves.toBe('knowledge-open')
+    await h.service.dispose()
   })
 
   it('archives owned and Dorothy sessions, not a watched human session, then starts clean', async () => {
@@ -4284,13 +4479,15 @@ describe('task links', () => {
     let release: (value: string) => void = () => {}
     const gate = new Promise<string>(resolve => { release = resolve })
     h.host.latestReply = () => gate
+    const reportDir = join(h.service.homeDir, 'artifacts', 'evidence')
     const pending = (h.service as unknown as { captureRunReport(runId: string): Promise<boolean> }).captureRunReport(run.id)
     await new Promise(resolve => setTimeout(resolve, 20))
     await h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
     release('Opened https://github.com/acme/widgets/pull/12')
-    expect(await pending).toBe(true)
-    // The generation moved mid-capture: no link was written for the wiped id.
+    expect(await pending).toBe(false)
+    // The generation moved mid-capture: neither evidence nor a link was written for the wiped id.
     expect(h.store.links).toHaveLength(0)
+    expect(existsSync(join(reportDir, `${run.id}.md`))).toBe(false)
     await h.service.dispose()
   })
 
@@ -4646,6 +4843,7 @@ describe('run usage capture triggers', () => {
     await new Promise(resolve => setTimeout(resolve, 60))
     // Blocked on the in-flight pass: the wipe cannot run while usage is landing.
     expect(resetDone).toBe(false)
+    await expect(service.read('watched')).rejects.toMatchObject({ code: 'dot/reset-busy' })
     release()
     await pass
     const result = await reset
@@ -5700,7 +5898,10 @@ describe.skipIf(!worktreeGitAvailable)('self-checkout guard and self-upgrade', {
     selfLib(repo, 'bundle-v1')
     await runGit(['add', '-A'], repo)
     await runGit(['commit', '-m', 'lib v1'], repo)
-    const selfBuild = vi.fn(async () => ({ ok: true as const, output: 'built' }))
+    const selfBuild = vi.fn(async () => {
+      expect(existsSync(selfUpgradeJournalPath(home))).toBe(true)
+      return { ok: true as const, output: 'built' }
+    })
     const h = setup(undefined, undefined, home, { git: runGit, selfInstall: linkedSelf(repo), selfBuild })
     try {
       await h.service.ensureDot()
@@ -5720,11 +5921,41 @@ describe.skipIf(!worktreeGitAvailable)('self-checkout guard and self-upgrade', {
       expect(marker).toMatchObject({ backupDir, libHash: libHashOf(realpathSync.native(repo)) })
       expect(marker!.commitSha).toMatch(/^[0-9a-f]{40}$/)
       expect(h.store.selfBackup).toEqual({ dir: backupLib, lib: join(realpathSync.native(repo), 'lib') })
+      expect(existsSync(selfUpgradeJournalPath(home))).toBe(false)
       await h.service.say('ping')
       expect(h.said.at(-1)?.carriedNotices).toContain('dot was rebuilt')
       expect(h.said.at(-1)?.carriedNotices).toContain(`the previous lib is kept at ${backupLib}`)
       expect(h.said.at(-1)?.carriedNotices).toContain('Restart DeepSeek Harness to load it.')
     } finally { await h.service.dispose(); cleanup() }
+  })
+
+  it('a completed build reports marker persistence failure without rollback or a rejected deploy', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-self-marker-home-'))
+    const root = mkdtempSync(join(tmpdir(), 'dsh-dot-self-marker-root-'))
+    try {
+      mkdirSync(join(root, 'lib'), { recursive: true })
+      writeFileSync(join(root, 'lib', 'index.js'), 'old lib')
+      const h = setup(undefined, undefined, home, {
+        git: async () => '',
+        selfInstall: { root: realpathSync.native(root), mode: 'linked' },
+        selfBuild: async () => ({ ok: true as const, output: 'built' }),
+      })
+      try {
+        vi.spyOn(h.store, 'setSelfUpgrade').mockRejectedValue(new Error('domain offline'))
+        const text = await (h.service as unknown as { deploySelfBuild(root: string, sha: string): Promise<string | undefined> })
+          .deploySelfBuild(realpathSync.native(root), 'abcdef1234567890')
+        expect(text).toContain('rebuilt')
+        expect(text).toContain('upgrade bookkeeping could not be persisted')
+        expect(text).toContain('domain offline')
+        expect(existsSync(selfUpgradeJournalPath(home))).toBe(false)
+        expect(readFileSync(join(root, 'lib', 'index.js'), 'utf8')).toBe('old lib')
+      } finally {
+        await h.service.dispose()
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('a failed self build restores lib byte-for-byte and leaves no marker', async () => {
@@ -5747,6 +5978,7 @@ describe.skipIf(!worktreeGitAvailable)('self-checkout guard and self-upgrade', {
       await h.service.selfDeploysSettled()
       expect(readFileSync(join(realpathSync.native(repo), 'lib', 'index.js'), 'utf-8')).toBe('bundle-v1')
       expect(h.store.selfUpgrade).toBeUndefined()
+      expect(existsSync(selfUpgradeJournalPath(home))).toBe(false)
       expect(upgradeDirs(home)).toHaveLength(0)
       await h.service.say('ping')
       const notice = h.said.at(-1)?.carriedNotices ?? ''

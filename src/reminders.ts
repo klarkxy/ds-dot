@@ -170,6 +170,12 @@ export class ReminderClock {
     this.handle = undefined
   }
 
+  /** Cancel the armed wake without disposing the clock; refresh re-arms it. */
+  cancel(): void {
+    if (this.handle !== undefined) this.timer.clear(this.handle)
+    this.handle = undefined
+  }
+
   /** Re-arm after the store was wiped. */
   refresh(): void { this.arm() }
 

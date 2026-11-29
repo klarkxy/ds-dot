@@ -7743,9 +7743,16 @@ describe('crash-safe prune recovery at service level', () => {
       // Restart from the same durable rows: the victim is gone, its children are orphans.
       const restartDomain = memoryDomain(copyRows(crashingDomain.tables))
       const restarted = makeService(restartDomain.domain)
-      const secondPrune = restarted.service as unknown as { pruneWorkArtifactsIfNeeded(maxKeep?: number): Promise<void> }
-      await secondPrune.pruneWorkArtifactsIfNeeded(1)
+      const secondPrune = restarted.service as unknown as { pruneWorkArtifactsIfNeeded(maxKeep?: number): Promise<void>; pendingArtifacts: Set<string> }
+      // A delivery snapshot saved but not yet recorded by its verification must survive the sweep.
+      mkdirSync(join(home, 'artifacts', 'sub-pending'), { recursive: true })
+      writeFileSync(join(home, 'artifacts', 'sub-pending', 'manifest.json'), '{}')
+      secondPrune.pendingArtifacts.add('sub-pending')
+      // Both remaining changes fit the keep limit, so only the orphan sweep can trigger snapshot GC.
+      await secondPrune.pruneWorkArtifactsIfNeeded(2)
       const durable = copyRows(restartDomain.tables)
+      expect(Object.keys(durable.changes ?? {}).sort()).toEqual(['c-2', 'c-3'])
+      expect(existsSync(join(home, 'artifacts', 'sub-pending'))).toBe(true)
       // The recipe still carries exactly one outcome: the first recording, unchanged.
       const recipeRows = Object.values(durable.recipes ?? {}) as Array<{ outcomes?: Array<Record<string, unknown>> }>
       expect(recipeRows[0]?.outcomes).toEqual([expect.objectContaining({ changeId: 'c-1', failedRounds: 2 })])

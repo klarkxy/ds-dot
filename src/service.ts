@@ -57,7 +57,7 @@ import { COGNITION_PROMPT_ENTRIES_DEFAULT, type AgreementEntry, type CognitionEn
 import { deliverPeer, guardRunWriteTool, PeerLedger, refreshChildSeals, sealChildSession, type PeerSendInput } from './peer.ts'
 import { PendingHub, type PendingAnswer } from './pending.ts'
 import { personaSection } from './persona.ts'
-import { goalRequirements, mergedRecipeBody, mergeRecipeOutcomes, recipeBody, recipeBodyAt, recipeRegression, recipeRequirements, recipeRevisionStats, recipeStatsLine, recipeVersionAt, requirementsFollowGoal, reviseRecipe as reviseRecipeRecord, sameRecipeBody, upsertRecipeOutcome, type LiveRecipeChange, type RecipeRegression } from './recipes.ts'
+import { goalRequirements, mergedRecipeBody, mergeRecipeOutcomes, recipeBody, recipeBodyAt, recipeRequirements, recipeRevisionStats, recipeStatsLine, recipeVersionAt, requirementsFollowGoal, reviseRecipe as reviseRecipeRecord, sameRecipeBody, upsertRecipeOutcome, type LiveRecipeChange } from './recipes.ts'
 import { ReflectionRunner } from './reflection.ts'
 import { ReminderClock } from './reminders.ts'
 import { routeRequest } from './rules.ts'
@@ -373,7 +373,6 @@ export class DotService {
       onPeriodic: () => {
         if (this.resetting) return
         void this.captureRunUsage()
-        void this.checkRecipeRegressions().catch(() => undefined)
         void this.reflection.tick().catch(() => undefined)
       },
       ...options.timer ? { timer: options.timer } : {},
@@ -2845,18 +2844,7 @@ export class DotService {
     return `Restored recipe ${recipe.id} "${version.name}" to rev ${revision} content as rev ${next.revision}.`
   }
 
-  // ---- recipe proposals: detector + reflection suggest, the human decides --
-
-  /**
-   * The key a dismissed detector proposal leaves behind: while the recipe sits
-   * on the same revision an identical proposal is not re-raised. A revision
-   * change or a different reason re-arms it.
-   */
-  private detectorProposalDismissed(input: { recipeId: string; baseRevision: number; targetRevision: number; regression: 'acceptance' | 'rework' | 'cost' }): boolean {
-    return this.store.recipeProposals.some(row =>
-      row.recipeId === input.recipeId && row.origin === 'detector' && row.status === 'dismissed' && row.kind === 'restore'
-      && row.baseRevision === input.baseRevision && row.targetRevision === input.targetRevision && row.regression === input.regression)
-  }
+  // ---- recipe proposals: reflection suggests, the human decides -----------
 
   /** Persist a pending proposal; at most one pending per recipe. */
   private async newRecipeProposal(input: {
@@ -2865,8 +2853,7 @@ export class DotService {
     targetRevision?: number
     patch?: RecipeProposal['patch']
     reason: string
-    origin: 'detector' | 'reflection'
-    regression?: 'acceptance' | 'rework' | 'cost'
+    origin: 'reflection'
   }): Promise<RecipeProposal | undefined> {
     if (this.store.pendingRecipeProposal(input.recipe.id)) return undefined
     let id = ''
@@ -2877,7 +2864,6 @@ export class DotService {
       ...(input.targetRevision !== undefined ? { targetRevision: input.targetRevision } : {}),
       ...(input.patch ? { patch: input.patch } : {}),
       reason: input.reason, origin: input.origin,
-      ...(input.regression !== undefined ? { regression: input.regression } : {}),
       status: 'pending', createdAt: this.now(),
     }
     // The recipe may be gone by the write (a reset or a delete raced the sweep);
@@ -2895,25 +2881,6 @@ export class DotService {
       sessionId, kind: 'recipe-proposal', text, at: this.now(),
       display: { kind: 'recipe-proposal', sessionId, summary: text },
     })
-  }
-
-  /**
-   * The regression detector sweeps every recipe's live stats — the same rows
-   * the Recipes panel shows — and files one restore proposal per regressed
-   * recipe. Called after an outcome lands and on the reminder clock's tick;
-   * pending-proposal and dismissed-key dedupe keep repeats cheap.
-   */
-  async checkRecipeRegressions(): Promise<void> {
-    // A factory reset bumps the generation before wiping; a sweep that started
-    // earlier stops instead of writing proposals for recipes that no longer exist.
-    const generation = this.resetGeneration
-    for (const recipe of this.store.recipes) {
-      if (this.closing || this.resetGeneration !== generation) return
-      const regression = recipeRegression(recipe, recipeRevisionStats(recipe, this.liveRecipeChanges(recipe.id)))
-      if (!regression) continue
-      if (this.detectorProposalDismissed({ recipeId: recipe.id, baseRevision: recipe.revision, targetRevision: regression.betterRevision, regression: regression.reason })) continue
-      await this.newRecipeProposal({ recipe, kind: 'restore', targetRevision: regression.betterRevision, reason: regression.summary, origin: 'detector', regression: regression.reason })
-    }
   }
 
   /**
@@ -3004,35 +2971,23 @@ export class DotService {
 
   /**
    * The [recipes] section of the reflection instruction: up to three recipes
-   * that regressed or have at least three finished outcomes on the current
-   * revision. Regressed rows add the current and better revision's goal and
-   * requirement texts, clipped, so the pass can judge without a second read.
+   * with at least three finished outcomes on the current revision, with
+   * objective per-revision counts for earlier restorable revisions.
    */
   private reflectionRecipeHints(): string {
-    const clip = (text: string, max = 160) => text.length > max ? `${text.slice(0, max - 1)}…` : text
-    const requirementTexts = (body: { readonly requirements?: readonly { readonly text: string }[] }) =>
-      (body.requirements ?? []).map(row => `"${clip(row.text, 80)}"`).join(', ') || '(none)'
+    const finished = (row: { readonly accepted: number; readonly cancelled: number }) => row.accepted + row.cancelled
     const rows: string[] = []
     for (const recipe of this.store.recipes) {
       if (rows.length >= 3) break
       const live = this.liveRecipeChanges(recipe.id)
       const stats = recipeRevisionStats(recipe, live)
-      const regression = recipeRegression(recipe, stats)
       const current = stats.find(row => row.revision === recipe.revision)
-      const finished = current ? current.accepted + current.cancelled : 0
-      if (!regression && finished < 3) continue
-      const lines = [`- ${recipe.id} "${recipe.name}" rev ${recipe.revision} — ${recipeStatsLine(recipe, live)}`]
-      if (regression) {
-        const better = recipeVersionAt(recipe, regression.betterRevision)
-        lines.push(`  regression (${regression.reason}): ${regression.summary}`)
-        if (better) {
-          lines.push(`  goal now: ${clip(recipe.goal)}`)
-          lines.push(`  goal rev ${regression.betterRevision}: ${clip(better.goal)}`)
-          lines.push(`  requirements now: ${requirementTexts(recipe)}`)
-          lines.push(`  requirements rev ${regression.betterRevision}: ${requirementTexts(better)}`)
-        }
-      }
-      rows.push(lines.join('\n'))
+      if (!current || finished(current) < 3) continue
+      const earlier = stats
+        .filter(row => row.revision < recipe.revision && recipeVersionAt(recipe, row.revision) !== undefined && finished(row) >= 1)
+        .slice(0, 3)
+        .map(row => `  rev ${row.revision}: ${row.accepted} accepted, ${row.cancelled} cancelled, ${(row.failedRounds / finished(row)).toFixed(1)} failed rounds avg${row.avgTokens !== undefined ? `, avg per accepted ${formatTokens(row.avgTokens)} tok` : ''}`)
+      rows.push([`- ${recipe.id} "${recipe.name}" rev ${recipe.revision} — ${recipeStatsLine(recipe, live)}`, ...earlier].join('\n'))
     }
     return rows.join('\n')
   }
@@ -4480,10 +4435,7 @@ export class DotService {
           at: change.updatedAt,
         }))
       }, this.now())
-      if (prunedChanges.length > 0) {
-        pruneSnapshots(this.options.homeDir, keptArtifacts)
-        await this.checkRecipeRegressions()
-      }
+      if (prunedChanges.length > 0) pruneSnapshots(this.options.homeDir, keptArtifacts)
     } catch { /* best-effort background retention cleanup */ }
   }
 

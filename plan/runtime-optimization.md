@@ -19,7 +19,6 @@ Issue 是问题记录，不是实现真相；动手前仍以代码、host 行为
 - 把 cards、pastSegments、cognition history 等大部头从 `state/current` 拆出。
 - 单一 domain-wide serialized persistence queue，加幂等跨表 replay；不能假装共享队列本身就是跨表事务。
 - dormant entries 的总 prompt/token budget 与检索策略。
-- 移除 `n=3` 自动 recipe regression proposer 和 manual-cancel-as-quality-failure，同时保留客观统计。
 - 验收：对每个写入步骤做 crash injection；普通对话不能触发巨型 `state` rewrite。
 
 ### 2. #109 Git 状态、快照与 worktree 正确性

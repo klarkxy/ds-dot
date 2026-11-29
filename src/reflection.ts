@@ -118,7 +118,7 @@ export function buildReflectionInstruction(input: { readonly agreements: readonl
     'If nothing needs to change, submit ops=[] and omit agreementNotes.',
     ...(input.recipes?.trim() ? [
       '',
-      `[recipes] (saved task recipes that regressed or have enough outcomes to judge — you may file one proposal per recipe with ${REFLECTION_PROPOSE_TOOL}; nothing applies without the human's approval):`,
+      `[recipes] (saved task recipes with at least three finished outcomes on their current revision, with per-revision counts; a cancellation can be the human's choice rather than a recipe failure — you may file one proposal per recipe with ${REFLECTION_PROPOSE_TOOL}; nothing applies without the human's approval):`,
       input.recipes.trim(),
     ] : []),
   ].join('\n')

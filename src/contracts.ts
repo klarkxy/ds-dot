@@ -301,7 +301,7 @@ export interface RecipeProposal {
   }
   readonly reason: string
   readonly origin: 'detector' | 'reflection'
-  /** The regression kind a detector proposal was raised under — the dismiss dedupe key. */
+  /** The regression kind an old detector proposal was raised under; new proposals never set it. */
   readonly regression?: 'acceptance' | 'rework' | 'cost'
   readonly status: 'pending' | 'approved' | 'dismissed' | 'stale'
   readonly createdAt: number

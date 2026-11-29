@@ -5688,37 +5688,74 @@ describe('recipe proposals', () => {
     return recipe
   }
 
-  it('files one detector restore proposal per regressed recipe and surfaces it', async () => {
+  /** A pending restore proposal as an older release's regression detector stored it. */
+  const legacyDetectorProposal = async (h: ReturnType<typeof setup>, recipe: { readonly id: string }) => {
+    await h.store.putRecipeProposal({
+      id: 'rpp-old', recipeId: recipe.id, baseRevision: 2, kind: 'restore', targetRevision: 1,
+      reason: 'rev 2: 1/4 accepted, 0.0 failed rounds avg; rev 1: 4/5 accepted, 0.0 failed rounds avg',
+      origin: 'detector', regression: 'acceptance', status: 'pending', createdAt: 1,
+    })
+    return h.store.recipeProposal('rpp-old')!
+  }
+
+  it('raises no automatic proposal for a regressed recipe on the periodic tick', async () => {
     const h = setup()
     await h.service.ensureDot()
-    const recipe = await regressed(h)
-    await h.service.checkRecipeRegressions()
-    const proposals = h.store.recipeProposals
-    expect(proposals).toHaveLength(1)
-    expect(proposals[0]).toMatchObject({
-      recipeId: recipe.id, baseRevision: 2, kind: 'restore', targetRevision: 1,
-      origin: 'detector', status: 'pending',
-    })
-    expect(proposals[0]!.reason).toContain('rev 2: 1/4 accepted')
-    // A second sweep does not duplicate while one is pending.
-    await h.service.checkRecipeRegressions()
-    expect(h.store.recipeProposals).toHaveLength(1)
-    // Board row, dot's read view and the attention projection all see it.
-    expect(h.service.recipeBoard()[0]!.proposal).toMatchObject({ id: proposals[0]!.id, kind: 'restore', origin: 'detector' })
-    const read = JSON.parse(await h.service.manageRecipe({ action: 'read', recipe: 'weekly' })) as { pendingProposal?: { id: string; kind: string } }
-    expect(read.pendingProposal).toMatchObject({ id: proposals[0]!.id, kind: 'restore' })
-    expect(h.service.attention().items.map(item => item.id)).toContain(`recipe:${proposals[0]!.id}`)
-    // The held (non-waking) notice rides the next turn.
-    await h.service.say('ping')
-    expect(h.said.at(-1)?.carriedNotices).toContain(`Recipe proposal ${proposals[0]!.id}`)
+    await regressed(h)
+    await (h.service as unknown as { reminders: { tick(): Promise<void> } }).reminders.tick()
+    // Let any fire-and-forget periodic work settle before asserting nothing was filed.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(h.store.recipeProposals).toHaveLength(0)
     await h.service.dispose()
   })
 
-  it('approves a restore proposal through the restore path with a proposal reason', async () => {
+  it('raises no automatic proposal for a regressed recipe after history pruning removes a change', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await regressed(h)
+    for (const [title, at] of [['old', 1], ['new', 2]] as const) {
+      const change = await h.service.createWorkChange({ title, goal: title, cwd: dir(), at })
+      await h.store.work.setControl(change.id, 'cancelled', at)
+    }
+    await (h.service as unknown as { pruneWorkArtifactsIfNeeded(maxKeep?: number): Promise<void> }).pruneWorkArtifactsIfNeeded(1)
+    expect(h.store.work.listChanges().map(change => change.title)).toEqual(['new'])
+    expect(h.store.recipeProposals).toHaveLength(0)
+    await h.service.dispose()
+  })
+
+  it('rotates reflection hints toward recipes with the most recent results', async () => {
+    const h = setup()
+    for (const name of ['a', 'b', 'c']) await regressed(h, name)
+    let late = await regressed(h, 'z')
+    late = upsertRecipeOutcome(late, { changeId: 'late', title: 'late', revision: 2, result: 'accepted', failedRounds: 0, at: 99 })
+    await h.store.putRecipe(late)
+    const hints = (h.service as unknown as { reflectionRecipeHints(): string }).reflectionRecipeHints()
+    expect(hints.split('\n')[0]).toContain(`- ${late.id} "z"`)
+    expect(hints.match(/^- /gm)).toHaveLength(3)
+    await h.service.dispose()
+  })
+
+  it('gives reflection objective per-revision counts instead of a regression verdict', async () => {
     const h = setup()
     const recipe = await regressed(h)
-    await h.service.checkRecipeRegressions()
-    const proposal = h.store.recipeProposals[0]!
+    const hints = (h.service as unknown as { reflectionRecipeHints(): string }).reflectionRecipeHints()
+    expect(hints).toContain(`- ${recipe.id} "weekly" rev 2 — rev2: 1 accepted, 3 cancelled`)
+    expect(hints).toContain('  rev 1: 4 accepted, 1 cancelled, 0.0 failed rounds avg')
+    expect(hints).not.toContain('regression (')
+    await h.service.dispose()
+  })
+
+  it('keeps an older detector proposal visible and decidable through the restore path', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    const recipe = await regressed(h)
+    const proposal = await legacyDetectorProposal(h, recipe)
+    expect(proposal).toMatchObject({ origin: 'detector', regression: 'acceptance', status: 'pending' })
+    // Board row, dot's read view and the attention projection all still see it.
+    expect(h.service.recipeBoard()[0]!.proposal).toMatchObject({ id: proposal.id, kind: 'restore', origin: 'detector' })
+    const read = JSON.parse(await h.service.manageRecipe({ action: 'read', recipe: 'weekly' })) as { pendingProposal?: { id: string; kind: string } }
+    expect(read.pendingProposal).toMatchObject({ id: proposal.id, kind: 'restore' })
+    expect(h.service.attention().items.map(item => item.id)).toContain(`recipe:${proposal.id}`)
     const text = await h.service.decideRecipeProposal({ id: proposal.id, allow: true })
     expect(text).toContain(`Restored recipe ${recipe.id} "weekly" to rev 1 content as rev 3`)
     const stored = h.store.recipes[0]!
@@ -5730,6 +5767,13 @@ describe('recipe proposals', () => {
     await h.service.dispose()
   })
 
+  it('dismisses an older detector proposal', async () => {
+    const h = setup()
+    const proposal = await legacyDetectorProposal(h, await regressed(h))
+    expect(await h.service.decideRecipeProposal({ id: proposal.id, allow: false })).toContain('Dismissed')
+    expect(h.store.recipeProposal(proposal.id)).toMatchObject({ status: 'dismissed' })
+    await h.service.dispose()
+  })
   it('approves a revise proposal through the revise path', async () => {
     const h = setup()
     const recipe = await regressed(h)
@@ -5752,73 +5796,11 @@ describe('recipe proposals', () => {
 
   it('marks a proposal stale when the recipe moved past its base revision', async () => {
     const h = setup()
-    await regressed(h)
-    await h.service.checkRecipeRegressions()
-    const proposal = h.store.recipeProposals[0]!
+    const proposal = await legacyDetectorProposal(h, await regressed(h))
     await h.service.manageRecipe({ action: 'revise', recipe: 'weekly', goal: 'v3 goal', reason: 'meanwhile' })
     await expect(h.service.decideRecipeProposal({ id: proposal.id, allow: true })).rejects.toThrow(/stale/)
     expect(h.store.recipeProposal(proposal.id)).toMatchObject({ status: 'stale' })
     expect(h.store.recipes[0]!.goal).toBe('v3 goal')
-    await h.service.dispose()
-  })
-
-  it('dismissed detector proposals are not re-raised on the same revision', async () => {
-    const h = setup()
-    await regressed(h)
-    await h.service.checkRecipeRegressions()
-    const proposal = h.store.recipeProposals[0]!
-    const text = await h.service.decideRecipeProposal({ id: proposal.id, allow: false })
-    expect(text).toContain('Dismissed')
-    expect(h.store.recipeProposal(proposal.id)).toMatchObject({ status: 'dismissed' })
-    await h.service.checkRecipeRegressions()
-    expect(h.store.recipeProposals).toHaveLength(1)
-    // One more outcome moves the counts inside the summary; the dedupe key
-    // (kind, base/target revision, regression kind) is unchanged → still quiet.
-    let recipe = h.store.recipes.find(row => row.name === 'weekly')!
-    recipe = upsertRecipeOutcome(recipe, { changeId: 'new-9', title: 'new-9', revision: 2, result: 'cancelled', failedRounds: 0, at: 20 })
-    await h.store.putRecipe(recipe)
-    await h.service.checkRecipeRegressions()
-    expect(h.store.recipeProposals).toHaveLength(1)
-    // A revision change re-arms the detector.
-    await h.service.manageRecipe({ action: 'revise', recipe: 'weekly', goal: 'v3 goal', reason: 'meanwhile' })
-    // Rev 3 has no outcomes yet, so the detector stays quiet.
-    await h.service.checkRecipeRegressions()
-    expect(h.store.recipeProposals).toHaveLength(1)
-    await h.service.dispose()
-  })
-
-  it('a factory reset during the sweep leaves no orphan proposal', async () => {
-    const h = setup()
-    await regressed(h, 'weekly')
-    await regressed(h, 'daily')
-    const token = h.service.previewFactoryReset().token
-    // The first proposal write completes, then the whole reset runs before the
-    // sweep reaches the second recipe — its generation check must stop it.
-    const realPut = h.store.putRecipeProposal.bind(h.store)
-    let reset = false
-    h.store.putRecipeProposal = async (record) => {
-      const out = await realPut(record)
-      if (!reset) { reset = true; await h.service.confirmFactoryReset(token) }
-      return out
-    }
-    await h.service.checkRecipeRegressions()
-    expect(reset).toBe(true)
-    expect(h.store.recipeProposals).toHaveLength(0)
-    await h.service.dispose()
-  })
-
-  it('a held proposal notice does not stop the routine check', async () => {
-    const h = setup({ idleCheckMinutes: 10 })
-    const dot = await h.service.ensureDot()
-    await h.service.createWorkChange({ title: 'Ready', goal: 'g', cwd: '/ready', at: 1 })
-    h.service.onStatus(dot, 'idle')
-    await regressed(h)
-    await h.service.checkRecipeRegressions()
-    expect(h.store.recipeProposals).toHaveLength(1)
-    h.fire()
-    await h.service.flushNotices()
-    const text = h.relayed.map(row => row.text).join('\n')
-    expect(text).toContain('Routine check:')
     await h.service.dispose()
   })
 
@@ -5834,8 +5816,7 @@ describe('recipe proposals', () => {
 
   it('deleting a recipe deletes its proposals; factory reset counts and wipes them', async () => {
     const h = setup()
-    await regressed(h)
-    await h.service.checkRecipeRegressions()
+    await legacyDetectorProposal(h, await regressed(h))
     expect(h.store.recipeProposals).toHaveLength(1)
     const preview = h.service.previewFactoryReset()
     expect(preview.recipeProposals).toBe(1)

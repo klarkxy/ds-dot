@@ -1,0 +1,17 @@
+{
+  "id": "recipe-trigger",
+  "pr": 51,
+  "date": "2026.11.22",
+  "post": "recipe-book",
+  "file": "dot-43-recipe-triggers.gif",
+  "title": {
+    "zh": "定时提醒直接唤醒配方",
+    "en": "Scheduled reminders starting recipes",
+    "ja": "タイマーからレシピを直接起動"
+  },
+  "desc": {
+    "zh": "把每周重复的小事存进配方再挂上定时提醒，时间一到不用重新交代一遍，自己就会开跑。",
+    "en": "Tie a saved weekly routine to a reminder clock so it starts right on cue with zero re-typing.",
+    "ja": "毎週のルーティンをレシピに保存してタイマーと繋ぐと、時間になったときそのまま動き出します。"
+  }
+}

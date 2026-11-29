@@ -1,0 +1,17 @@
+{
+  "id": "github-poll",
+  "pr": 98,
+  "date": "2026.11.26",
+  "post": "github-watch",
+  "file": "dot-pr5-github-poll.gif",
+  "title": {
+    "zh": "用本机 gh 轮询 GitHub，免配公网回调",
+    "en": "Polling GitHub with local gh—no public URL",
+    "ja": "手元の gh で GitHub 監視、公開 URL 不要"
+  },
+  "desc": {
+    "zh": "在 GitHub 设置卡里添上仓库、测过本机 gh 连接与配额，还能展开调整事件准入策略和可选的 Webhook 推送。",
+    "en": "Add repos on the GitHub card, test your local gh connection and quota, and expand advanced admission rules or optional webhook push.",
+    "ja": "GitHub 設定カードでリポジトリ追加と gh 接続テストを行い、詳細欄で取り込みルールや任意の Webhook も調整できます。"
+  }
+}

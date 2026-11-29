@@ -5,6 +5,7 @@ import {
   DRAIN_LIMIT_MS,
   KILL_WAIT_MS,
   QuietWaitTracker,
+  activeSubagentTree,
   hasJobsService,
   killJobs,
   runningJobs,
@@ -290,6 +291,26 @@ describe('background quiet-wait engine', () => {
     expect(BACKGROUND_LIMIT_MS).toBe(30 * 60_000)
     expect(KILL_WAIT_MS).toBe(10_000)
     expect(DRAIN_LIMIT_MS).toBe(10_000)
+  })
+
+  it('activeSubagentTree probes only live descendants and degrades closed-world safely', async () => {
+    expect(await activeSubagentTree(undefined, 'root')).toBe(false)
+    expect(await activeSubagentTree(() => ({}), 'root')).toBe(false)
+    expect(await activeSubagentTree(() => ({ listDescendants: async () => { throw new Error('down') } }), 'root')).toBe(false)
+    expect(await activeSubagentTree(() => ({ listDescendants: async () => [] }), 'root')).toBe(false)
+    expect(await activeSubagentTree(() => ({ listDescendants: async () => [{ status: 'idle' }, { status: 'completed' }] }), 'root')).toBe(false)
+    expect(await activeSubagentTree(() => ({ listDescendants: async () => [{ status: 'pending' }] }), 'root')).toBe(true)
+    expect(await activeSubagentTree(() => ({ listDescendants: async () => [{ agent: { status: 'running' } }] }), 'root')).toBe(true)
+    expect(await activeSubagentTree(() => ({ listDescendants: async () => [{ kind: 'child', id: 'child', activity: 'running', parentId: 'root', depth: 1 }] }), 'root')).toBe(true)
+    expect(await activeSubagentTree(() => ({ listDescendants: async () => [{ kind: 'child', id: 'child', activity: 'inactive', parentId: 'root', depth: 1 }] }), 'root')).toBe(false)
+    expect(await activeSubagentTree(() => ({ listDescendants: async () => [{ kind: 'diagnostic', reason: 'unavailable' }] }), 'root')).toBe(false)
+  })
+
+  it('activeSubagentTree bounds a hanging optional listDescendants API', async () => {
+    vi.useFakeTimers()
+    const hanging = activeSubagentTree(() => ({ listDescendants: () => new Promise<readonly unknown[]>(() => undefined) }), 'root')
+    await vi.advanceTimersByTimeAsync(250)
+    expect(await hanging).toBe(false)
   })
 
   it('returns false when a job settles during waitForTreeWork and wakes the worker', async () => {

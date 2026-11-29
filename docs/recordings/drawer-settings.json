@@ -1,0 +1,17 @@
+{
+  "id": "drawer-settings",
+  "pr": 90,
+  "date": "2026.11.25",
+  "post": "notes-and-quiet",
+  "file": "dot-90-drawer-settings.gif",
+  "title": {
+    "zh": "抽屉浮在对话上，任务板也松开了",
+    "en": "Drawers float over the chat, and the task board has room",
+    "ja": "引き出しは会話の上に重なり、タスク板にも余白ができた"
+  },
+  "desc": {
+    "zh": "点开任务看空板，再进设置：卡片分组、拖左边加宽，也能在工具页接入 MCP。",
+    "en": "Open Tasks, then Settings: cards, a drag on the left edge, and MCP connect on the tools page.",
+    "ja": "タスクを開いてから設定へ。カード分け、左端のドラッグ、ツールページから MCP もつなげます。"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "worktree-base-ref",
+  "pr": 81,
+  "date": "2026.11.24",
+  "post": "parallel-and-diff",
+  "file": "dot-81-worktree-base-ref.gif",
+  "title": {
+    "zh": "从指定分支切出工作树",
+    "en": "Worktrees cut from a target branch or PR",
+    "ja": "指定ブランチや PR から切るワークツリー"
+  },
+  "desc": {
+    "zh": "基于 PR 或远端分支切出的工作树不会误合进当前检出，面板里只留“保留分支”和“丢弃”，点一下就能把整理好的分支留着去提 PR。",
+    "en": "Worktrees cut from a PR or remote ref skip “Merge into checkout” and offer only “Keep branch” or “Discard”, committing the verified branch cleanly without touching your active checkout.",
+    "ja": "PR やリモート参照から切ったワークツリーには「メインへマージ」を出さず、「ブランチを保持」か「破棄」だけを表示して現在のチェックアウトを守ります。"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "approval",
+  "pr": 24,
+  "date": "2026.11.20",
+  "post": "boundaries",
+  "file": "dot-approval-card-v3.gif",
+  "title": {
+    "zh": "重要操作弹卡确认",
+    "en": "Confirmation cards for big steps",
+    "ja": "大事な操作の前はカードで確認"
+  },
+  "desc": {
+    "zh": "碰到删除或往外推这类动作会先停下来递一张卡，写清楚要干嘛；别处处理了或过期后自己收起。",
+    "en": "Deletes and pushes pause with a tidy card explaining why—settled or expired cards fold away on their own.",
+    "ja": "削除や外部送信の前は理由つきのカードで止まり、別の場所で解決するか期限切れになると自動で閉じます。"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "worktree",
+  "pr": 58,
+  "date": "2026.11.22",
+  "post": "parallel-and-diff",
+  "file": "dot-54-worktree-runs.gif",
+  "title": {
+    "zh": "借临时分支隔离改动",
+    "en": "Trying larger edits on a spare branch",
+    "ja": "一時ブランチで変更を隔離する"
+  },
+  "desc": {
+    "zh": "改动较大时先去旁边的临时分支里做好，不碰你手头正在写的文件，最后由你决定合、留还是丢。",
+    "en": "Keep larger edits away from files you are writing now—once checked, pick merge, keep, or discard.",
+    "ja": "いま編集中のフォルダを触らず別ブランチで仕上げて、最後にマージ・保持・破棄を選べます。"
+  }
+}

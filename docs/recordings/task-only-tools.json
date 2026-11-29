@@ -1,0 +1,17 @@
+{
+  "id": "task-only-tools",
+  "pr": 77,
+  "date": "2026.11.23",
+  "post": "boundaries",
+  "file": "dot-task-only-tools-a616336.gif",
+  "title": {
+    "zh": "动手的工具只归任务",
+    "en": "Hands-on tools stay with tasks",
+    "ja": "手を動かすツールはタスク専用"
+  },
+  "desc": {
+    "zh": "动手的工具标着“仅限任务”；升级前留下的授权可以点重置清掉，旁边普通工具的授权还在，分组也不会一直挂着“下一段生效”。",
+    "en": "Hands-on tools stay “Tasks only”. A leftover grant Reset clears just that row; sibling grants remain, and mixed groups drop the next-segment badge once ordinary tools have taken effect.",
+    "ja": "手を動かすツールは「タスク専用」。残った許可はリセットだけで消え、隣の許可はそのまま。通常ツールが効けば「次のセグメントで適用」も消えます。"
+  }
+}

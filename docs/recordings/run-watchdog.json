@@ -1,0 +1,17 @@
+{
+  "id": "run-watchdog",
+  "pr": 99,
+  "date": "2026.11.26",
+  "post": "run-watchdog",
+  "file": "dot-pr6-watchdog.gif",
+  "title": {
+    "zh": "Run Watchdog 模式切换与诊断页误报复核",
+    "en": "Switching Run Watchdog modes and reviewing hits in Diagnostics",
+    "ja": "Run Watchdog のモード切替と診断画面での誤検知チェック"
+  },
+  "desc": {
+    "zh": "在设置里切好 Watchdog 模式或模型后，去上下文诊断页就能翻看近期命中记录并顺手标出判断正确或误报。",
+    "en": "Pick a Watchdog mode or model in Settings, then check recent hits in Context Diagnostics and mark each one accurate or false positive.",
+    "ja": "設定で Watchdog のモードやモデルを選んでから、コンテキスト診断で検出履歴を見て正確・誤検知をマークできます。"
+  }
+}

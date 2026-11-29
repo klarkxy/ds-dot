@@ -126,7 +126,7 @@ describe('blog content catalog', () => {
       commit('right addition')
 
       git(['checkout', '-q', 'left'])
-      git(['merge', '--no-edit', 'right'])
+      git(['-c', 'user.name=Blog Test', '-c', 'user.email=blog-test@example.com', 'merge', '--no-edit', 'right'])
       const merged = readFileSync(join(dir, 'catalog.jsonl'), 'utf8')
       expect(merged).toContain(left)
       expect(merged).toContain(right)

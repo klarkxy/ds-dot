@@ -148,6 +148,7 @@ function setup(opts: {
     traces,
     createInternal,
     promptInternal,
+    waitIdle,
     releaseInternal,
     runner,
   }
@@ -257,6 +258,35 @@ describe('WatchdogRunner', () => {
     expect(h.stoppedRuns).toEqual(['run-1', 'run-2'])
     expect(h.runner.diagnosticsView().watchdogStops).toBe(2)
     expect(h.notices.at(-1)?.humanRequired).toBe(true)
+  })
+
+  it('does not spend a signal cooldown when the global judge slot is busy', async () => {
+    let releaseJudge: () => void = () => {}
+    const gate = new Promise<void>(resolve => { releaseJudge = resolve })
+    const h = setup({ mode: 'auto' })
+    h.waitIdle.mockImplementationOnce(() => gate)
+
+    h.clock.value = 10_000
+    for (let i = 1; i <= 4; i++) {
+      h.runner.onSessionEvent('sess-1', { type: 'tool/call', time: 10_000, data: { callId: `a-${i}`, name: 'grep', arguments: '{"q":"x"}' } })
+    }
+    await Promise.resolve()
+    await Promise.resolve()
+
+    h.clock.value = NO_PROGRESS_MS + 20_000
+    const busyPatrol = h.runner.patrolNow()
+    await vi.waitFor(() => expect(h.runner.diagnosticsView().hits.some(hit => hit.signal === 'no-progress')).toBe(true), { timeout: 1000, interval: 5 })
+    expect(h.createInternal).toHaveBeenCalledTimes(1)
+
+    releaseJudge()
+    await busyPatrol
+    await h.runner.flushJudge()
+    expect(h.createInternal).toHaveBeenCalledTimes(1)
+
+    // The same no-progress evidence can be judged immediately after the slot
+    // frees; the busy skip above did not consume its ten-minute cooldown.
+    await h.runner.patrolNow()
+    expect(h.createInternal).toHaveBeenCalledTimes(2)
   })
 
   it('silently falls back to deterministic-only and records fallback notice when watchdogModel is unavailable', async () => {

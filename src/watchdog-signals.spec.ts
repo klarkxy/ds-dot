@@ -58,6 +58,64 @@ describe('WatchdogSignalDetector', () => {
     expect(malformed4.hits[0]).toMatchObject({ signal: 'repeat-tool-call' })
   })
 
+  it('dedupes ordered snapshot events per run revision without moving activity or retry state', () => {
+    const detector = new WatchdogSignalDetector()
+    const run = runCtx()
+    const call = (seq: number, time: number, callId = `c-${seq}`) => ({
+      type: 'tool/call', seq, time,
+      data: { callId, name: 'read_file', arguments: '{}' },
+    })
+
+    expect(detector.observeEvent(run, call(10, 1000)).hits).toEqual([])
+    expect(detector.getState(run.runId, run.inputRevision)).toMatchObject({ lastSeq: 10, lastEventAt: 1000, repeatToolCallCount: 1 })
+    detector.noteRetryState(run, { kind: 'transient', since: new Date(1000).toISOString() }, 1000)
+    const beforeRetryOpen = detector.getState(run.runId, run.inputRevision)!.retryWaitOpenAt
+    expect(beforeRetryOpen).toBe(1000)
+
+    for (const seq of [10, 10, 9]) {
+      const ignored = detector.observeEvent(run, call(seq, 5000, `dup-${seq}`))
+      expect(ignored).toEqual({ hits: [], substantiveProgress: false, recovered: false })
+    }
+    expect(detector.getState(run.runId, run.inputRevision)).toMatchObject({ lastSeq: 10, lastEventAt: 1000, repeatToolCallCount: 1 })
+    expect(detector.getState(run.runId, run.inputRevision)!.retryWaitOpenAt).toBe(beforeRetryOpen)
+
+    detector.observeEvent(run, call(11, 6000, 'c-11'))
+    expect(detector.getState(run.runId, run.inputRevision)).toMatchObject({ lastSeq: 11, repeatToolCallCount: 2 })
+
+    const revision2 = runCtx({ inputRevision: 2 })
+    detector.observeEvent(revision2, call(1, 7000, 'r2-c1'))
+    expect(detector.getState(revision2.runId, 2)).toMatchObject({ lastSeq: 1, repeatToolCallCount: 1 })
+    // Legacy events without usable seq still process normally.
+    detector.observeEvent(run, { type: 'tool/call', time: 8000, data: { callId: 'legacy', name: 'read_file', arguments: '{}' } })
+    expect(detector.getState(run.runId, run.inputRevision)!.repeatToolCallCount).toBe(3)
+  })
+
+  it('excludes explicit job polling from repeat-tool-call streaks without hiding genuine repeated calls', () => {
+    const detector = new WatchdogSignalDetector()
+    const run = runCtx()
+    for (const name of ['job_output', 'job_wait', 'job_output', 'job_wait', 'job_output']) {
+      const res = detector.observeEvent(run, {
+        type: 'tool/call', time: 1000,
+        data: { callId: `poll-${name}`, name, arguments: '{"id":"job-1"}' },
+      })
+      expect(res.hits).toEqual([])
+    }
+    expect(detector.getState(run.runId, run.inputRevision)!.repeatToolCallCount).toBe(0)
+    expect(detector.getState(run.runId, run.inputRevision)!.recentCalls.size).toBe(2)
+
+    for (let i = 1; i <= 3; i++) {
+      expect(detector.observeEvent(run, {
+        type: 'tool/call', time: 2000 + i,
+        data: { callId: `bash-${i}`, name: 'bash', arguments: '{"command":"pnpm test"}' },
+      }).hits).toEqual([])
+    }
+    const fourth = detector.observeEvent(run, {
+      type: 'tool/call', time: 2004,
+      data: { callId: 'bash-4', name: 'bash', arguments: '{"command":"pnpm test"}' },
+    })
+    expect(fourth.hits[0]).toMatchObject({ signal: 'repeat-tool-call' })
+  })
+
   it('detects Signal 2 (repeat-tool-error) at >=3 consecutive and hardLimitReached at >=8 in a single turn', () => {
     const detector = new WatchdogSignalDetector()
     const run = runCtx()

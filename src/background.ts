@@ -114,6 +114,37 @@ function named(job: Pick<BackgroundJobView, 'id' | 'label'>): string {
   return line ? `${job.id} (${line})` : job.id
 }
 
+const ACTIVE_SUBAGENT_STATUSES = new Set(['running', 'pending', 'starting', 'stopping'])
+const SUBAGENT_TREE_PROBE_MS = 250
+
+function subagentStatus(row: unknown): unknown {
+  if (!row || typeof row !== 'object') return undefined
+  const value = row as { status?: unknown; agent?: { status?: unknown } }
+  return value.status ?? value.agent?.status
+}
+
+function subagentTreeEntryActive(row: unknown): boolean {
+  if (!row || typeof row !== 'object') return false
+  const value = row as { kind?: unknown; activity?: unknown }
+  if (value.kind === 'child' || value.activity !== undefined) {
+    return value.kind === 'child' && value.activity === 'running'
+  }
+  return ACTIVE_SUBAGENT_STATUSES.has(String(subagentStatus(row)))
+}
+
+/** Best-effort current activity probe for a session's subagent tree. */
+export async function activeSubagentTree(get: ServiceGetter | undefined, sessionId: string, signal?: AbortSignal): Promise<boolean> {
+  const subagents = safeGet<BackgroundSubagentsApi>(get, 'subagents')
+  if (!subagents || typeof subagents.listDescendants !== 'function') return false
+  try {
+    const listed = await until(Promise.resolve(subagents.listDescendants(sessionId, signal)), signal, SUBAGENT_TREE_PROBE_MS).catch(() => false as const)
+    if (!Array.isArray(listed)) return false
+    return listed.some(subagentTreeEntryActive)
+  } catch {
+    return false
+  }
+}
+
 function isLiveStatus(status: unknown): boolean {
   return status === 'running' || status === 'stopping'
 }

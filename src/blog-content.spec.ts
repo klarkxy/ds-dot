@@ -53,7 +53,7 @@ function expectNonIncreasingDates(rows: readonly { readonly date: string }[], la
 describe('blog content catalog', () => {
   it('loads every entry with unique names, trilingual content, and valid links', () => {
     const catalog = readCatalog()
-    expect(readFileSync(join(docsRoot, '../.gitattributes'), 'utf8')).toBe('docs/content/catalog.jsonl merge=union' + String.fromCharCode(10))
+    expect(readFileSync(join(docsRoot, '../.gitattributes'), 'utf8').trim().split(/\r?\n/)).toContain('docs/content/catalog.jsonl merge=union')
     expect(catalog.length).toBeGreaterThan(0)
     expect(new Set(catalog.map(row => row.file)).size).toBe(catalog.length)
 

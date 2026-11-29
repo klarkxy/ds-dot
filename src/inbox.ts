@@ -117,6 +117,8 @@ export class InboxLedger {
       && row.source === input.source
       && row.sourceId === input.sourceId
       && row.subject === input.subject
+      && (row.headRepo ?? '') === (input.headRepo ?? '')
+      && (row.headRef ?? '') === (input.headRef ?? '')
       && (row.quiet === true) === (input.quiet === true))
     if (pending) {
       const record: InboxRecord = {
@@ -130,6 +132,9 @@ export class InboxLedger {
         receivedAt: input.receivedAt,
         ...(input.headRef !== undefined ? { headRef: input.headRef } : {}),
         ...(input.headRepo !== undefined ? { headRepo: input.headRepo } : {}),
+        ...(input.pullRequestState && (!pending.pullRequestState || pending.pullRequestState.at <= input.pullRequestState.at)
+          ? { pullRequestState: input.pullRequestState }
+          : {}),
         deliveryIds: [...pending.deliveryIds.slice(-(INBOX_DELIVERY_IDS_MAX - 1)), input.deliveryId],
         count: pending.count + 1,
         quiet: pending.quiet === true && input.quiet === true ? true : undefined,

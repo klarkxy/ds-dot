@@ -62,6 +62,11 @@ export function buildPullInboxInput(params: {
     url: params.pr.html_url,
     summary: clipText(parts.join(' · '), GITHUB_SUMMARY_MAX),
     receivedAt: at,
+    pullRequestState: {
+      state: merged ? 'merged' : params.action === 'closed' ? 'closed' : 'open',
+      at,
+      type: `pull_request.${eventAction}` as 'pull_request.opened' | 'pull_request.reopened' | 'pull_request.closed' | 'pull_request.merged',
+    },
     headRef: params.pr.head.ref,
     ...(headRepo ? { headRepo } : {}),
     originSource: 'github-poll',

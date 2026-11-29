@@ -299,6 +299,12 @@ export function parsePeerDelivery(value: unknown): PeerDelivery | undefined {
   return parsed.success ? parsed.data : undefined
 }
 
+const inboxPullRequestStateSchema = z.object({
+  state: z.enum(['open', 'closed', 'merged']),
+  at: z.number(),
+  type: z.enum(['pull_request.opened', 'pull_request.reopened', 'pull_request.closed', 'pull_request.merged']),
+})
+
 const inboxRecordSchema = z.object({
   id: z.string().min(1),
   source: z.string().min(1),
@@ -317,6 +323,7 @@ const inboxRecordSchema = z.object({
   receivedAt: z.number(),
   headRef: z.string().optional(),
   headRepo: z.string().optional(),
+  pullRequestState: inboxPullRequestStateSchema.optional(),
   originSource: z.enum(['github-poll', 'inbox-github']).optional(),
   updatedAt: z.number(),
   deliveredAt: z.number().optional(),
@@ -519,6 +526,7 @@ const taskLinkSchema = z.object({
   targetKind: z.enum(['pr', 'issue']).optional(),
   origin: z.enum(['dot', 'auto']),
   state: z.enum(['open', 'closed', 'merged']),
+  stateAt: z.number().optional(),
   addedAt: z.number(),
   lastEvent: linkEventSchema.optional(),
 })

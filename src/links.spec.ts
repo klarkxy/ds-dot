@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { InboxRecord } from './contracts.ts'
-import { applyLinkEvent, bindThread, inferLinkTargetKind, linkMatchesSubject, makeTaskLink, parseLinkRef, polledTargets, scanReportLinks, subjectTarget, taskLinkId, threadClosed } from './links.ts'
+import { applyLinkEvent, bindThread, inboxBackfillOrder, inferLinkTargetKind, linkMatchesSubject, makeTaskLink, parseLinkRef, polledTargets, scanReportLinks, subjectTarget, taskLinkId, threadClosed } from './links.ts'
 import { parseTaskLink } from './storage.ts'
 
 describe('parseLinkRef', () => {
@@ -14,6 +14,7 @@ describe('parseLinkRef', () => {
     expect(parseLinkRef('https://github.com/acme/widgets/pull/12/files')).toMatchObject({ repo: 'acme/widgets', number: 12 })
     expect(parseLinkRef('acme/widgets#12')).toMatchObject({ repo: 'acme/widgets', number: 12 })
     expect(parseLinkRef('acme/widgets@feature/52-links')).toMatchObject({ repo: 'acme/widgets', branch: 'feature/52-links' })
+    expect(parseLinkRef('acme/widgets@topic@canary')).toMatchObject({ repo: 'acme/widgets', branch: 'topic@canary' })
   })
 
   it('refuses anything that is not a GitHub target', () => {
@@ -62,6 +63,15 @@ describe('linkMatchesSubject', () => {
     expect(linkMatchesSubject(branch, subject('acme/widgets:workflow:Build and test@feature/x'))).toBe(true)
     expect(linkMatchesSubject(branch, subject('acme/widgets:workflow:Build and test@main'))).toBe(false)
     expect(subjectTarget('acme/widgets:checks:lint@v2@feature/x')).toEqual({ repo: 'acme/widgets', branch: 'feature/x' })
+    expect(subjectTarget('acme/widgets:workflow:release@v2@topic@canary')).toEqual({ repo: 'acme/widgets', branch: 'canary' })
+  })
+
+  it('uses structured headRef for workflow subjects when the legacy subject suffix is ambiguous', () => {
+    const ambiguous = { subject: 'acme/widgets:workflow:release@v2@topic@canary', headRef: 'topic@canary' }
+    expect(subjectTarget(ambiguous.subject)).toEqual({ repo: 'acme/widgets', branch: 'canary' })
+    expect(linkMatchesSubject({ repo: 'acme/widgets', branch: 'topic@canary' }, ambiguous)).toBe(true)
+    expect(linkMatchesSubject({ repo: 'acme/widgets', branch: 'canary' }, ambiguous)).toBe(false)
+    expect(linkMatchesSubject({ repo: 'acme/widgets', branch: 'canary' }, { subject: ambiguous.subject })).toBe(true)
   })
 
   it('tells same-named fork branches apart through headRepo when both sides know it', () => {
@@ -120,6 +130,61 @@ describe('applyLinkEvent', () => {
     const closed = applyLinkEvent(base, record({ type: 'pull_request.closed' }), 1000)!
     const reopened = applyLinkEvent(closed, record({ type: 'pull_request.reopened' }), 1000)!
     expect(reopened.state).toBe('open')
+  })
+
+
+  it('uses retained lifecycle metadata without letting an older transition replace a newer one', () => {
+    const commentAfterMerge = applyLinkEvent(base, record({
+      type: 'issue_comment.created', receivedAt: 300,
+      pullRequestState: { state: 'merged', at: 200, type: 'pull_request.merged' },
+    }), 1000)!
+    expect(commentAfterMerge.state).toBe('merged')
+    expect(commentAfterMerge.lastEvent).toMatchObject({ type: 'issue_comment.created', at: 300 })
+    const staleOpen = applyLinkEvent(commentAfterMerge, record({
+      type: 'pull_request.reopened', receivedAt: 150,
+      pullRequestState: { state: 'open', at: 150, type: 'pull_request.reopened' },
+    }), 1000)!
+    expect(staleOpen.state).toBe('merged')
+    const newerOpen = applyLinkEvent(commentAfterMerge, record({
+      type: 'pull_request.reopened', receivedAt: 400,
+      pullRequestState: { state: 'open', at: 400, type: 'pull_request.reopened' },
+    }), 1000)!
+    expect(newerOpen.state).toBe('open')
+  })
+
+  it('lets a legacy open link with a newer comment learn retained merged metadata', () => {
+    const legacy = {
+      ...base,
+      lastEvent: { type: 'issue_comment.created', title: 'comment', summary: 'c', at: 300, count: 1 },
+    }
+    const merged = applyLinkEvent(legacy, record({
+      type: 'issue_comment.created', receivedAt: 300,
+      pullRequestState: { state: 'merged', at: 200, type: 'pull_request.merged' },
+    }), 1000)!
+    expect(merged.state).toBe('merged')
+    expect(merged.stateAt).toBe(200)
+    const stale = applyLinkEvent(merged, record({
+      type: 'pull_request.reopened', receivedAt: 150,
+      pullRequestState: { state: 'open', at: 150, type: 'pull_request.reopened' },
+    }), 1000)!
+    expect(stale.state).toBe('merged')
+  })
+
+  it('keeps legacy terminal links terminal without stateAt but honors a persisted newer reopen', () => {
+    const legacyClosed = { ...base, state: 'closed' as const, addedAt: 100, lastEvent: { type: 'issue_comment.created', title: 'comment', summary: 'c', at: 300, count: 1 } }
+    const reopen = record({
+      type: 'pull_request.reopened', receivedAt: 400,
+      pullRequestState: { state: 'open', at: 400, type: 'pull_request.reopened' },
+    })
+    expect(applyLinkEvent(legacyClosed, reopen, 1000)!.state).toBe('closed')
+    const migratedClosed = { ...legacyClosed, stateAt: 200 }
+    expect(applyLinkEvent(migratedClosed, reopen, 1000)!.state).toBe('open')
+  })
+
+  it('orders backfill by event time before insertion order', () => {
+    const newer = record({ id: 'newer', receivedAt: 300, updatedAt: 1 })
+    const older = record({ id: 'older', receivedAt: 200, updatedAt: 2 })
+    expect(inboxBackfillOrder([newer, older]).map(row => row.id)).toEqual(['older', 'newer'])
   })
 
   it('produces a stable id per change, repo and target', () => {

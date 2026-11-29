@@ -848,7 +848,7 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
       merged: true, merged_at: '2026-11-29T01:00:00Z', merged_by: { login: 'maintainerjoe' }, head: { sha: 'abc123', ref: 'feat' },
     })
     const mergedInput = buildPullInboxInput({ repo: 'acme/widgets', sourceId: 'primary-github', pr: mergedPr, action: 'closed', now: at })!
-    expect(mergedInput).toMatchObject({ type: 'pull_request.merged', actor: 'maintainerjoe' })
+    expect(mergedInput).toMatchObject({ type: 'pull_request.merged', actor: 'maintainerjoe', pullRequestState: { state: 'merged', type: 'pull_request.merged' } })
     expect(mergedInput.actorRole).toBeUndefined()
     const unmergedPr = PullSchema.parse({
       number: 13, title: 'Closed PR', state: 'closed', html_url: 'https://gh/p/13', user: { login: 'carol' }, author_association: 'owner',

@@ -189,12 +189,19 @@ export function normalizeGithub(delivery: VerifiedWebhookDelivery): InboxEventIn
   const sourceId = str(delivery.source)
   const deliveryId = str(delivery.deliveryId)
   if (!sourceId || !deliveryId) return undefined
+  const receivedAt = num(delivery.receivedAt) ?? 0
+  const lifecycleType = ['pull_request.opened', 'pull_request.reopened', 'pull_request.closed', 'pull_request.merged'].includes(view.type)
+    ? view.type as 'pull_request.opened' | 'pull_request.reopened' | 'pull_request.closed' | 'pull_request.merged'
+    : undefined
   return {
     ...view,
     source: str(delivery.kind) || 'github',
     sourceId,
     deliveryId,
-    receivedAt: num(delivery.receivedAt) ?? 0,
+    receivedAt,
+    ...(lifecycleType
+      ? { pullRequestState: { state: lifecycleType === 'pull_request.merged' ? 'merged' : lifecycleType === 'pull_request.closed' ? 'closed' : 'open', at: receivedAt, type: lifecycleType } }
+      : {}),
     // Flatten untrusted whitespace so a workflow name cannot inject notice
     // lines, but do not clip: subject is the coalesce key and two long names
     // that share a prefix must stay distinct.
@@ -383,6 +390,7 @@ function workflowRun(p: Record<string, unknown>, ctx: EventCtx): EventView | und
     ...actor(str(rec(run.actor)?.login), ctx.sender),
     ...link(run.html_url),
     summary: clip(parts.join(' · '), SUMMARY_MAX),
+    ...(branch ? { headRef: branch } : {}),
     ...(headRepo ? { headRepo } : {}),
   }
 }
@@ -408,6 +416,7 @@ function checkSuite(p: Record<string, unknown>, ctx: EventCtx): EventView | unde
     ...actor(undefined, ctx.sender),
     ...link(suite.html_url ?? suite.url),
     summary: clip(parts.join(' · '), SUMMARY_MAX),
+    ...(branch ? { headRef: branch } : {}),
     ...(headRepo ? { headRepo } : {}),
   }
 }

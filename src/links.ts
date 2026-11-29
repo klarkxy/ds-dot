@@ -78,7 +78,7 @@ export function parseLinkRef(ref: string): LinkTarget | undefined {
   }
   const numbered = new RegExp(`^(${OWNER}/${NAME})#(\\d+)$`).exec(text)
   if (numbered) return { repo: numbered[1].toLowerCase(), number: Number(numbered[2]) }
-  const branched = new RegExp(`^(${OWNER}/${NAME})@([^\\s@#]+)$`).exec(text)
+  const branched = new RegExp(`^(${OWNER}/${NAME})@([^\\s#]+)$`).exec(text)
   if (branched && REPO_RE.test(branched[1])) return { repo: branched[1].toLowerCase(), branch: branched[2] }
   return undefined
 }
@@ -140,11 +140,12 @@ export function subjectTarget(subject: string): SubjectTarget | undefined {
   return undefined
 }
 
-export function linkMatchesSubject(link: Pick<TaskLink, 'repo' | 'number' | 'branch' | 'headRepo'>, record: Pick<InboxRecord, 'subject' | 'headRepo'>): boolean {
+export function linkMatchesSubject(link: Pick<TaskLink, 'repo' | 'number' | 'branch' | 'headRepo'>, record: Pick<InboxRecord, 'subject' | 'headRepo' | 'headRef'>): boolean {
   const target = subjectTarget(record.subject)
   if (!target || target.repo !== link.repo) return false
   if (target.number !== undefined) return link.number === target.number
-  if (target.branch === undefined || link.branch !== target.branch) return false
+  const branch = record.headRef || target.branch
+  if (branch === undefined || link.branch !== branch) return false
   // Forks reuse branch names: when both sides know the head repo it must agree.
   return link.headRepo === undefined || record.headRepo === undefined || link.headRepo === record.headRepo
 }
@@ -163,11 +164,21 @@ export function linkEventState(type: string): 'open' | 'closed' | 'merged' | und
  * not carry yet. Returns undefined when nothing changed.
  */
 export function applyLinkEvent(link: TaskLink, record: InboxRecord, at: number): TaskLink | undefined {
-  const state = linkEventState(record.type)
+  const eventAt = record.receivedAt || at
+  const directState = linkEventState(record.type)
+  const direct = directState ? { state: directState, at: eventAt } : undefined
+  const retained = record.pullRequestState ? { state: record.pullRequestState.state, at: record.pullRequestState.at } : undefined
+  const transition = direct && (!retained || direct.at >= retained.at) ? direct : retained
+  // Legacy terminal rows have no stateAt; their lastEvent/addedAt is the best
+  // watermark that keeps an old replayed open from reversing them.
+  const currentStateAt = link.stateAt ?? (link.state === 'open' ? 0 : (link.lastEvent?.at ?? link.addedAt))
+  const legacyTerminal = link.stateAt === undefined && link.state !== 'open'
+  const settleState = transition && transition.at >= currentStateAt && !(legacyTerminal && transition.state === 'open')
   const learnBranch = record.headRef !== undefined && link.branch === undefined && link.number !== undefined
   const nextTargetKind = link.number !== undefined
     ? (link.targetKind ?? inferEventTargetKind(record) ?? inferLinkTargetKind(link))
     : link.targetKind
+  const rememberEvent = !link.lastEvent || eventAt >= link.lastEvent.at
   const next: TaskLink = {
     ...link,
     ...(learnBranch ? { branch: record.headRef } : {}),
@@ -175,17 +186,28 @@ export function applyLinkEvent(link: TaskLink, record: InboxRecord, at: number):
     // so branch matching can tell same-named branches apart.
     ...(learnBranch && record.headRepo !== undefined ? { headRepo: record.headRepo } : {}),
     ...(nextTargetKind ? { targetKind: nextTargetKind } : {}),
-    ...(state !== undefined && state !== link.state ? { state } : {}),
-    lastEvent: {
-      type: record.type,
-      title: record.title,
-      summary: record.summary,
-      ...(record.url ? { url: record.url } : {}),
-      at: record.receivedAt || at,
-      count: record.count,
-    },
+    ...(settleState ? { state: transition.state, stateAt: transition.at } : {}),
+    ...(rememberEvent
+      ? {
+        lastEvent: {
+          type: record.type,
+          title: record.title,
+          summary: record.summary,
+          ...(record.url ? { url: record.url } : {}),
+          at: eventAt,
+          count: record.count,
+        },
+      }
+      : {}),
   }
   return next
+}
+
+/** Chronological order for folding already-stored inbox rows into a new link. */
+export function inboxBackfillOrder(records: readonly InboxRecord[]): InboxRecord[] {
+  return [...records].sort((left, right) =>
+    (left.receivedAt || left.updatedAt) - (right.receivedAt || right.updatedAt)
+    || left.updatedAt - right.updatedAt)
 }
 
 export interface PolledTarget {

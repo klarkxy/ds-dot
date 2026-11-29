@@ -1066,6 +1066,7 @@ export class GithubPoller {
       summary: clipText(summary, 500),
       receivedAt: nowMs,
       headRepo: repo,
+      headRef: branch,
       originSource: 'github-poll',
     }, {
       repo,

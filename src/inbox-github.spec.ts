@@ -103,6 +103,7 @@ describe('normalizeGithub', () => {
     const payload = pullRequestPayload({ action: 'closed', pull_request: { ...pullRequestPayload().pull_request as object, merged: true } })
     const event = normalizeGithub(delivery('pull_request', payload))!
     expect(event.type).toBe('pull_request.merged')
+    expect(event.pullRequestState).toEqual({ state: 'merged', at: 1700, type: 'pull_request.merged' })
     expect(event.summary).toContain('merged')
   })
 
@@ -121,6 +122,28 @@ describe('normalizeGithub', () => {
     expect(event.summary).toContain('run #42')
     expect(normalizeGithub(delivery('workflow_run', { ...base, workflow_run: { ...run, conclusion: 'success' } }))).toBeUndefined()
     expect(normalizeGithub(delivery('workflow_run', { ...base, action: 'in_progress', workflow_run: { ...run, conclusion: '' } }))).toBeUndefined()
+  })
+
+  it('carries structured headRef for workflow and check-suite branches containing @', () => {
+    const branch = 'topic@canary'
+    const workflow = normalizeGithub(delivery('workflow_run', {
+      action: 'completed', sender: { login: 'bob' }, repository: REPO,
+      workflow_run: {
+        name: 'release@v2', head_branch: branch, head_sha: 'def456abc123', run_number: 42,
+        conclusion: 'failure', html_url: 'https://gh/acme/widgets/actions/runs/42',
+      },
+    }))!
+    expect(workflow.subject).toBe('acme/widgets:workflow:release@v2@topic@canary')
+    expect(workflow.headRef).toBe(branch)
+    const checks = normalizeGithub(delivery('check_suite', {
+      action: 'completed', sender: { login: 'bob' }, repository: REPO,
+      check_suite: {
+        head_branch: branch, head_sha: 'def456abc123', conclusion: 'failure',
+        app: { name: 'checks@v2' }, url: 'https://gh/acme/widgets/check/1',
+      },
+    }))!
+    expect(checks.subject).toBe('acme/widgets:checks:checks@v2@topic@canary')
+    expect(checks.headRef).toBe(branch)
   })
 
   it('flattens a hostile workflow name into a single-line subject', () => {

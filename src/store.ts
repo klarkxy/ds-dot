@@ -1084,7 +1084,10 @@ export class DotStore {
   private commit(steps: readonly ((domain: DotDomainHandle) => Promise<unknown>)[]): Promise<void> {
     const domain = this.domain
     if (!domain || steps.length === 0) return Promise.resolve()
-    const op = this.tail.then(async () => { for (const step of steps) await this.durable(() => step(domain)) })
+    const op = this.tail.then(async () => {
+      for (const step of steps) await this.durable(() => step(domain))
+      if (this.splitPending) await this.durable(() => domain.table('state').put(STATE_KEY, this.stateRow()))
+    })
     this.tail = op.catch(() => undefined)
     return op
   }

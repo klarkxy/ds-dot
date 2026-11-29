@@ -854,6 +854,41 @@ describe('DotStore split row writes', () => {
     expect(tables.cognition!.get(STATE_KEY)).toEqual({ entries: legacyCognition })
   })
 
+  it('keeps the legacy state row current for split-only writes while migration is pending', async () => {
+    const legacyCard = card(1)
+    const legacyCognition = [cognitionEntry('c1', 'live', 1)]
+    let failCognition = true
+    const { domain, tables, puts } = fakeDomain({
+      state: { [STATE_KEY]: {
+        dotSessionId: 'dot-live',
+        cardSequence: 1,
+        knowledgeIdSeq: { a: 0, c: 1 },
+        cards: [legacyCard],
+        cognitionEntries: legacyCognition,
+      } },
+    }, { failPut: (table, key) => failCognition && table === 'cognition' && key === STATE_KEY })
+
+    const store = new DotStore(domain)
+    await store.flush()
+    expect(tables.cognition!.has(STATE_KEY)).toBe(false)
+    puts.length = 0
+    const answer = { id: 'dot-card-1', action: 'choice', values: { choice: 'A' } }
+
+    await store.setCardAnswer('dot-card-1', answer)
+
+    expect(puts).toEqual(['cards:dot-card-1', 'state:current'])
+    const pendingRow = tables.state!.get(STATE_KEY) as { cards?: Partial<DotCardRecord>[] }
+    expect(pendingRow.cards?.[0]?.answer).toEqual(answer)
+
+    failCognition = false
+    const recovered = new DotStore(domain)
+    await recovered.flush()
+
+    expect(recovered.cards[0]?.answer).toEqual(answer)
+    const strippedRow = tables.state!.get(STATE_KEY) as Record<string, unknown>
+    for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) expect(strippedRow).not.toHaveProperty(key)
+  })
+
   it('aborts a capped cognition edit before current, state, or eviction when the history put fails', async () => {
     const live = [cognitionEntry(`c${COGNITION_HISTORY_MAX + 1}`, 'pre-edit', 20)]
     const historySeed = Object.fromEntries(Array.from({ length: COGNITION_HISTORY_MAX }, (_, index) => {

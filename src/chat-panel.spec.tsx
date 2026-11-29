@@ -765,6 +765,32 @@ describe('ChatPanel activity and notice cards', () => {
     }
   })
 
+  it('does not duplicate proposal polling while the settings drawer is open', async () => {
+    vi.useFakeTimers()
+    try {
+      const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
+      let calls = 0
+      const api: ChatApi = { ...makeApi(snapshot), proposals: async () => { calls += 1; return [] } }
+      const root = createRoot(document.getElementById('root')!)
+      await act(async () => { root.render(<ChatPanel locale="zh" api={api} onOpenSession={() => {}} />) })
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      expect(calls).toBe(1)
+
+      const gear = document.querySelector<HTMLButtonElement>('button[aria-label="设置"]')!
+      await act(async () => { gear.click() })
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      expect(document.querySelector('aside.dsh-dot-drawer')?.getAttribute('data-kind')).toBe('settings')
+      expect(calls).toBe(2)
+
+      const beforeTick = calls
+      await act(async () => { vi.advanceTimersByTime(5_000); await Promise.resolve(); await Promise.resolve() })
+      expect(calls).toBe(beforeTick + 1)
+      await act(async () => { root.unmount() })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('opens the settings drawer with vertical navigation, conditional proposals, header status, and close controls', async () => {
     const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
     const base = makeApi(snapshot)

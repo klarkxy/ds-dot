@@ -706,7 +706,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   }
   // The kit's 64 KiB default answers 413 before `say` or `attach` runs. The
   // shared cap below fits advertised images and one maximum-size file upload.
-  const PASSIVE_ENDPOINTS = new Set(['wait', 'board', 'attention', 'work.list', 'work.read', 'card.pending', 'card.detail', 'recipes', 'self.status', 'github.poll.status', 'watchdog.diagnostics'])
+  const PASSIVE_ENDPOINTS = new Set(['wait', 'board', 'attention', 'work.list', 'work.read', 'card.pending', 'card.detail', 'recipes', 'proposals.list', 'self.status', 'github.poll.status', 'watchdog.diagnostics'])
   ctx.effect(() => registerHostRpc(ctx as unknown as HostRpcContext, RPC_CHANNEL, async (endpoint, payload, signal) => {
     try {
       const reqLocale = field(payload, 'uiLocale')

@@ -27,6 +27,7 @@ import { DOT_INSTRUCTIONS } from './prompt.ts'
 import { DotService } from './service.ts'
 import { patchSettings } from './settings.ts'
 import { SettingsPanel } from './settings-panel.tsx'
+import { STATE_KEY } from './storage.ts'
 import { DotStore, type DotDomainHandle } from './store.ts'
 import { apply as applyClient, createDotCards } from './client.tsx'
 
@@ -338,6 +339,16 @@ describe('Host plugin locale wiring & RPC', () => {
     expect(syncReply.status).toBe(200)
     expect((syncReply.body.result as { ok: boolean; value: unknown })).toEqual({ ok: true, value: 'en' })
     expect(providedService?.locale).toBe('en')
+
+    // A passive proposal poll carries the panel locale but must not overwrite the saved preference.
+    const syncJa = await postRpc(`${base}/locale.sync`, 'locale.sync', { locale: 'ja-JP' })
+    expect((syncJa.body.result as { ok: boolean; value: unknown })).toEqual({ ok: true, value: 'ja' })
+    const listReply = await postRpc(`${base}/proposals.list`, 'proposals.list', { uiLocale: 'en-US' })
+    expect(listReply.status).toBe(200)
+    expect((listReply.body.result as { ok: boolean; value: unknown })).toEqual({ ok: true, value: [] })
+    expect(providedService?.locale).toBe('ja')
+    const stateRow = domain.table('state').get(STATE_KEY) as { settings?: { uiLocale?: string } } | undefined
+    expect(stateRow?.settings?.uiLocale).toBe('ja')
 
     // settings.set honors service.locale when stripping default persona/address; uiLocale on payload pre-syncs before handler.
     const setCustom = await postRpc(`${base}/settings.set`, 'settings.set', {

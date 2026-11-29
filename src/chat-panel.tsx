@@ -575,14 +575,17 @@ export function ChatPanel({ locale, api, Card, onOpenSession, renderFactorySlot 
   const [previewImage, setPreviewImage] = useState<{ src: string; name: string }>()
   const [sendError, setSendError] = useState<string>()
   const [settings, setSettings] = useSettings(api)
+  const { drawerTab, drawerWide, drawerWidthPx, personaDirty, discardSignal, pendingDrawerAction, configOpen, requestDrawer, discardDrawerAction, cancelDrawerAction, setPersonaDirty, toggleDrawerWide, setDrawerWidthPx } = useDrawerGuard()
   const [proposalCount, setProposalCount] = useState(0)
+  const proposalPollEnabled = drawerTab === null || drawerTab === 'tasks'
   useEffect(() => {
+    if (!proposalPollEnabled) return
     const life = new AbortController()
     const load = () => api.proposals(life.signal).then(rows => { if (!life.signal.aborted) setProposalCount(rows.length) }, () => {})
     void load()
     const timer = setInterval(load, 5000)
     return () => { life.abort(); clearInterval(timer) }
-  }, [api])
+  }, [api, proposalPollEnabled])
   // One mount-time probe: the newest self-upgrade backup caches for the
   // backendMissing restore hint. An older backend's not-found is the version
   // skew the RPC wrapper already records; it must never break the panel.
@@ -600,7 +603,6 @@ export function ChatPanel({ locale, api, Card, onOpenSession, renderFactorySlot 
     if (snapshot?.lastBackup) writeSelfBackup(snapshot.lastBackup)
   }, [snapshot?.lastBackup?.dir, snapshot?.lastBackup?.lib])
   const backendOutdated = useSyncExternalStore(backendOutdatedStore.subscribe, backendOutdatedStore.getSnapshot)
-  const { drawerTab, drawerWide, drawerWidthPx, personaDirty, discardSignal, pendingDrawerAction, configOpen, requestDrawer, discardDrawerAction, cancelDrawerAction, setPersonaDirty, toggleDrawerWide, setDrawerWidthPx } = useDrawerGuard()
   const labels = useMemo<MarkdownLabels>(() => {
     const c = cardCopy(locale)
     return { code: { copyLabel: c.copy, copiedLabel: c.copied }, footnotes: c.footnotes }

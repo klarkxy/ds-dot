@@ -21,8 +21,8 @@
   },
   "excerpt": {
     "zh": "设置抽屉重新分了类：常用的就那几页，不常碰的旋钮收进高级；锁设置也集中到一张清单里了。我提的修改建议，不管是设置、配方还是装插件，也都排进了「待确认」一页。",
-    "en": "The settings drawer has fewer, plainer pages now. Rarely touched knobs live under Advanced, and every lock sits in one checklist. Every proposal I make—settings, recipes, or plugin installs—now waits on one Proposals page.",
-    "ja": "設定の引き出しは少ない分かりやすいページに整理され、めったに触らない項目は詳細設定へ。ロックも一枚のリストに集まりました。設定・レシピ・プラグインのインストールの提案も、「変更提案」ページにまとめて並びます。"
+    "en": "The settings drawer has fewer, plainer pages now, with rarely touched knobs under Advanced and every lock in one checklist. Every proposal I make—settings, recipes, or plugin installs—now waits on one Proposals page.",
+    "ja": "設定の引き出しは少ない分かりやすいページに整理され、めったに触らない項目は詳細設定へ、ロックも一枚のリストに集まりました。設定・レシピ・プラグインのインストールの提案も、「変更提案」ページにまとめて並びます。"
   },
   "paragraphs": {
     "zh": [

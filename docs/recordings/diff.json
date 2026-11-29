@@ -1,0 +1,17 @@
+{
+  "id": "diff",
+  "pr": 50,
+  "date": "2026.11.22",
+  "post": "parallel-and-diff",
+  "file": "dot-40-delivery-diff.gif",
+  "title": {
+    "zh": "改动前后对照与按行退回",
+    "en": "Before/after diffs and quoting lines back",
+    "ja": "前後の差分確認と行指定での差し戻し"
+  },
+  "desc": {
+    "zh": "改过和删掉的文件都在这里并排摆着，哪几行觉得不顺直接圈出来退回重改就行。",
+    "en": "Edited and deleted files sit side by side—click any line that reads wrong to request a targeted fix.",
+    "ja": "削除されたファイルも含めて変更前後を見比べて、気になる行をそのまま指定して差し戻せます。"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "entry-knowledge",
+  "pr": 78,
+  "date": "2026.11.23",
+  "post": "memory-in-lines",
+  "file": "dot-78-entry-knowledge.gif",
+  "title": {
+    "zh": "约定与认知按条管理",
+    "en": "Agreements and cognition as entry lists",
+    "ja": "取り決めと認知をエントリー単位で管理"
+  },
+  "desc": {
+    "zh": "约定一行一行记、认知可置顶常驻，排不进提示词的条目按确认新旧自动休眠、再确认即回前排。",
+    "en": "Agreements edit line by line, cognition pins stay in view, and entries past the prompt slots go dormant least-confirmed first until a confirm moves them back up front.",
+    "ja": "取り決めは一行ずつ編集、認知はピン留めで常時表示、枠に入りきらない項目は確認の古い順に休眠し、再確認で未ピン留めの先頭に戻ります。"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "recipe-propose",
+  "pr": 59,
+  "date": "2026.11.22",
+  "post": "recipe-book",
+  "file": "dot-53-recipe-proposals.gif",
+  "title": {
+    "zh": "改完效果变差时建议恢复旧版",
+    "en": "Restore suggestions when a recipe slips",
+    "ja": "調子が落ちたレシピを前の版へ戻す提案"
+  },
+  "desc": {
+    "zh": "如果某份配方调过之后老出错或常被退回，对比过历史表现我会递个恢复旧版的建议等你决定。",
+    "en": "If a tweaked recipe starts stumbling more than its older version, I compare past runs and propose rolling back.",
+    "ja": "手直しした後にやり直しが増えたときは過去の実績と比べて、元の版へ戻す提案を下書きしておきます。"
+  }
+}

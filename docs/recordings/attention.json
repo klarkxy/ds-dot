@@ -1,0 +1,17 @@
+{
+  "id": "attention",
+  "pr": 45,
+  "date": "2026.11.22",
+  "post": "boundaries",
+  "file": "dot-39-attention.gif",
+  "title": {
+    "zh": "收起面板时的待办提醒",
+    "en": "Quiet alerts when the panel is closed",
+    "ja": "パネルを閉じていても届くお知らせ"
+  },
+  "desc": {
+    "zh": "就算平时把我的面板折起来了，真遇到等你拍板或者刚做完交付时，侧栏红点和桌面提示还是会叫你。",
+    "en": "Even while my sidebar stays tucked away, a small badge and optional desktop ping notify you when needed.",
+    "ja": "パネルを畳んで別作業をしていても、判断待ちや完了のときはバッジと通知でそっと知らせます。"
+  }
+}

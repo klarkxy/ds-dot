@@ -1026,6 +1026,12 @@ export const GITHUB_AUTHOR_ASSOCIATIONS = ['OWNER','MEMBER','COLLABORATOR','CONT
 export type GithubAuthorAssociation = typeof GITHUB_AUTHOR_ASSOCIATIONS[number]
 
 /** One external event normalized for dot's inbox, independent of the ingress. */
+export interface InboxPullRequestState {
+  readonly state: 'open' | 'closed' | 'merged'
+  readonly at: number
+  readonly type: 'pull_request.opened' | 'pull_request.reopened' | 'pull_request.closed' | 'pull_request.merged'
+}
+
 export interface InboxEventInput {
   /** Provider kind, e.g. 'github'. */
   readonly source: string
@@ -1049,6 +1055,8 @@ export interface InboxEventInput {
   readonly headRef?: string
   /** PR/workflow head repository (owner/repo, lower-cased) for fork-aware link matching. */
   readonly headRepo?: string
+  /** Latest lifecycle transition retained independently of later coalesced comments. */
+  readonly pullRequestState?: InboxPullRequestState
   /** Optional origin provenance when triggered by poll vs webhook. */
   readonly originSource?: 'github-poll' | 'inbox-github'
   /** Quiet rows reach Dorothy with the next wake instead of waking her themselves. */
@@ -1102,6 +1110,8 @@ export interface TaskLink {
   readonly targetKind?: 'pr' | 'issue'
   readonly origin: 'dot' | 'auto'
   readonly state: 'open' | 'closed' | 'merged'
+  /** Timestamp of the lifecycle event that settled `state`; absent on legacy rows. */
+  readonly stateAt?: number
   readonly addedAt: number
   readonly lastEvent?: LinkEvent
 }

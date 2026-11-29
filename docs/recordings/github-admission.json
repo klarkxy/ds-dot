@@ -1,0 +1,17 @@
+{
+  "id": "github-admission",
+  "pr": 121,
+  "date": "2026.11.29",
+  "post": "github-watch",
+  "file": "dot-104-github-admission.gif",
+  "title": {
+    "zh": "收件箱规则里的“悄悄告诉桃乐丝”",
+    "en": "“Tell Dorothy quietly” in the inbox rules",
+    "ja": "受信箱ルールの「ドロシーにそっと伝える」"
+  },
+  "desc": {
+    "zh": "机器人动态只悄悄落进收件箱，真正该转述的部分仍由我带上作者和仓库关联身份递过去。",
+    "en": "Bot noise lands quietly in my inbox, while anything worth relaying still goes across with its author and repo association named.",
+    "ja": "ボットの動きは受信箱へそっと届き、渡す価値のある部分だけを作者とリポジトリとの関係つきで届けます。"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "settings",
+  "pr": 49,
+  "date": "2026.11.23",
+  "post": "notes-and-quiet",
+  "file": "dot-dispatch-permissions-capabilities-ec2373a1.gif",
+  "title": {
+    "zh": "分栏设置与设置小锁",
+    "en": "Tidy settings and option locks",
+    "ja": "設定の引き出しと項目のロック"
+  },
+  "desc": {
+    "zh": "模型、放行尺度、邻居插件给的工具开不开（默认全都关着）都在抽屉里，不想被动的项直接锁上。",
+    "en": "Pick models, tune permissions, manage plugin tools (off by default), and lock options you never want touched.",
+    "ja": "モデルや許可の基準、追加機能（既定オフ）を管理し、変えたくない設定には小さな鍵をかけられます。"
+  }
+}

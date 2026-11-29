@@ -350,6 +350,7 @@ describe('Host plugin locale wiring & RPC', () => {
     const { domain } = fakeDomain()
     const disposers: Array<() => void | Promise<void>> = []
     let rpcHandler: Parameters<HostRpcContext['webServer']['register']>[0]['handler'] | undefined
+    let providedService: DotService | undefined
 
     const ctx = {
       logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
@@ -362,12 +363,17 @@ describe('Host plugin locale wiring & RPC', () => {
       agents: { get: () => undefined },
       agentDefaultModel: { get: () => undefined },
       connection: { requestRejection: () => undefined },
+      credentials: {
+        set: async () => { throw new Error('host store down') },
+        describe: async () => ({ configured: true }),
+        unset: async () => {},
+      },
       webServer: { register: (route: { handler: typeof rpcHandler }) => { rpcHandler = route.handler; return () => {} } },
       settings: { describe: () => [] },
       mcpManager: { list: () => [{ name: 'github' }] },
       tools: { definitions: () => [{ name: 'mcp__exa__search' }], get: () => undefined, executable: () => undefined },
       get: (name: string) => (ctx as Record<string, unknown>)[name],
-      provide: () => {},
+      provide: (key: string, value: unknown) => { if (key === SERVICE_NAME) providedService = value as DotService },
       on: () => () => {},
       effect: (fn: () => (() => void | Promise<void>) | void) => {
         const stop = fn()
@@ -403,10 +409,16 @@ describe('Host plugin locale wiring & RPC', () => {
     // credential.set takes stored names only: a catalog id with no row fails.
     const catalogOnly = await postRpc(`${base}/mcp.credential.set`, 'mcp.credential.set', { server: 'context7', value: 'x' })
     expect(result(catalogOnly)).toMatchObject({ ok: false, error: { code: 'dot/mcp-bad-server' } })
-    // The stored name passes validation; without a credentials service the
-    // host reports the service as unavailable, not a bad argument.
-    const stored = await postRpc(`${base}/mcp.credential.set`, 'mcp.credential.set', { server: 'deepwiki', value: 'x' })
-    expect(result(stored)).toMatchObject({ ok: false, error: { code: 'dot/mcp-unavailable' } })
+    // A rejecting host store surfaces as a structured dot/failed, not a transport error.
+    const hostFailure = await postRpc(`${base}/mcp.credential.set`, 'mcp.credential.set', { server: 'deepwiki', value: 'x' })
+    expect(result(hostFailure)).toMatchObject({ ok: false, error: { code: 'dot/failed' } })
+    // During a factory reset the lifecycle gate rejects the write as a structured dot/reset-busy.
+    ;(providedService as unknown as { resetting: boolean }).resetting = true
+    const duringReset = await postRpc(`${base}/mcp.credential.set`, 'mcp.credential.set', { server: 'deepwiki', value: 'x' })
+    expect(result(duringReset)).toMatchObject({ ok: false, error: { code: 'dot/reset-busy' } })
+    const unsetDuringReset = await postRpc(`${base}/mcp.credential.unset`, 'mcp.credential.unset', { server: 'deepwiki' })
+    expect(result(unsetDuringReset)).toMatchObject({ ok: false, error: { code: 'dot/reset-busy' } })
+    ;(providedService as unknown as { resetting: boolean }).resetting = false
 
     for (const stop of disposers.reverse()) await stop()
   })

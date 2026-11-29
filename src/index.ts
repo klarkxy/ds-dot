@@ -792,7 +792,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         case 'capabilities.catalog': return { ok: true, value: await service.capabilitiesView() }
         case 'mcp.list': return { ok: true, value: await service.mcpServersView() }
         case 'mcp.credential.set': {
-          return service.withMcpCredentialWrite(async () => {
+          return await service.withMcpCredentialWrite(async () => {
             const server = field(payload, 'server')
             const value = field(payload, 'value')
             // The panel saves the server row before writing its token, so only
@@ -811,7 +811,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
           })
         }
         case 'mcp.credential.unset': {
-          return service.withMcpCredentialWrite(async () => {
+          return await service.withMcpCredentialWrite(async () => {
             const server = field(payload, 'server')
             if (typeof server !== 'string' || !MCP_SERVER_NAME_PATTERN.test(server)) return { ok: false, error: { code: 'dot/mcp-bad-server', message: `invalid server name: ${String(server)}` } }
             const credentials = credentialsService()

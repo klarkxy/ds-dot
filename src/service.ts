@@ -253,6 +253,7 @@ export class DotService {
   private knowledgeLane: Promise<unknown> = Promise.resolve()
   private requestedSegment?: { focus?: string }
   private rolloverBlockedWarnedSession?: string
+  private contextFullStalled?: string
   /** Core values this process started with, used only until a delivered update establishes the acknowledged baseline. */
   private readonly startupCoreSettings: DotCoreSettingsSnapshot
   private acknowledgedCoreSettings?: DotCoreSettingsSnapshot
@@ -1431,7 +1432,15 @@ export class DotService {
       const requested = this.requestedSegment
       const view = await this.host.dotContext(sessionId)
       const handoff = handoffTokens(this.store.segment?.opening)
-      const reason: RolloverReason | undefined = requested ? 'dot-requested' : reasonAfterTurn(view, handoff)
+      let reason: RolloverReason | undefined = requested ? 'dot-requested' : reasonAfterTurn(view, handoff)
+      if (!requested && reason === 'context-full') {
+        const inboundTurns = transcriptRows(events).filter(row => row.role !== 'dot').length
+        if (this.contextFullStalled !== sessionId && this.store.segment?.reason === 'context-full' && inboundTurns <= 1) {
+          this.contextFullStalled = sessionId
+          this.options.log?.(`dsh-dot: rollover skipped for ${sessionId}: this segment opened after a context-full rollover and is already full after its first turn; in-place compaction continues instead`)
+        }
+        if (this.contextFullStalled === sessionId) reason = undefined
+      }
       if (!reason) {
         if (!requested && rolloverBlocked(view, handoff) && this.rolloverBlockedWarnedSession !== sessionId) {
           this.rolloverBlockedWarnedSession = sessionId
@@ -1460,11 +1469,7 @@ export class DotService {
       await this.refreezeIfUnreplied(id).catch(() => undefined)
     }
     const raw = await this.host.dotContext(id)
-    let visible = raw
-    if (rolloverBlocked(raw, handoffTokens(this.store.segment?.opening))) {
-      const { rolloverAt: _rolloverAt, ...rest } = raw
-      visible = rest
-    }
+    const visible = this.visibleContext(raw, id)
     const sections = this.contextSections()
     const watchdog = this.watchdogDiagnostics()
     if (!visible.live) return { ...visible, sections, watchdog }
@@ -1489,6 +1494,18 @@ export class DotService {
     return () => { this.watchdogListeners.delete(listener) }
   }
 
+  /** Whether the context-full move is held back: either the fixed prefix is too large, or this session already showed the move cannot make room. */
+  private rolloverHeld(view: DotContextView, sessionId: string): boolean {
+    return rolloverBlocked(view, handoffTokens(this.store.segment?.opening)) || this.contextFullStalled === sessionId
+  }
+
+  /** Hide the rollover line whenever the current session is not allowed to take it. */
+  private visibleContext(raw: DotContextView, sessionId: string): DotContextView {
+    if (!this.rolloverHeld(raw, sessionId)) return raw
+    const { rolloverAt: _rolloverAt, ...rest } = raw
+    return rest
+  }
+
   /** The frozen prompt blocks of the current segment, or the live text before a segment exists. */
   private contextSections(): DotContextSections {
     const segment = this.store.segment
@@ -1501,9 +1518,10 @@ export class DotService {
     return this.serial(async () => {
       const id = await this.ensureDot()
       const raw = await this.host.dotContext(id)
+      const visible = this.visibleContext(raw, id)
       const segmentRaw = raw.usage ?? usageFromEvents(await this.host.readEvents(id).catch(() => []))
       await this.store.clearUsage(id, segmentRaw)
-      return raw.live ? { ...raw, usage: ZERO_USAGE } : raw
+      return visible.live ? { ...visible, usage: ZERO_USAGE } : visible
     })
   }
 
@@ -6019,7 +6037,7 @@ export class DotService {
       seenCognition,
       capabilities: wanted.capabilities,
       frozenCapabilities: segment.capabilities,
-    }) ?? reasonAfterTurn(view, handoffTokens(this.store.segment?.opening))
+    }) ?? (this.contextFullStalled === dot ? undefined : reasonAfterTurn(view, handoffTokens(this.store.segment?.opening)))
   }
 
   /**

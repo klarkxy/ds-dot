@@ -858,9 +858,7 @@ describe('DotService segments', () => {
     const h = setup()
     const first = await h.service.ensureDot()
     h.events.set(first, [human('a', 10), reply('b', 20)])
-    h.setContext(OVER_THE_LINE)
-    await h.service.onDotIdle(first)
-    const dot = h.store.dotSessionId!
+    const dot = await h.service.newSegment()
     expect(dot).not.toBe(first)
 
     const handoff = handoffTokens(h.store.segment?.opening)
@@ -874,6 +872,71 @@ describe('DotService segments', () => {
     await h.service.onDotIdle(dot)
 
     expect(h.store.dotSessionId).not.toBe(dot)
+    expect(h.store.segment).toMatchObject({ reason: 'context-full' })
+  })
+
+  it('latches a context-full segment that is already full after its first inbound turn', async () => {
+    const logs: string[] = []
+    const h = setup(undefined, undefined, join(tmpdir(), 'dsh-dot-spec-context-stall'), { log: line => { logs.push(line) } })
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('a', 10), reply('b', 20)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(first)
+    const dot = h.store.dotSessionId!
+    expect(h.store.segment).toMatchObject({ sessionId: dot, reason: 'context-full' })
+
+    h.events.set(dot, [human('c', 30), reply('d', 40)])
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 100, tools: 100, messages: 79_800 } })
+    await h.service.onDotIdle(dot)
+
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(logs.filter(line => line.includes('rollover skipped'))).toEqual([
+      `dsh-dot: rollover skipped for ${dot}: this segment opened after a context-full rollover and is already full after its first turn; in-place compaction continues instead`,
+    ])
+    expect((await h.service.contextView()).rolloverAt).toBeUndefined()
+
+    h.events.set(dot, [human('c', 30), reply('d', 40), human('e', 50), reply('f', 60)])
+    await h.service.onDotIdle(dot)
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(logs.filter(line => line.includes('rollover skipped'))).toHaveLength(1)
+
+    await h.service.say('go on')
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(h.calls).toContain(`say ${dot} go on`)
+    expect(h.calls).not.toContain(`release-dot ${dot}`)
+  })
+
+  it('rolls a context-full segment normally when only a later inbound turn fills it', async () => {
+    const h = setup()
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('a', 10), reply('b', 20)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(first)
+    const dot = h.store.dotSessionId!
+
+    h.events.set(dot, [human('c', 30), reply('d', 40)])
+    h.setContext({ ...OVER_THE_LINE, usedTokens: 1_000 })
+    await h.service.onDotIdle(dot)
+    expect(h.store.dotSessionId).toBe(dot)
+
+    h.events.set(dot, [human('c', 30), reply('d', 40), human('e', 50), reply('f', 60)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(dot)
+    expect(h.store.dotSessionId).not.toBe(dot)
+    expect(h.store.segment).toMatchObject({ reason: 'context-full' })
+  })
+
+  it('rolls a first full inbound turn normally when the segment opened for another reason', async () => {
+    const h = setup()
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('a', 10), reply('b', 20)])
+    const manual = await h.service.newSegment()
+    expect(h.store.segment).toMatchObject({ sessionId: manual, reason: 'manual' })
+
+    h.events.set(manual, [human('c', 30), reply('d', 40)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(manual)
+    expect(h.store.dotSessionId).not.toBe(manual)
     expect(h.store.segment).toMatchObject({ reason: 'context-full' })
   })
 
@@ -934,6 +997,20 @@ describe('DotService segments', () => {
 
     h.setContext({ ...OVER_THE_LINE, breakdown: { system: 20_000, tools: 5_000, messages: 45_000 } })
     expect((await h.service.contextView()).rolloverAt).toBe(70_000)
+  })
+
+  it('omits the rollover line from clearUsage exactly when the rollover guard holds', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 30_000, tools: 5_000, messages: 45_000 } })
+
+    const blocked = await h.service.clearUsage()
+
+    expect(blocked.rolloverAt).toBeUndefined()
+    expect(blocked.usage).toEqual({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0 })
+
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 20_000, tools: 5_000, messages: 45_000 } })
+    expect((await h.service.clearUsage()).rolloverAt).toBe(70_000)
   })
 
   it('accumulates token usage across segment rollovers and supports clearing mid-segment', async () => {

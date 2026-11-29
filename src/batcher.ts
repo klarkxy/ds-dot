@@ -15,7 +15,7 @@ export interface Notice {
 export interface Timer { set(callback: () => void, ms: number): unknown; clear(handle: unknown): void; now(): number }
 export const realTimer: Timer = { set: (callback, ms) => setTimeout(callback, ms), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), now: () => Date.now() }
 export const HOLD_LIMIT = 20
-interface Entry { notice: Notice; wake: boolean; dueAt: number }
+interface Entry { notice: Notice; wake: boolean; dueAt: number; quiet?: boolean }
 
 export class NoticeBatcher {
   private items: Entry[] = []
@@ -28,6 +28,8 @@ export class NoticeBatcher {
   constructor(private readonly flush: (items: readonly Notice[]) => Promise<void>, private readonly options: { isIdle: () => boolean; timer?: Timer; holdLimit?: number; onEnqueue?: () => void; onEmpty?: () => void }) {}
   private get timer(): Timer { return this.options.timer ?? realTimer }
   get size(): number { return this.items.length }
+  /** Entries that still count as real pending work for quiet-time checks. */
+  get pendingNonQuiet(): number { return this.items.filter(entry => entry.quiet !== true).length }
   /** Entries that will schedule a delivery on their own. */
   get waking(): number { return this.items.filter(entry => entry.wake).length }
   push(notice: Notice, _urgent = false, delayMs = 0): void {
@@ -37,13 +39,13 @@ export class NoticeBatcher {
     this.armGrace()
     this.schedule(1500)
   }
-  hold(notice: Notice): void {
+  hold(notice: Notice, options?: { readonly quiet?: boolean }): void {
     if (this.disposed) return
     // A held item only rides the next delivery: it neither schedules one nor
     // cancels an armed idle check. The overflow escalation does deliver, so it
     // takes the enqueue hook then.
-    this.items.push({ notice, wake: false, dueAt: 0 })
-    if (this.items.filter(entry => !entry.wake).length >= (this.options.holdLimit ?? HOLD_LIMIT)) {
+    this.items.push({ notice, wake: false, dueAt: 0, ...(options?.quiet === true ? { quiet: true as const } : {}) })
+    if (this.items.filter(entry => !entry.wake && entry.quiet !== true).length >= (this.options.holdLimit ?? HOLD_LIMIT)) {
       this.options.onEnqueue?.()
       for (const entry of this.items) entry.wake = true
       this.schedule(1500)
@@ -56,9 +58,6 @@ export class NoticeBatcher {
   }
   some(predicate: (notice: Notice) => boolean): boolean {
     return this.items.some(entry => predicate(entry.notice))
-  }
-  wakes(predicate: (notice: Notice) => boolean): boolean {
-    return this.items.some(entry => entry.wake && predicate(entry.notice))
   }
   /** Called on idle; the entry timer also batches arrivals for 1.5 seconds. */
   wake(): void { if (this.items.length) this.schedule(0) }

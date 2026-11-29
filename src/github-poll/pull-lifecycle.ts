@@ -20,6 +20,7 @@ export const PullSchema = z.object({
   merged_at: z.string().nullable().optional(),
   closed_at: z.string().nullable().optional(),
   auto_merge: z.unknown().nullable().optional(),
+  merged_by: z.object({ login: z.string().min(1), type: z.string().optional() }).loose().nullable().optional(),
   head: z.object({
     sha: z.string(),
     ref: z.string(),
@@ -56,8 +57,8 @@ export function buildPullInboxInput(params: {
     type: `pull_request.${eventAction}`,
     subject: `${repo}#${params.pr.number}`,
     title: clipText(params.pr.title || `pull request ${eventAction}`, GITHUB_TITLE_MAX),
-    actor: params.pr.user.login,
-    ...(githubAuthorAssociation(params.pr.author_association) ? { actorRole: githubAuthorAssociation(params.pr.author_association) } : {}),
+    ...(params.action === 'closed' ? (merged && params.pr.merged_by?.login ? { actor: params.pr.merged_by.login } : {}) : { actor: params.pr.user.login }),
+    ...(params.action !== 'closed' && githubAuthorAssociation(params.pr.author_association) ? { actorRole: githubAuthorAssociation(params.pr.author_association) } : {}),
     url: params.pr.html_url,
     summary: clipText(parts.join(' · '), GITHUB_SUMMARY_MAX),
     receivedAt: at,

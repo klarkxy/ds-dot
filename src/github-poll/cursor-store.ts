@@ -53,6 +53,20 @@ function sameJson(a: unknown, b: unknown): boolean {
 }
 
 /**
+ * The most recent event already delivered by the opposite transport. Legacy rows
+ * predate per-mode timestamps, so their mode-tagged lastDeliveredAt is the only
+ * handoff evidence available.
+ */
+export function deliveryHandoff(state: RepoState | undefined, mode: 'poll' | 'webhook'): number | undefined {
+  if (!state) return undefined
+  const opposite = mode === 'poll' ? 'webhook' : 'poll'
+  const perMode = mode === 'poll' ? state.lastWebhookDeliveredAt : state.lastPollDeliveredAt
+  if (perMode !== undefined) return perMode
+  if (state.lastMode === opposite) return state.lastDeliveredAt
+  return undefined
+}
+
+/**
  * Durable KV store for GitHub poll cursors, CI baselines, echo suppression,
  * and webhook<->poll handoff timestamps. Writes ONLY to the dedicated `github_poll`
  * table on real changes — 304 / empty poll rounds perform zero writes and never
@@ -231,10 +245,15 @@ export class GithubPollCursorStore {
   ): Promise<void> {
     const norm = normalizeGithubRepo(repo)
     const prev = this.getRepoState(norm)
-    const latest = Math.max(prev?.lastDeliveredAt ?? 0, deliveredAt)
+    const legacyPoll = mode === 'webhook' && prev?.lastPollDeliveredAt === undefined && prev?.lastMode === 'poll' ? prev?.lastDeliveredAt : undefined
+    const legacyWebhook = mode === 'poll' && prev?.lastWebhookDeliveredAt === undefined && prev?.lastMode === 'webhook' ? prev?.lastDeliveredAt : undefined
+    const lastPollDeliveredAt = mode === 'poll' ? Math.max(prev?.lastPollDeliveredAt ?? 0, deliveredAt) : prev?.lastPollDeliveredAt ?? legacyPoll
+    const lastWebhookDeliveredAt = mode === 'webhook' ? Math.max(prev?.lastWebhookDeliveredAt ?? 0, deliveredAt) : prev?.lastWebhookDeliveredAt ?? legacyWebhook
     await this.updateRepoState(norm, {
-      lastDeliveredAt: latest,
+      lastDeliveredAt: Math.max(prev?.lastDeliveredAt ?? 0, lastPollDeliveredAt ?? 0, lastWebhookDeliveredAt ?? 0, deliveredAt),
       lastMode: mode,
+      ...(lastPollDeliveredAt !== undefined ? { lastPollDeliveredAt } : {}),
+      ...(lastWebhookDeliveredAt !== undefined ? { lastWebhookDeliveredAt } : {}),
     })
     if (deliveryId) {
       const key = deliveredKey(norm)

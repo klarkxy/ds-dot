@@ -98,6 +98,7 @@ import {
 } from './background.ts'
 import {
   GithubPollCursorStore,
+  deliveryHandoff,
   GithubPollSourceAdapter,
   GithubPoller,
   observePullClosure,
@@ -185,13 +186,16 @@ export type RelayOutcome =
 
 const GITHUB_ACTOR_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/
 
+const GITHUB_STATE_CHANGE_TYPES = new Set(['pull_request.closed', 'pull_request.merged', 'pull_request.reopened', 'issues.closed', 'issues.reopened'])
+
 function githubSenderLine(record: InboxRecord): string {
   const actor = record.actor ?? ''
+  if (!actor && GITHUB_STATE_CHANGE_TYPES.has(record.type)) return 'From: unknown actor'
   if (!GITHUB_ACTOR_RE.test(actor)) return 'From: unverified sender'
+  const bot = actor.endsWith('[bot]') ? ' (bot account)' : ''
   const role = record.actorRole
-  if (!role || !GITHUB_AUTHOR_ASSOCIATIONS.includes(role)) return `From: ${actor} · GitHub role unknown`
-  const gloss = actor.endsWith('[bot]') ? 'bot account' : ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(role) ? 'maintainer' : 'not a maintainer'
-  return `From: ${actor} · GitHub role ${role} (${gloss})`
+  if (!role || !GITHUB_AUTHOR_ASSOCIATIONS.includes(role)) return `From: ${actor} · GitHub association unknown${bot}`
+  return `From: ${actor} · GitHub association ${role}${bot}`
 }
 
 export class DotService {
@@ -332,7 +336,7 @@ export class DotService {
       settings: () => options.store.settings,
       isQuiet: () => {
         const dot = this.store.dotSessionId
-        return !this.closing && (dot === undefined || !this.host.isRunning(dot)) && this.batcher.size === 0 && this.pending.list().length === 0
+        return !this.closing && (dot === undefined || !this.host.isRunning(dot)) && this.batcher.pendingNonQuiet === 0 && this.pending.list().length === 0
       },
       now: this.now,
       timer: options.timer ?? realTimer,
@@ -3575,7 +3579,8 @@ export class DotService {
     const settings = effectiveGithubPollSettings(this.store.settings)
     if (settings.repos.includes(norm)) return false
     const state = this.githubPollCursorStore.getRepoState(norm)
-    if (state?.lastMode === 'poll' && state.lastDeliveredAt !== undefined && receivedAt < state.lastDeliveredAt) {
+    const handoffWatermark = deliveryHandoff(state, 'webhook')
+    if (handoffWatermark !== undefined && receivedAt > 0 && receivedAt <= handoffWatermark) {
       return false
     }
     return true
@@ -5321,12 +5326,7 @@ export class DotService {
 
   private queueInboxNotice(record: InboxRecord): void {
     const matches = (item: Notice) => item.kind === 'inbox' && item.wakeKey === record.id
-    if (record.quiet === true) {
-      if (this.batcher.some(matches)) return
-    } else if (this.batcher.some(matches)) {
-      if (this.batcher.wakes(matches)) return
-      this.batcher.dropWhere(matches)
-    }
+    if (this.batcher.some(matches)) return
     const sessionId = this.store.dotSessionId ?? ''
     const notice = this.inboxNoticeFor(record)
     const item: Notice = {
@@ -5337,7 +5337,7 @@ export class DotService {
       text: notice.text,
       display: { kind: 'inbox', sessionId, summary: notice.display },
     }
-    if (record.quiet === true) this.batcher.hold(item)
+    if (record.quiet === true) this.batcher.hold(item, { quiet: true })
     else this.notify(item)
   }
 

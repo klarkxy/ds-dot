@@ -4,7 +4,7 @@ import { linkMatchesSubject } from '../links.ts'
 import { normalizeGithubRepo } from '../settings.ts'
 import { changeIsTerminal, runStoppedByUser, type ChangeRecord, type RunRecord } from '../work.ts'
 import { classifyGithubSender, formatInlineAndSpill, resolveGithubAdmission, toGithubEventType } from './admission.ts'
-import type { GithubPollCursorStore } from './cursor-store.ts'
+import { deliveryHandoff, type GithubPollCursorStore } from './cursor-store.ts'
 import { observePullClosure } from './pull-lifecycle.ts'
 import { GITHUB_SUMMARY_MAX, clipText, sameName } from './triggers.ts'
 
@@ -42,6 +42,7 @@ export interface AdmitEventOutcome {
 
 const PR_CLOSURE_RE = /^pull_request\.(merged|closed)$/
 const PR_SUBJECT_RE = /^([^#\s]+)#(\d+)$/
+const STATE_CHANGE_RE = /^(pull_request\.(closed|merged|reopened)|issues\.(closed|reopened))$/
 
 /**
  * Bridges polled GitHub events into ds-dot's Fast-Path admission matrix,
@@ -56,7 +57,8 @@ export class GithubPollSourceAdapter {
       return true
     }
     const repoState = this.deps.cursorStore.getRepoState(repo)
-    if (repoState?.lastDeliveredAt !== undefined && event.receivedAt > 0 && event.receivedAt < repoState.lastDeliveredAt) {
+    const handoffWatermark = deliveryHandoff(repoState, 'poll')
+    if (handoffWatermark !== undefined && event.receivedAt > 0 && event.receivedAt <= handoffWatermark) {
       return true
     }
     const existing = this.deps.inboxList()
@@ -90,7 +92,11 @@ export class GithubPollSourceAdapter {
     }
 
     const eventType = toGithubEventType(event.type) ?? 'issue'
-    const senderClass = classifyGithubSender(event.actor, ctx.senderType, settings.ignoredActors)
+    // A state change with no actor is a GitHub fact whose closer/reopener the
+    // poll API cannot see, not evidence of an unlisted bot.
+    const senderClass = !event.actor && STATE_CHANGE_RE.test(event.type)
+      ? 'human'
+      : classifyGithubSender(event.actor, ctx.senderType, settings.ignoredActors)
     const admission = resolveGithubAdmission(settings, repo, eventType, senderClass, { ciRelevant: ctx.ciRelevant })
     this.deps.trace?.('github-poll.admitted', `Admission=${admission} for ${event.subject}`, {
       repo,
@@ -124,7 +130,7 @@ export class GithubPollSourceAdapter {
         }
         if (run.phase === 'active' && !terminalChange) {
           activeTargets.push({ change, run })
-        } else if (run.phase === 'completed' || run.phase === 'failed') {
+        } else if (run.phase === 'completed' || run.phase === 'failed' || run.phase === 'stopped') {
           hasNonStoppedFinishedRun = true
         }
       }

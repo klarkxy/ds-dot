@@ -116,7 +116,8 @@ export class InboxLedger {
       row.status === 'pending'
       && row.source === input.source
       && row.sourceId === input.sourceId
-      && row.subject === input.subject)
+      && row.subject === input.subject
+      && (row.quiet === true) === (input.quiet === true))
     if (pending) {
       const record: InboxRecord = {
         ...pending,

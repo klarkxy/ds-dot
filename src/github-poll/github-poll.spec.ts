@@ -31,6 +31,7 @@ import {
   commandError,
   commentText,
   computeRateBudget,
+  deliveryHandoff,
   formatInlineAndSpill,
   githubAddress,
   isHumanLogin,
@@ -552,6 +553,12 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
       // Comment 101 is deduped via handoff; only comment 102 is added!
       expect(h.inbox.list()).toHaveLength(2)
       expect(h.inbox.list().some(r => r.summary.includes('After switch'))).toBe(true)
+      expect(h.service.githubPollCursorStore.getRepoState('acme/widgets')).toMatchObject({
+        lastMode: 'poll',
+        lastDeliveredAt: 1_700_000_060_000,
+        lastWebhookDeliveredAt: 1_700_000_000_000,
+        lastPollDeliveredAt: 1_700_000_060_000,
+      })
     } finally {
       await h.service.dispose()
       h.cleanup()
@@ -592,6 +599,185 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
       expect(h.service.githubPollStatus().alert).toBe(false)
       expect(h.service.githubPollStatus().consecutiveFailures).toBe(0)
       expect(h.service.githubPollStatus().health).toBe('ok')
+    } finally {
+      await h.service.dispose()
+      h.cleanup()
+    }
+  })
+
+  it('keeps opposite-mode handoff timestamps per transport and covers legacy migration rows', async () => {
+    const legacy = {
+      kind: 'repo' as const,
+      repo: 'acme/widgets',
+      consecutiveFailures: 0,
+      lastMode: 'webhook' as const,
+      lastDeliveredAt: 100,
+    }
+    expect(deliveryHandoff(legacy, 'poll')).toBe(100)
+    expect(deliveryHandoff(legacy, 'webhook')).toBeUndefined()
+    expect(deliveryHandoff({ ...legacy, lastMode: 'poll' as const }, 'poll')).toBeUndefined()
+    expect(deliveryHandoff({
+      kind: 'repo', repo: 'acme/widgets', consecutiveFailures: 0,
+      lastMode: 'poll' as const,
+      lastDeliveredAt: 102,
+      lastPollDeliveredAt: 102,
+      lastWebhookDeliveredAt: 100,
+    }, 'poll')).toBe(100)
+
+    const cursorStore = new GithubPollCursorStore(undefined)
+    await cursorStore.recordDelivery('acme/widgets', 'webhook', 100)
+    const submitted: InboxEventInput[] = []
+    const settings = patchSettings(DEFAULT_SETTINGS, {
+      githubPoll: { enabled: true, repos: ['acme/widgets'], webhookRepos: [], ghPath: 'gh', intervalSec: 120, streams: { issues: true, pulls: true, comments: true, ci: false }, ignoredActors: [] },
+    })
+    const adapter = new GithubPollSourceAdapter({
+      settings: () => settings.githubPoll!,
+      cursorStore,
+      homeDir: join(tmpdir(), 'dsh-dot-handoff-home'),
+      links: () => [],
+      putLink: async () => {},
+      change: () => undefined,
+      runsForChange: () => [],
+      markClosureReady: async () => ({ ok: true }),
+      emitResultNotice: () => {},
+      inboxList: () => [],
+      submitInbox: async input => { submitted.push(input); return 'stored' },
+      dotSessionId: () => undefined,
+      now: () => 200,
+    })
+    const pollEvent = (id: string, receivedAt: number): InboxEventInput => ({
+      source: 'github', sourceId: 'primary-github', deliveryId: id,
+      type: 'issue_comment.created', subject: 'acme/widgets#7', title: `Comment ${id}`,
+      actor: 'alice', summary: `body ${id}`, url: `https://github.com/acme/widgets/issues/7#issuecomment-${id}`,
+      receivedAt, originSource: 'github-poll',
+    })
+    expect((await adapter.receive(pollEvent('poll-old', 100), { repo: 'acme/widgets', rawBody: 'old' })).action).toBe('deduped-handoff')
+    expect((await adapter.receive(pollEvent('poll-new', 101), { repo: 'acme/widgets', rawBody: 'new' })).inboxResult).toBe('stored')
+    expect((await adapter.receive(pollEvent('poll-later', 102), { repo: 'acme/widgets', rawBody: 'later' })).inboxResult).toBe('stored')
+    expect(submitted.map(input => input.deliveryId)).toEqual(['poll-new', 'poll-later'])
+    expect(cursorStore.getRepoState('acme/widgets')).toMatchObject({
+      lastWebhookDeliveredAt: 100,
+      lastPollDeliveredAt: 102,
+      lastDeliveredAt: 102,
+      lastMode: 'poll',
+    })
+
+    const migrated = new GithubPollCursorStore(undefined)
+    await migrated.updateRepoState('acme/widgets', { lastMode: 'webhook', lastDeliveredAt: 100 })
+    await migrated.recordDelivery('acme/widgets', 'poll', 101)
+    expect(deliveryHandoff(migrated.getRepoState('acme/widgets'), 'poll')).toBe(100)
+  })
+
+  it('accepts poll-to-webhook events only after the opposite-mode handoff timestamp', async () => {
+    const h = makeHarness(async () => ({ stdout: '[]', stderr: '' }))
+    try {
+      const repo = 'acme/widgets'
+      const store = h.service.githubPollCursorStore
+      await store.recordDelivery(repo, 'poll', 100)
+      expect(h.service.shouldAcceptWebhookDelivery(repo, 100)).toBe(false)
+      expect(h.service.shouldAcceptWebhookDelivery(repo, 101)).toBe(true)
+      await store.recordDelivery(repo, 'webhook', 101)
+      expect(h.service.shouldAcceptWebhookDelivery(repo, 102)).toBe(true)
+      expect(h.service.shouldAcceptWebhookDelivery(repo, 100)).toBe(false)
+      expect(store.getRepoState(repo)).toMatchObject({
+        lastPollDeliveredAt: 100,
+        lastWebhookDeliveredAt: 101,
+        lastDeliveredAt: 101,
+        lastMode: 'webhook',
+      })
+    } finally {
+      await h.service.dispose()
+      h.cleanup()
+    }
+  })
+
+  it('cold-starts a newly enabled comments stream at now instead of ordinary poll delivery time', async () => {
+    let now = Date.parse('2026-11-29T10:00:00.500Z')
+    let phase = 0
+    const commentQueries: string[] = []
+    const h = makeHarness(async (_bin, args) => {
+      if (args[0] === '--version') return { stdout: 'gh version 2.102.0\n', stderr: '' }
+      if (args[0] === 'auth') return { stdout: authSuccessStdout(), stderr: '' }
+      if (args[1] === 'rate_limit') return { stdout: JSON.stringify({ resources: { core: { remaining: 5000, limit: 5000 } } }), stderr: '' }
+      if (args[1]?.startsWith('repos/acme/widgets/issues/comments?')) {
+        commentQueries.push(args[1])
+        const items = phase === 1 ? [
+          { id: 991, body: 'ordinary poll event', user: { login: 'alice', type: 'User' }, html_url: 'https://github.com/acme/widgets/issues/9#issuecomment-991', created_at: '2026-11-29T10:01:00Z', updated_at: '2026-11-29T10:01:00Z' },
+        ] : []
+        return { stdout: httpInclude({}, items), stderr: '' }
+      }
+      return { stdout: httpInclude({}, []), stderr: '' }
+    }, () => now)
+    try {
+      await h.store.setSettings(patchSettings(DEFAULT_SETTINGS, {
+        reflection: false,
+        idleCheckMinutes: 0,
+        githubPoll: { enabled: true, repos: ['acme/widgets'], webhookRepos: [], ghPath: 'gh', intervalSec: 120, streams: { issues: false, pulls: false, comments: true, ci: false }, ignoredActors: [] },
+      }))
+      await h.service.pollGithubNow()
+      phase = 1
+      now = Date.parse('2026-11-29T10:02:00.500Z')
+      const delivered = await h.service.pollGithubNow()
+      expect(delivered.events).toBe(1)
+      expect(h.service.githubPollCursorStore.getRepoState('acme/widgets')).toMatchObject({
+        lastPollDeliveredAt: Date.parse('2026-11-29T10:01:00Z'),
+        lastDeliveredAt: Date.parse('2026-11-29T10:01:00Z'),
+      })
+
+      await h.service.githubPollCursorStore.clearStreamCursor('acme/widgets', 'comments')
+      phase = 2
+      now = Date.parse('2026-11-29T10:05:00.500Z')
+      commentQueries.length = 0
+      await h.service.pollGithubNow()
+      const since = /[?&]since=([^&]+)/.exec(commentQueries.at(-1) ?? '')?.[1]
+      expect(since).toBeDefined()
+      expect(decodeURIComponent(since!)).toBe('2026-11-29T10:05:00.000Z')
+      expect(decodeURIComponent(since!)).not.toBe('2026-11-29T10:01:00.000Z')
+    } finally {
+      await h.service.dispose()
+      h.cleanup()
+    }
+  })
+
+  it("#117: one poll interval still delivers comments older than another stream's newest delivery", async () => {
+    let now = Date.parse('2026-11-29T10:00:00.500Z')
+    let phase = 0
+    const h = makeHarness(async (_bin, args) => {
+      if (args[0] === '--version') return { stdout: 'gh version 2.102.0\n', stderr: '' }
+      if (args[0] === 'auth') return { stdout: authSuccessStdout(), stderr: '' }
+      if (args[1] === 'rate_limit') return { stdout: JSON.stringify({ resources: { core: { remaining: 5000, limit: 5000 } } }), stderr: '' }
+      if (args[1]?.startsWith('repos/acme/widgets/issues/comments?')) {
+        const items = phase === 0 ? [] : [
+          { id: 901, body: 'Bob on issue 95', user: { login: 'bob', type: 'User' }, html_url: 'https://github.com/acme/widgets/issues/95#issuecomment-901', created_at: '2026-11-29T10:02:00Z', updated_at: '2026-11-29T10:02:00Z' },
+        ]
+        return { stdout: httpInclude({}, items), stderr: '' }
+      }
+      if (args[1]?.startsWith('repos/acme/widgets/pulls/comments?')) {
+        const items = phase === 0 ? [] : [
+          { id: 902, body: 'Alice review note on PR 42', user: { login: 'alice', type: 'User' }, html_url: 'https://github.com/acme/widgets/pull/42#discussion_r902', path: 'src/a.ts', line: 8, created_at: '2026-11-29T10:01:00Z', updated_at: '2026-11-29T10:01:00Z' },
+        ]
+        return { stdout: httpInclude({}, items), stderr: '' }
+      }
+      return { stdout: httpInclude({}, []), stderr: '' }
+    }, () => now)
+
+    try {
+      await h.store.setSettings(patchSettings(DEFAULT_SETTINGS, {
+        reflection: false,
+        idleCheckMinutes: 0,
+        githubPoll: { enabled: true, repos: ['acme/widgets'], webhookRepos: [], ghPath: 'gh', intervalSec: 120, streams: { issues: false, pulls: false, comments: true, ci: false }, ignoredActors: [] },
+      }))
+      const cold = await h.service.pollGithubNow()
+      expect(cold.ok).toBe(true)
+      phase = 1
+      now = Date.parse('2026-11-29T10:03:00.500Z')
+      const res = await h.service.pollGithubNow()
+      expect(res.ok).toBe(true)
+      expect(res.events).toBe(2)
+      const subjects = h.inbox.list().map(row => row.subject).sort()
+      expect(subjects).toEqual(['acme/widgets#42', 'acme/widgets#95'])
+      expect(h.inbox.list().some(row => row.summary.includes('Alice review note on PR 42'))).toBe(true)
+      expect(h.inbox.list().some(row => row.summary.includes('Bob on issue 95'))).toBe(true)
     } finally {
       await h.service.dispose()
       h.cleanup()
@@ -653,6 +839,112 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
     expect(buildPullInboxInput({ repo: 'acme/widgets', sourceId: 'primary-github', pr, action: 'opened', now: at })!.actorRole).toBe('OWNER')
     const unknown = CommentSchema.parse({ id: 10, body: 'hi', user: { login: 'bob' }, author_association: 'definitely-not-a-role' })
     expect(buildCommentInboxInput({ repo: 'acme/widgets', sourceId: 'primary-github', number: 7, comment: unknown, kind: 'conversation', now: at })!.actorRole).toBeUndefined()
+
+    const closedIssue = buildIssueInboxInput({ repo: 'acme/widgets', sourceId: 'primary-github', issue, action: 'closed', now: at })!
+    expect(closedIssue.actor).toBeUndefined()
+    expect(closedIssue.actorRole).toBeUndefined()
+    const mergedPr = PullSchema.parse({
+      number: 12, title: 'Merged PR', state: 'closed', html_url: 'https://gh/p/12', user: { login: 'carol' }, author_association: 'owner',
+      merged: true, merged_at: '2026-11-29T01:00:00Z', merged_by: { login: 'maintainerjoe' }, head: { sha: 'abc123', ref: 'feat' },
+    })
+    const mergedInput = buildPullInboxInput({ repo: 'acme/widgets', sourceId: 'primary-github', pr: mergedPr, action: 'closed', now: at })!
+    expect(mergedInput).toMatchObject({ type: 'pull_request.merged', actor: 'maintainerjoe' })
+    expect(mergedInput.actorRole).toBeUndefined()
+    const unmergedPr = PullSchema.parse({
+      number: 13, title: 'Closed PR', state: 'closed', html_url: 'https://gh/p/13', user: { login: 'carol' }, author_association: 'owner',
+      closed_at: '2026-11-29T01:00:00Z', head: { sha: 'abc123', ref: 'feat' },
+    })
+    const unmergedInput = buildPullInboxInput({ repo: 'acme/widgets', sourceId: 'primary-github', pr: unmergedPr, action: 'closed', now: at })!
+    expect(unmergedInput.type).toBe('pull_request.closed')
+    expect(unmergedInput.actor).toBeUndefined()
+    expect(unmergedInput.actorRole).toBeUndefined()
+  })
+
+  it('#117: a newer quiet closure does not hide an older human comment', async () => {
+    const now = Date.parse('2026-11-29T10:03:00Z')
+    const h = makeHarness(async () => ({ stdout: '[]', stderr: '' }), () => now)
+    try {
+      await h.service.ensureDot()
+      const change = await h.store.work.createChange({
+        title: 'Active PR 42', cwd: h.home, goal: 'PR 42',
+        requirements: [{ requirementRef: 'R1', text: 'PR 42', required: true }], at: now,
+      })
+      const runRes = await h.store.work.reserveRun({ changeId: change.id, kind: 'work', cwd: h.home, writeScope: { kind: 'paths', paths: [] }, at: now })
+      if (!runRes.ok) throw new Error('reserve failed')
+      await h.store.work.confirmSession(runRes.run.id, { sessionId: runRes.run.requestedSessionId, cwd: h.home })
+      const claim = await h.store.work.claimPrompt(runRes.run.id, 'p1', now)
+      if (!claim.ok) throw new Error('claim failed')
+      await h.store.work.settleDelivery(runRes.run.id, claim.deliveryId, 'accepted', undefined, now)
+      await h.host.createSession({ sessionId: runRes.run.requestedSessionId })
+      await h.store.track({ sessionId: runRes.run.requestedSessionId, origin: 'started', title: 'PR 42', goal: 'PR 42', cwd: h.home, at: now })
+      await h.store.putLink(makeTaskLink(change.id, { repo: 'acme/widgets', number: 42 }, 'dot', now))
+
+      const settings = patchSettings(DEFAULT_SETTINGS, {
+        reflection: false,
+        idleCheckMinutes: 0,
+        githubPoll: { enabled: true, repos: ['acme/widgets'], webhookRepos: [], ghPath: 'gh', intervalSec: 120, streams: { issues: true, pulls: true, comments: true, ci: true }, ignoredActors: [] },
+      })
+      const adapter = new GithubPollSourceAdapter({
+        settings: () => settings.githubPoll!,
+        cursorStore: h.service.githubPollCursorStore,
+        homeDir: h.home,
+        links: () => h.store.links,
+        putLink: l => h.store.putLink(l),
+        change: id => h.store.work.change(id),
+        runsForChange: cid => h.store.work.listRuns().filter(r => r.changeId === cid),
+        markClosureReady: (cid, detail) => h.store.work.markClosureReady(cid, detail),
+        emitResultNotice: () => {},
+        inboxList: () => h.inbox.list(),
+        submitInbox: ev => h.service.submitInbox(ev),
+        dotSessionId: () => h.store.dotSessionId,
+        now: () => now,
+      })
+
+      const human = await adapter.receive({
+        source: 'github', sourceId: 'primary-github', deliveryId: 'gh-poll:human-before-quiet',
+        type: 'issue_comment.created', subject: 'acme/widgets#42', title: 'Human comment',
+        actor: 'alice', actorRole: 'OWNER', summary: 'human before bot', receivedAt: Date.parse('2026-11-29T10:00:30Z'), originSource: 'github-poll',
+      }, { repo: 'acme/widgets', rawBody: 'human before bot' })
+      expect(human.inboxResult).toBe('stored')
+      const quietBot = await adapter.receive({
+        source: 'github', sourceId: 'primary-github', deliveryId: 'gh-poll:quiet-bot-same-pr',
+        type: 'issue_comment.created', subject: 'acme/widgets#42', title: 'Bot comment',
+        actor: 'dependabot[bot]', summary: 'quiet bot body', receivedAt: Date.parse('2026-11-29T10:00:40Z'), originSource: 'github-poll',
+      }, { repo: 'acme/widgets', rawBody: 'quiet bot body', senderType: 'Bot' })
+      expect(quietBot.inboxResult).toBe('stored')
+      expect(h.inbox.list()).toHaveLength(2)
+      expect(h.inbox.list().map(row => [row.quiet === true, row.count])).toEqual([[false, 1], [true, 1]])
+      await h.service.flushNotices()
+      expect(h.relayed[0]!.text).toContain('human before bot')
+      expect(h.relayed[0]!.text).toContain('From: alice · GitHub association OWNER')
+
+      const closed = await adapter.receive({
+        source: 'github', sourceId: 'primary-github', deliveryId: 'gh-poll:quiet-close',
+        type: 'pull_request.merged', subject: 'acme/widgets#42', title: 'Merged by bot',
+        actor: 'dependabot[bot]', summary: 'merged', receivedAt: Date.parse('2026-11-29T10:03:00Z'), originSource: 'github-poll',
+      }, { repo: 'acme/widgets', rawBody: 'merged', senderType: 'Bot' })
+      expect(closed).toMatchObject({ action: 'context-only', inboxResult: 'stored' })
+      expect(h.inbox.list().find(row => row.deliveryId === 'gh-poll:quiet-close')).toMatchObject({ quiet: true })
+
+      const olderHuman = await adapter.receive({
+        source: 'github', sourceId: 'primary-github', deliveryId: 'gh-poll:older-human',
+        type: 'issue_comment.created', subject: 'acme/widgets#42', title: 'Human follow-up',
+        actor: 'alice', summary: 'older but undelivered', receivedAt: Date.parse('2026-11-29T10:01:00Z'), originSource: 'github-poll',
+      }, { repo: 'acme/widgets', rawBody: 'older but undelivered' })
+      expect(olderHuman.inboxResult).toBe('stored')
+      expect(h.inbox.list().some(row => row.deliveryId === 'gh-poll:older-human')).toBe(true)
+
+      const noActorClose = await adapter.receive({
+        source: 'github', sourceId: 'primary-github', deliveryId: 'gh-poll:no-actor-close',
+        type: 'pull_request.closed', subject: 'acme/widgets#43', title: 'Closed without closer data',
+        summary: 'closed', receivedAt: Date.parse('2026-11-29T10:04:00Z'), originSource: 'github-poll',
+      }, { repo: 'acme/widgets', rawBody: 'closed' })
+      expect(noActorClose.action).toBe('inbox')
+      expect(noActorClose.inboxResult).toBe('stored')
+    } finally {
+      await h.service.dispose()
+      h.cleanup()
+    }
   })
 
   it('9, 10, 11, 12, 14, 15, 16: Fast-Path matrix, many-to-many direct delivery, dot_peer bounce, payload truncation, stopped/finished guards, PR merged closure', async () => {
@@ -753,6 +1045,8 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
       await h.store.putLink(makeTaskLink(stoppedChange.id, { repo: 'acme/widgets', number: 99 }, 'dot', now))
       await h.store.putLink(makeTaskLink(doneChange.id, { repo: 'acme/widgets', number: 77 }, 'dot', now))
       await h.store.putLink(makeTaskLink(rejectedChange.id, { repo: 'acme/widgets', number: 98 }, 'dot', now))
+      await h.store.putLink(makeTaskLink(stoppedChange.id, { repo: 'acme/widgets', number: 95 }, 'dot', now))
+      await h.store.putLink(makeTaskLink(rejectedChange.id, { repo: 'acme/widgets', number: 95 }, 'dot', now))
       await h.store.putLink(makeTaskLink(unsentChange.id, { repo: 'acme/widgets', number: 96 }, 'dot', now))
       await h.store.putLink(makeTaskLink(cancelledUnsentChange.id, { repo: 'acme/widgets', number: 97 }, 'dot', now))
 
@@ -969,6 +1263,18 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
       expect(resCancelledUnsent.skippedStoppedRunIds).toEqual([ruc.run.id])
       expect(resCancelledUnsent.inboxResult).toBeUndefined()
       expect(h.inbox.list()).toHaveLength(inboxCountBeforeCancelledUnsent)
+
+      // One thread may mix a user-cancelled change with a non-user-stopped terminal run; the latter keeps the thread deliverable.
+      const inboxCountBeforeMixed = h.inbox.list().length
+      const resMixed = await adapter.receive({
+        source: 'github', sourceId: 'primary-github', deliveryId: 'gh-poll:mixed-stopped-1',
+        type: 'issue_comment.created', subject: 'acme/widgets#95', title: 'Ping mixed stopped thread',
+        actor: 'alice', summary: 'Can someone still see this?', receivedAt: now, originSource: 'github-poll',
+      }, { repo: 'acme/widgets', rawBody: 'Can someone still see this?' })
+      expect(resMixed.skippedStoppedRunIds).toEqual([rs.run.id])
+      expect(resMixed.inboxResult).toBe('stored')
+      expect(h.inbox.list()).toHaveLength(inboxCountBeforeMixed + 1)
+      expect(h.relayed.filter(r => r.target === rs.run.requestedSessionId)).toHaveLength(0)
 
       // 16: PR opened never triggers closure; PR merged updates links.ts, flags Change closureReady, emits 1 result notice!
       await adapter.receive({

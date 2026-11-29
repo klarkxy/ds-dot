@@ -17,6 +17,23 @@
 
   const RECORDINGS = [
     {
+      id: 'github-admission',
+      pr: 121,
+      date: '2026.11.29',
+      post: 'github-watch',
+      file: 'dot-104-github-admission.gif',
+      title: {
+        zh: '收件箱规则里的“悄悄告诉桃乐丝”',
+        en: '“Tell Dorothy quietly” in the inbox rules',
+        ja: '受信箱ルールの「ドロシーにそっと伝える」',
+      },
+      desc: {
+        zh: '机器人动态只悄悄落进收件箱，真正该转述的部分仍由我带上作者和仓库关联身份递过去。',
+        en: 'Bot noise lands quietly in my inbox, while anything worth relaying still goes across with its author and repo association named.',
+        ja: 'ボットの動きは受信箱へそっと届き、渡す価値のある部分だけを作者とリポジトリとの関係つきで届けます。',
+      },
+    },
+    {
       id: 'settings-redesign',
       pr: 100,
       date: '2026.11.27',
@@ -380,15 +397,15 @@
       paragraphs: {
         zh: [
           '打开设置里的 GitHub 一栏，点一下测试连接确认本机 gh 登录和配额都正常，再添上想盯的仓库就行。默认只从打开那一刻往后看，不会把陈年旧账一股脑翻出来；平时常见的机器人动态只会悄悄落到我的收件箱，不把我吵醒，而你自己在 GitHub 上留的评论会照常留着，我或任务刚发出去的话也会自动避开，免得自己跟自己打回声。要是剩余配额快不够了，间隔会自己往后放宽一点，连续几次没连上也会在设置页提醒你。',
-          '不管是评论、检查还是 PR 状态，新动态都先到我这里。我会看到是谁说的，也能分清对方是不是仓库维护者；真和活跃任务有关的部分，由我挑出来、说清作者和身份后再亲自递过去（太长的正文自动收进文件留个读取路径）。被你手动停掉的任务绝对不会再被打扰，等到 PR 真的合并或关闭了，我再把对应任务带到最后一步验收，发一条结果通知给你。以后要是换到有公网环境的机器想改用实时推送，同一仓库只开一边就行，切过去时进度也会顺着接上，doro~',
+          '不管是评论、检查还是 PR 状态，新动态都先到我这里。我会看到是谁说的，也能知道对方和仓库是什么关系；真和活跃任务有关的部分，由我挑出来、说清作者和关联身份后再亲自递过去（太长的正文自动收进文件留个读取路径）。被你手动停掉的任务绝对不会再被打扰，等到 PR 真的合并或关闭了，我再把对应任务带到最后一步验收，发一条结果通知给你。以后要是换到有公网环境的机器想改用实时推送，同一仓库只开一边就行，切过去时进度也会顺着接上，doro~',
         ],
         en: [
           'Open the GitHub tab in Settings, hit Test gh Connection to check your sign-in and quota, and add the repositories you want watched. Polling only looks forward from the moment you enable it so old history never floods in; routine bot noise reaches me quietly without waking me, while your own human comments still come through—and replies sent from here are skipped so we never echo ourselves. If API quota gets tight the interval eases back on its own, and repeated failures raise a clear notice.',
-          'Every comment, check, and PR update comes to me first. I can see who said it and whether they are a maintainer; when part of it really concerns an active task, I pass that part along myself with the author and role named (with longer text tucked into a readable file). Tasks you stopped yourself stay completely quiet, and once a PR merges or closes I move the matching work into a final check and send one tidy result note. If you ever switch a repo to real-time webhooks later, only one mode runs per repo and the handoff picks up right where it left off, doro~',
+          'Every comment, check, and PR update comes to me first. I can see who said it and how they are associated with the repo; when part of it really concerns an active task, I pass that part along myself with the author and association named (with longer text tucked into a readable file). Tasks you stopped yourself stay completely quiet, and once a PR merges or closes I move the matching work into a final check and send one tidy result note. If you ever switch a repo to real-time webhooks later, only one mode runs per repo and the handoff picks up right where it left off, doro~',
         ],
         ja: [
           '設定の GitHub タブを開いて接続テストを押し、ログイン状態と残り枠を確かめたら、見守りたいリポジトリを足すだけです。有効にした時点から先だけを見に行くので過去の通知がどっと押し寄せることはありませんし、定番ボットの動きはわたしの受信箱へそっと届くだけで、わたしを起こしません。ご自身のアカウントで書いたコメントはちゃんと拾い、こちらから送ったばかりの返信は聞き流して堂々巡りを防ぎます。残り枠が少なくなれば間隔を自動で緩め、何度か続けて失敗したときは設定画面でお知らせします。',
-          'コメント、チェック、PR の更新はどれもまずわたしに届きます。誰が言ったのか、リポジトリのメンテナーかどうかも見分けられるので、進行中のタスクに本当に関係する部分だけを、誰のどの立場の言葉か添えて自分で渡します（長文はファイルに控えて場所を添えます）。あなたが手動で止めたタスクにはもう一切話しかけませんし、PR がマージまたはクローズされたら最終チェックへ進めて結果を一度だけお伝えします。あとから公開環境でリアルタイム通知へ切り替えるときも、同じリポジトリでは片方だけ動いて引き継ぎも途切れません、doro~',
+          'コメント、チェック、PR の更新はどれもまずわたしに届きます。誰が言ったのか、その人がリポジトリとどう関係しているかも分かるので、進行中のタスクに本当に関係する部分だけを、作者と関係性を添えて自分で渡します（長文はファイルに控えて場所を添えます）。あなたが手動で止めたタスクにはもう一切話しかけませんし、PR がマージまたはクローズされたら最終チェックへ進めて結果を一度だけお伝えします。あとから公開環境でリアルタイム通知へ切り替えるときも、同じリポジトリでは片方だけ動いて引き継ぎも途切れません、doro~',
         ],
       },
     },

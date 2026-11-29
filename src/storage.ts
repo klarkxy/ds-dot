@@ -380,6 +380,8 @@ export const githubPollRepoStateSchema = z.object({
   lastSuccessAt: z.number().optional(),
   lastDeliveredAt: z.number().optional(),
   lastMode: z.enum(['poll', 'webhook']).optional(),
+  lastPollDeliveredAt: z.number().optional(),
+  lastWebhookDeliveredAt: z.number().optional(),
   lastError: z.string().optional(),
   xPollIntervalSec: z.number().int().positive().optional(),
   rateLimitRemaining: z.number().int().nonnegative().optional(),

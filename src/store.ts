@@ -51,6 +51,14 @@ export const MAX_STORED_CARDS = 100
 /** Decided proposals retained for audit; every pending row is kept regardless of age. */
 export const DECIDED_PROPOSAL_LIMIT = 50
 
+/** Newest decided rows first; pending rows are never eviction candidates. */
+function evictedDecidedProposals(rows: Iterable<Proposal>): readonly Proposal[] {
+  const decided = [...rows]
+    .filter(row => row.status !== 'pending')
+    .sort((a, b) => (b.decidedAt ?? 0) - (a.decidedAt ?? 0) || b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+  return decided.slice(DECIDED_PROPOSAL_LIMIT)
+}
+
 export class DotStore {
   private state: DotState
   private cardRows: import('./card-state.ts').DotCardRecord[] = []
@@ -254,6 +262,7 @@ export class DotStore {
   /** Load unified proposals and collect the idempotent v14 rewrite/copy/delete migration steps. */
   private loadProposalRows(): SplitLoad {
     const table = this.domain!.table('proposals')
+    const proposalKeys = new Set([...table.entries()].map(([key]) => String(key)))
     const legacyTable = this.domain!.table('recipe_proposals')
     const puts: CommitStep[] = []
     const deletes: CommitStep[] = []
@@ -268,6 +277,7 @@ export class DotStore {
         puts.push(this.putStep('proposals', proposal.id, proposal))
       }
     }
+    const recipeOnlyPuts = new Map<string, CommitStep>()
     for (const [key, value] of legacyTable.entries()) {
       const proposal = parseLegacyRecipeProposal(value)
       if (!proposal || proposal.id !== String(key)) continue
@@ -276,9 +286,21 @@ export class DotStore {
       // `proposals` is authoritative; the leftover legacy copy is only deleted.
       if (!this.proposalRows.has(proposal.id)) {
         this.proposalRows.set(proposal.id, proposal)
-        puts.push(this.putStep('proposals', proposal.id, proposal))
+        recipeOnlyPuts.set(proposal.id, this.putStep('proposals', proposal.id, proposal))
       }
       deletes.push(this.deleteStep('recipe_proposals', proposal.id))
+    }
+    const evicted = evictedDecidedProposals(this.proposalRows.values())
+    if (evicted.length > 0) {
+      migrated = true
+      const evictedIds = new Set(evicted.map(row => row.id))
+      for (const row of evicted) this.proposalRows.delete(row.id)
+      deletes.push(...evicted.filter(row => proposalKeys.has(row.id)).map(row => this.deleteStep('proposals', row.id)))
+      for (const [id, put] of recipeOnlyPuts) {
+        if (!evictedIds.has(id)) puts.push(put)
+      }
+    } else {
+      puts.push(...recipeOnlyPuts.values())
     }
     return { migrated, puts, deletes }
   }
@@ -844,10 +866,7 @@ export class DotStore {
 
   putProposal(record: Proposal): Promise<void> {
     this.proposalRows.set(record.id, record)
-    const decided = [...this.proposalRows.values()]
-      .filter(row => row.status !== 'pending')
-      .sort((a, b) => (b.decidedAt ?? 0) - (a.decidedAt ?? 0) || b.createdAt - a.createdAt || a.id.localeCompare(b.id))
-    const evicted = decided.slice(DECIDED_PROPOSAL_LIMIT)
+    const evicted = evictedDecidedProposals(this.proposalRows.values())
     for (const row of evicted) this.proposalRows.delete(row.id)
     this.changed()
     return this.commit([

@@ -296,7 +296,7 @@ const frUi: UiText = {
   sFactoryRuns: '{n} exécution(s)',
   sFactorySchedules: '{n} rappel(s)',
   sFactoryRecipes: '{n} recette(s) de tâche',
-  sFactoryProposals: '{n} proposition(s) de paramètre',
+  sFactoryProposals: '{n} proposition(s) de paramètre et d’installation',
   sFactoryCards: '{n} carte(s)',
   sFactoryInbox: '{n} événement(s) en boîte',
   sFactoryLinks: '{n} lien(s) de tâche',

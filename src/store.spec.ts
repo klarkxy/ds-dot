@@ -505,6 +505,45 @@ describe('DotStore proposals', () => {
     expect(reopened.proposal('rpp-fail')).toMatchObject({ status: 'pending', target: { kind: 'recipe' } })
     expect(retry.tables.recipe_proposals!.size).toBe(0)
   })
+  it('applies decided-proposal retention while migrating legacy recipe rows', async () => {
+    const legacy = Object.fromEntries(Array.from({ length: 55 }, (_, index) => {
+      const n = index + 1
+      return [`rpp-old-${n}`, {
+        id: `rpp-old-${n}`, recipeId: 'rcp-1', baseRevision: 1, kind: 'restore', targetRevision: 1,
+        reason: `old ${n}`, origin: 'reflection', status: 'dismissed', createdAt: n, decidedAt: n,
+      }]
+    }))
+    legacy['rpp-pending'] = {
+      id: 'rpp-pending', recipeId: 'rcp-1', baseRevision: 1, kind: 'restore', targetRevision: 1,
+      reason: 'pending', origin: 'reflection', status: 'pending', createdAt: 100,
+    }
+    const unified = {
+      'uni-old': {
+        id: 'uni-old', source: 'dot', target: { kind: 'setting', field: 'scope' }, before: 'tracked', after: 'all',
+        reason: 'oldest unified', createdAt: 0, status: 'declined', decidedAt: 0,
+      },
+    }
+    const { domain, tables, puts } = fakeDomain({ proposals: unified, recipe_proposals: legacy })
+    const store = new DotStore(domain)
+    await store.flush()
+    expect(store.proposals.filter(row => row.status === 'pending')).toHaveLength(1)
+    expect(store.proposals.filter(row => row.status !== 'pending')).toHaveLength(50)
+    expect(store.proposal('rpp-old-1')).toBeUndefined()
+    expect(store.proposal('rpp-old-5')).toBeUndefined()
+    expect(store.proposal('rpp-old-6')).toMatchObject({ status: 'declined' })
+    expect(store.proposal('rpp-old-55')).toMatchObject({ status: 'declined' })
+    expect(tables.recipe_proposals!.size).toBe(0)
+    expect(tables.proposals!.size).toBe(51)
+    expect(tables.proposals!.has('rpp-old-1')).toBe(false)
+    expect(tables.proposals!.has('rpp-pending')).toBe(true)
+    expect(puts).toContain('proposals:-uni-old')
+    expect(puts).toContain('recipe_proposals:-rpp-old-1')
+    expect(puts).not.toContain('proposals:-rpp-old-1')
+    const reopened = new DotStore(domain)
+    await reopened.flush()
+    expect(reopened.proposals).toHaveLength(51)
+    expect(tables.recipe_proposals!.size).toBe(0)
+  })
 })
 
 describe('DotStore agreements and cognition', () => {

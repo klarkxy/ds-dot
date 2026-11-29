@@ -297,7 +297,7 @@ export const zhUi = {
   sFactoryRuns: '{n} 次运行',
   sFactorySchedules: '{n} 条提醒',
   sFactoryRecipes: '{n} 个任务配方',
-  sFactoryProposals: '{n} 条设置提案',
+  sFactoryProposals: '{n} 条设置与安装提案',
   sFactoryCards: '{n} 张卡片',
   sFactoryInbox: '{n} 条外部事件',
   sFactoryLinks: '{n} 个任务链接',

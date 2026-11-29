@@ -94,7 +94,7 @@ export function formatFactoryResetPreview(preview: FactoryResetPreview): string 
     `${preview.schedules} reminder(s)`,
     `${preview.recipes} task recipe(s)`,
     `${preview.recipeProposals} recipe proposal(s)`,
-    `${preview.proposals} other proposal(s)`,
+    `${preview.proposals} setting/install proposal(s)`,
     `${preview.cards} card(s)`,
     `${preview.inbox} inbox event(s)`,
     `${preview.links} task link(s)`,

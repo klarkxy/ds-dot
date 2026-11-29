@@ -744,6 +744,27 @@ describe('ChatPanel activity and notice cards', () => {
     await act(async function () { root.unmount() })
   })
 
+  it('polls proposals so a later proposal lights the gear dot', async () => {
+    vi.useFakeTimers()
+    try {
+      const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
+      let rows: unknown[] = []
+      const api: ChatApi = { ...makeApi(snapshot), proposals: async () => [...rows] as never }
+      const root = createRoot(document.getElementById('root')!)
+      await act(async () => { root.render(<ChatPanel locale="zh" api={api} onOpenSession={() => {}} />) })
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      const gear = document.querySelector<HTMLButtonElement>('button[aria-label="设置"]')!
+      expect(gear.querySelector('.dsh-dot-gear-dot')).toBeNull()
+
+      rows = [{ id: 'p-late', target: { kind: 'setting', field: 'scope' }, before: 'all', after: 'tracked', reason: 'late', createdAt: 1 }]
+      await act(async () => { vi.advanceTimersByTime(5_000); await Promise.resolve(); await Promise.resolve() })
+      expect(gear.querySelector('.dsh-dot-gear-dot')).not.toBeNull()
+      await act(async () => { root.unmount() })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('opens the settings drawer with vertical navigation, conditional proposals, header status, and close controls', async () => {
     const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
     const base = makeApi(snapshot)

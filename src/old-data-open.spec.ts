@@ -347,6 +347,59 @@ describe('old data directory', () => {
     }
   })
 
+  it('applies decided-proposal retention while opening v13 legacy recipe rows', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dot-v13-proposal-retention-'))
+    const backend = new JsonStorageBackend(root)
+    const facility = new DomainFacility({
+      storage: { backend: { get: (name: string) => {
+        if (name !== 'json') throw new Error('unexpected backend')
+        return backend
+      } } }, logger: { error() {}, warn() {} }, emit() {},
+    } as never, { backend: 'json' })
+    const recipeProposals: Record<string, unknown> = {}
+    for (let n = 1; n <= 55; n += 1) {
+      recipeProposals[`rpp-old-${n}`] = {
+        id: `rpp-old-${n}`, recipeId: 'rcp-1', baseRevision: 1, kind: 'restore', targetRevision: 1,
+        reason: `old ${n}`, origin: 'reflection', status: 'dismissed', createdAt: n, decidedAt: n,
+      }
+    }
+    recipeProposals['rpp-pending'] = {
+      id: 'rpp-pending', recipeId: 'rcp-1', baseRevision: 1, kind: 'restore', targetRevision: 1,
+      reason: 'pending', origin: 'reflection', status: 'pending', createdAt: 100,
+    }
+    await writeFile(join(root, 'klarkxy_dsh_dot.json'), JSON.stringify({
+      unit: { name: 'klarkxy_dsh_dot', version: 13 },
+      global: null,
+      tables: { state: { [STATE_KEY]: { dotSessionId: 'dot-1' } }, recipe_proposals: recipeProposals },
+    }), 'utf8')
+    try {
+      const domain = await openCompatibleDomain(spec => facility.open(spec), dotDomain)
+      const store = new DotStore(domain)
+      await store.flush()
+      expect(store.proposals.filter(row => row.status === 'pending')).toHaveLength(1)
+      expect(store.proposals.filter(row => row.status !== 'pending')).toHaveLength(50)
+      expect(store.proposal('rpp-old-1')).toBeUndefined()
+      expect(store.proposal('rpp-old-5')).toBeUndefined()
+      expect(store.proposal('rpp-old-6')).toMatchObject({ status: 'declined' })
+      expect(store.proposal('rpp-old-55')).toMatchObject({ status: 'declined' })
+      expect([...domain.table('recipe_proposals').entries()]).toEqual([])
+      expect([...domain.table('proposals').entries()]).toHaveLength(51)
+      expect(domain.table('proposals').get('rpp-old-1')).toBeUndefined()
+      expect(domain.table('proposals').get('rpp-pending')).toMatchObject({ status: 'pending' })
+      await domain.close()
+
+      const again = await openCompatibleDomain(spec => facility.open(spec), dotDomain)
+      const reopened = new DotStore(again)
+      expect(reopened.proposals).toHaveLength(51)
+      expect([...again.table('recipe_proposals').entries()]).toEqual([])
+      await again.close()
+    } finally {
+      await facility.closeAll()
+      await backend.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('keeps the per-record state document small after ordinary writes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dot-split-write-size-'))
     const backend = new JsonStorageBackend(root)

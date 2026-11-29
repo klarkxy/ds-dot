@@ -64,6 +64,7 @@ describe('factory reset preview', () => {
     }
     const text = formatFactoryResetPreview(preview)
     expect(text).toContain('2 tracked session(s)')
+    expect(text).toContain('2 setting/install proposal(s)')
     expect(text).toContain('agreements will be cleared')
     expect(text).toContain('5 session(s) will be archived')
   })

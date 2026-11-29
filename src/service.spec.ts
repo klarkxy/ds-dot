@@ -3945,6 +3945,42 @@ describe('factory reset', () => {
     await h.service.dispose()
   })
 
+  it('waits for an in-flight install decision before wiping proposal storage', async () => {
+    const memory = memoryDomain()
+    const store = new DotStore(memory.domain)
+    let release!: (result: { changed: boolean; application: 'applied'; bundle: string; version: string }) => void
+    let started!: () => void
+    const gate = new Promise<{ changed: boolean; application: 'applied'; bundle: string; version: string }>(resolve => { release = resolve })
+    const installStarted = new Promise<void>(resolve => { started = resolve })
+    const manager = {
+      listBundles: async () => [],
+      inspect: async () => ({ status: 'accepted', name: 'dsh-x', version: '1.2.3', description: 'X plugin', bundle: true }),
+      installBundle: async () => { started(); return gate },
+    }
+    const h = setup(undefined, undefined, join(tmpdir(), 'dsh-dot-spec'), { store, capabilities: { pluginManager: () => manager, appliedSignature: () => undefined, signature: () => undefined } })
+    await h.service.ensureDot()
+    await h.service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'need x' })
+    const proposal = store.proposals.find(row => row.target.kind === 'install')!
+    const decision = h.service.decideProposal(proposal.id, true)
+    await installStarted
+
+    let resetDone = false
+    const reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token).then(result => { resetDone = true; return result })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(resetDone).toBe(false)
+
+    release({ changed: true, application: 'applied', bundle: 'dsh-x', version: '1.2.3' })
+    await expect(decision).resolves.toContain('Installed dsh-x@1.2.3')
+    await expect(reset).resolves.toMatchObject({ archiveFailed: [] })
+    expect(resetDone).toBe(true)
+    expect(store.proposal(proposal.id)).toBeUndefined()
+    expect(store.proposals.filter(row => row.id === proposal.id)).toHaveLength(0)
+    const reopened = new DotStore(memory.domain)
+    expect(reopened.proposal(proposal.id)).toBeUndefined()
+    expect(memory.tables.proposals!.has(proposal.id)).toBe(false)
+    await h.service.dispose()
+  })
+
   it('resets released Dorothy segments and reflections without resuming their agents', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-cold-'))
     const h = setup(undefined, undefined, home)

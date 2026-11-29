@@ -296,7 +296,7 @@ const deUi: UiText = {
   sFactoryRuns: '{n} Ausführung(en)',
   sFactorySchedules: '{n} Erinnerung(en)',
   sFactoryRecipes: '{n} Aufgabenrezept(e)',
-  sFactoryProposals: '{n} Einstellungsvorschlag/-vorschläge',
+  sFactoryProposals: '{n} Einstellungs- und Installationsvorschlag/-vorschläge',
   sFactoryCards: '{n} Karte(n)',
   sFactoryInbox: '{n} Eingangsereignis(se)',
   sFactoryLinks: '{n} Aufgaben-Verknüpfung(en)',

@@ -296,7 +296,7 @@ const esUi: UiText = {
   sFactoryRuns: '{n} ejecución(es)',
   sFactorySchedules: '{n} recordatorio(s)',
   sFactoryRecipes: '{n} receta(s) de tarea',
-  sFactoryProposals: '{n} propuesta(s) de ajuste',
+  sFactoryProposals: '{n} propuesta(s) de ajuste e instalación',
   sFactoryCards: '{n} tarjeta(s)',
   sFactoryInbox: '{n} evento(s) de la bandeja',
   sFactoryLinks: '{n} enlace(s) de tarea',

@@ -297,7 +297,7 @@ const enUi: UiText = {
   sFactoryRuns: '{n} run(s)',
   sFactorySchedules: '{n} reminder(s)',
   sFactoryRecipes: '{n} task recipe(s)',
-  sFactoryProposals: '{n} setting proposal(s)',
+  sFactoryProposals: '{n} setting and install proposal(s)',
   sFactoryCards: '{n} card(s)',
   sFactoryInbox: '{n} inbox event(s)',
   sFactoryLinks: '{n} task link(s)',

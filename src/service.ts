@@ -1288,29 +1288,31 @@ export class DotService {
 
   /** The single human-decision entry point for setting, recipe and install proposals. */
   async decideProposal(id: string, allow: boolean): Promise<string> {
-    let installApproval: { readonly proposal: Proposal; readonly pm: CapabilityPluginManager; readonly decidedAt: number } | undefined
-    const decision = await this.serial(async () => {
-      try {
-        const proposal = this.store.proposal(id)
-        if (!proposal) throw new DotError('dot/unknown-proposal', `unknown proposal ${id || '(missing id)'}`)
-        if (proposal.status !== 'pending') throw new DotError('dot/invalid', `proposal ${id} is already ${proposal.status}`)
-        if (proposal.target.kind === 'setting') return await this.selfSettings.decideNow(proposal, allow)
-        if (proposal.target.kind === 'recipe') return { message: await this.decideRecipeProposalNow(proposal, allow), changed: false }
-        if (this.installingProposals.has(id)) throw new DotError('dot/invalid', `proposal ${id} is already being installed`)
-        if (!allow) return { message: await this.decideInstallProposalNow(proposal, false), changed: false }
-        const pm = this.options.capabilities?.pluginManager()
-        if (typeof pm?.installBundle !== 'function') return { message: await this.decideInstallProposalNow(proposal, true), changed: false }
-        this.installingProposals.add(id)
-        installApproval = { proposal, pm, decidedAt: this.now() }
-        return { message: '', changed: false }
-      } finally {
-        const current = this.store.proposal(id)
-        if (current && current.status !== 'pending') await this.expireProposalCards(id)
-      }
+    return this.track(async () => {
+      let installApproval: { readonly proposal: Proposal; readonly pm: CapabilityPluginManager; readonly decidedAt: number } | undefined
+      const decision = await this.serial(async () => {
+        try {
+          const proposal = this.store.proposal(id)
+          if (!proposal) throw new DotError('dot/unknown-proposal', `unknown proposal ${id || '(missing id)'}`)
+          if (proposal.status !== 'pending') throw new DotError('dot/invalid', `proposal ${id} is already ${proposal.status}`)
+          if (proposal.target.kind === 'setting') return await this.selfSettings.decideNow(proposal, allow)
+          if (proposal.target.kind === 'recipe') return { message: await this.decideRecipeProposalNow(proposal, allow), changed: false }
+          if (this.installingProposals.has(id)) throw new DotError('dot/invalid', `proposal ${id} is already being installed`)
+          if (!allow) return { message: await this.decideInstallProposalNow(proposal, false), changed: false }
+          const pm = this.options.capabilities?.pluginManager()
+          if (typeof pm?.installBundle !== 'function') return { message: await this.decideInstallProposalNow(proposal, true), changed: false }
+          this.installingProposals.add(id)
+          installApproval = { proposal, pm, decidedAt: this.now() }
+          return { message: '', changed: false }
+        } finally {
+          const current = this.store.proposal(id)
+          if (current && current.status !== 'pending') await this.expireProposalCards(id)
+        }
+      })
+      if (installApproval) return await this.finishInstallProposalNow(installApproval.proposal, installApproval.pm, installApproval.decidedAt)
+      if (decision.changed) await this.settingsChanged()
+      return decision.message
     })
-    if (installApproval) return await this.finishInstallProposalNow(installApproval.proposal, installApproval.pm, installApproval.decidedAt)
-    if (decision.changed) await this.settingsChanged()
-    return decision.message
   }
 
   /** Decline an install proposal, or fail it immediately when this host has no installer. */

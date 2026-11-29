@@ -296,7 +296,7 @@ const ruUi: UiText = {
   sFactoryRuns: 'Запусков: {n}',
   sFactorySchedules: 'Напоминаний: {n}',
   sFactoryRecipes: 'Рецептов задач: {n}',
-  sFactoryProposals: 'Предложений по настройкам: {n}',
+  sFactoryProposals: 'Предложений по настройкам и установке: {n}',
   sFactoryCards: 'Карточек: {n}',
   sFactoryInbox: 'Событий во входящих: {n}',
   sFactoryLinks: '{n} связей задач',

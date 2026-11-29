@@ -578,8 +578,10 @@ export function ChatPanel({ locale, api, Card, onOpenSession, renderFactorySlot 
   const [proposalCount, setProposalCount] = useState(0)
   useEffect(() => {
     const life = new AbortController()
-    api.proposals(life.signal).then(rows => { if (!life.signal.aborted) setProposalCount(rows.length) }, () => {})
-    return () => life.abort()
+    const load = () => api.proposals(life.signal).then(rows => { if (!life.signal.aborted) setProposalCount(rows.length) }, () => {})
+    void load()
+    const timer = setInterval(load, 5000)
+    return () => { life.abort(); clearInterval(timer) }
   }, [api])
   // One mount-time probe: the newest self-upgrade backup caches for the
   // backendMissing restore hint. An older backend's not-found is the version

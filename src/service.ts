@@ -3757,35 +3757,37 @@ export class DotService {
     const done = await this.serial(async () => {
       const preview = this.inbox.peek(input, this.now())
       if (!preview.record) return preview
-      // Link updates land BEFORE the inbox record: a failing links table throws
-      // here, so a webhook retry finds no stored record and redoes both steps.
+      // Link and closure updates land BEFORE the inbox record: a failing table
+      // throws here, so a webhook retry finds no stored record and redoes them.
       await this.applyInboxLinks(preview.record)
+      if (isWebhookGithub && repo) {
+        const closureMatch = /^pull_request\.(merged|closed)$/.exec(input.type)
+        const numMatch = /^([^#\s]+)#(\d+)$/.exec(input.subject)
+        if (closureMatch && numMatch) {
+          await observePullClosure({
+            links: this.store.links,
+            putLink: link => this.store.putLink(link),
+            change: id => this.store.work.change(id),
+            runsForChange: changeId => this.store.work.listRuns().filter(run => run.changeId === changeId),
+            markClosureReady: (changeId, detail) => this.store.work.markClosureReady(changeId, detail),
+            emitResultNotice: (change, detail) => this.emitClosureResultNotice(change, detail),
+          }, {
+            repo,
+            number: Number(numMatch[2]),
+            outcome: closureMatch[1] as 'merged' | 'closed',
+            title: input.title,
+            ...(input.url ? { url: input.url } : {}),
+            at: input.receivedAt || this.now(),
+            event: preview.record,
+          })
+        }
+      }
       return this.inbox.submit(input, this.now())
     })
     // queueInboxNotice itself skips a record that already has a queued notice.
     if (done.record) this.queueInboxNotice(done.record)
     if (done.record && isWebhookGithub && repo) {
       await this.githubPollCursorStore.recordDelivery(repo, 'webhook', input.receivedAt || this.now(), input.deliveryId, this.now())
-      const closureMatch = /^pull_request\.(merged|closed)$/.exec(input.type)
-      const numMatch = /^([^#\s]+)#(\d+)$/.exec(input.subject)
-      if (closureMatch && numMatch) {
-        await observePullClosure({
-          links: this.store.links,
-          putLink: link => this.store.putLink(link),
-          change: id => this.store.work.change(id),
-          runsForChange: changeId => this.store.work.listRuns().filter(run => run.changeId === changeId),
-          markClosureReady: (changeId, detail) => this.store.work.markClosureReady(changeId, detail),
-          emitResultNotice: (change, detail) => this.emitClosureResultNotice(change, detail),
-        }, {
-          repo,
-          number: Number(numMatch[2]),
-          outcome: closureMatch[1] as 'merged' | 'closed',
-          title: input.title,
-          ...(input.url ? { url: input.url } : {}),
-          at: input.receivedAt || this.now(),
-          event: done.record,
-        })
-      }
     }
     return done.result
   }

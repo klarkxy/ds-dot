@@ -20,7 +20,8 @@ import { PACKAGE_NAME, type PluginManagerLike } from './auto-update.ts'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
 import { openCompatibleDomain } from '@klarkxy/dsh-plugin-kit/domain'
-import { dotDomain } from './storage.ts'
+import { dotDomain, parseInboxRecord } from './storage.ts'
+import { InboxLedger } from './inbox.ts'
 import { DotStore, type DotDomainHandle } from './store.ts'
 import { TASK_BRANCH_PREFIX, TASK_WORKTREES_DIR, listTaskWorktrees, runGit } from './git-worktree.ts'
 import { killProcessTree, libHashOf, runSelfBuild, selfUpgradeJournalPath } from './self-root.ts'
@@ -194,10 +195,10 @@ function fakeHost() {
   }
 }
 
-function setup(settings?: Partial<DotSettings>, trace?: { info: (event: string, message: string, context?: Record<string, unknown>) => boolean; debug: (event: string, message: string, context?: Record<string, unknown>) => boolean; warn: (event: string, message: string, error?: unknown, context?: Record<string, unknown>) => boolean }, homeDir = join(tmpdir(), 'dsh-dot-spec'), extra: { pluginManager?: () => unknown; git?: typeof runGit; capabilities?: unknown; cognitionPromptEntries?: number; selfInstall?: { readonly root: string; readonly mode: 'linked' | 'installed' }; selfBuild?: (root: string, signal?: AbortSignal) => Promise<{ readonly ok: boolean; readonly output: string }>; get?: (name: string) => unknown; backgroundLimitMs?: number; credentials?: { describe?(ref: string): Promise<{ readonly configured: boolean; readonly masked?: string } | undefined>; unset?(ref: string): Promise<unknown> }; log?: (message: string) => void } = {}) {
+function setup(settings?: Partial<DotSettings>, trace?: { info: (event: string, message: string, context?: Record<string, unknown>) => boolean; debug: (event: string, message: string, context?: Record<string, unknown>) => boolean; warn: (event: string, message: string, error?: unknown, context?: Record<string, unknown>) => boolean }, homeDir = join(tmpdir(), 'dsh-dot-spec'), extra: { store?: DotStore; inbox?: InboxLedger; pluginManager?: () => unknown; git?: typeof runGit; capabilities?: unknown; cognitionPromptEntries?: number; selfInstall?: { readonly root: string; readonly mode: 'linked' | 'installed' }; selfBuild?: (root: string, signal?: AbortSignal) => Promise<{ readonly ok: boolean; readonly output: string }>; get?: (name: string) => unknown; backgroundLimitMs?: number; credentials?: { describe?(ref: string): Promise<{ readonly configured: boolean; readonly masked?: string } | undefined>; unset?(ref: string): Promise<unknown> }; log?: (message: string) => void } = {}) {
   const fake = fakeHost()
   const clock = manualTimer()
-  const store = new DotStore(undefined)
+  const store = extra.store ?? new DotStore(undefined)
   // Reflection is off unless a test asks for it, so the reminder clock's periodic
   // check does not start background passes in unrelated tests; self-update is off
   // likewise so its clock stays out of timer assertions.
@@ -205,7 +206,7 @@ function setup(settings?: Partial<DotSettings>, trace?: { info: (event: string, 
   // A fresh install defaults to tracked; see DEFAULT_SETTINGS.
   void store.setSettings({ ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0, autoUpdate: false, scope: 'all', ...settings })
   let at = 1000
-  const service = new DotService({ host: fake.host, store, homeDir, approvalGraceMs: 0, timer: clock.timer, now: () => at, ...(trace ? { trace } : {}), ...(extra.pluginManager ? { pluginManager: extra.pluginManager } : {}), ...(extra.git ? { git: extra.git } : {}), ...(extra.capabilities !== undefined ? { capabilities: extra.capabilities as never } : {}), ...(extra.cognitionPromptEntries !== undefined ? { cognitionPromptEntries: extra.cognitionPromptEntries } : {}), ...(extra.selfInstall ? { selfInstall: extra.selfInstall } : {}), ...(extra.selfBuild ? { selfBuild: extra.selfBuild } : {}), ...(extra.get ? { get: extra.get } : {}), ...(extra.backgroundLimitMs !== undefined ? { backgroundLimitMs: extra.backgroundLimitMs } : {}), ...(extra.credentials ? { credentials: extra.credentials } : {}), ...(extra.log ? { log: extra.log } : {}) })
+  const service = new DotService({ host: fake.host, store, homeDir, approvalGraceMs: 0, timer: clock.timer, now: () => at, ...(extra.inbox ? { inbox: extra.inbox } : {}), ...(trace ? { trace } : {}), ...(extra.pluginManager ? { pluginManager: extra.pluginManager } : {}), ...(extra.git ? { git: extra.git } : {}), ...(extra.capabilities !== undefined ? { capabilities: extra.capabilities as never } : {}), ...(extra.cognitionPromptEntries !== undefined ? { cognitionPromptEntries: extra.cognitionPromptEntries } : {}), ...(extra.selfInstall ? { selfInstall: extra.selfInstall } : {}), ...(extra.selfBuild ? { selfBuild: extra.selfBuild } : {}), ...(extra.get ? { get: extra.get } : {}), ...(extra.backgroundLimitMs !== undefined ? { backgroundLimitMs: extra.backgroundLimitMs } : {}), ...(extra.credentials ? { credentials: extra.credentials } : {}), ...(extra.log ? { log: extra.log } : {}) })
   return { ...fake, ...clock, store, service, advance: (ms: number) => { at += ms } }
 }
 
@@ -3386,7 +3387,7 @@ describe('DotService work dispatch', () => {
   })
 })
 
-function memoryDomain(seed: Record<string, Record<string, unknown>> = {}) {
+function memoryDomain(seed: Record<string, Record<string, unknown>> = {}, options: { failPut?: (table: string, key: string) => boolean } = {}) {
   const names = ['state', 'cards', 'past_segments', 'cognition', 'cognition_history', 'tasks', 'tickets', 'schedules', 'proposals', 'recipes', 'links', 'recipe_proposals', 'changes', 'inputs', 'runs', 'verifications', 'peers', 'inbox']
   const tables: Record<string, Map<string, unknown>> = {}
   for (const name of names) tables[name] = new Map(Object.entries(seed[name] ?? {}))
@@ -3394,9 +3395,13 @@ function memoryDomain(seed: Record<string, Record<string, unknown>> = {}) {
     table: name => ({
       entries: () => tables[name]!.entries(),
       get: key => tables[name]!.get(key),
-      put: async (key, value) => { tables[name]!.set(key, value) },
+      put: async (key, value) => {
+        if (options.failPut?.(name, key)) throw new Error(`injected put failure: ${name}:${key}`)
+        tables[name]!.set(key, value)
+      },
       delete: async key => tables[name]!.delete(key),
       update: async (key, recipe) => {
+        if (options.failPut?.(name, key)) throw new Error(`injected put failure: ${name}:${key}`)
         const rows = tables[name]!
         if (!rows.has(key)) {
           const error = new Error(`domain 'klarkxy_dsh_dot' table '${name}' has no record '${key}' to update`)
@@ -4450,6 +4455,19 @@ describe('task links', () => {
     title: 'CI failure', summary: 'conclusion failure', receivedAt: 900, ...over,
   })
 
+  const setupLinkedWebhook = async (failPut: (table: string, key: string) => boolean) => {
+    const memory = memoryDomain({}, { failPut })
+    const store = new DotStore(memory.domain)
+    const h = setup({}, undefined, join(tmpdir(), 'dsh-dot-spec'), { store, inbox: new InboxLedger(memory.domain.table('inbox'), parseInboxRecord) })
+    await h.service.ensureDot()
+    const change = await h.service.createWorkChange({ title: 'Ship it', cwd: '/repo', goal: 'g', at: 1 })
+    await h.service.manageTask({ action: 'link', task_id: change.id, ref: 'acme/widgets#12' })
+    return { ...h, change, tables: memory.tables }
+  }
+
+  const mergedClosureNotices = (h: ReturnType<typeof setup>) =>
+    h.relayed.flatMap(row => row.notice?.entries ?? []).filter(entry => entry.kind === 'result' && entry.subject === 'acme/widgets#12')
+
   it('link/unlink attach and remove a ref and read reports it', async () => {
     const h = setup()
     const change = await h.service.createWorkChange({ title: 'Ship it', cwd: '/repo', goal: 'g', at: 1 })
@@ -4664,6 +4682,53 @@ describe('task links', () => {
     await h.service.manageTask({ action: 'link', task_id: second.id, ref: 'acme/widgets#13' })
     expect(h.store.linksFor(first.id)[0]!.lastEvent?.title).toBe('CI one')
     expect(h.store.linksFor(second.id)[0]!.lastEvent?.title).toBe('CI two')
+    await h.service.dispose()
+  })
+
+  it('replays a webhook closure when the change write fails before the inbox row', async () => {
+    let failChanges = false
+    const h = await setupLinkedWebhook(table => failChanges && table === 'changes')
+    failChanges = true
+    const event = inboxEvent({
+      deliveryId: 'webhook-merge-retry', type: 'pull_request.merged', subject: 'acme/widgets#12',
+      title: 'Merged', receivedAt: 1100,
+    })
+
+    await expect(h.service.submitInbox(event)).rejects.toThrow('injected put failure: changes:')
+
+    expect(h.tables.inbox!.size).toBe(0)
+    expect(h.store.work.change(h.change.id)?.closureReady).toBeUndefined()
+    failChanges = false
+
+    expect(await h.service.submitInbox(event)).toBe('stored')
+
+    expect(h.tables.inbox!.size).toBe(1)
+    expect(h.store.work.change(h.change.id)?.closureReady).toMatchObject({ ref: 'acme/widgets#12', outcome: 'merged' })
+    await h.service.flushNotices()
+    expect(mergedClosureNotices(h)).toHaveLength(1)
+    await h.service.dispose()
+  })
+
+  it('does not emit a second closure notice when replayed after closure but before the inbox row', async () => {
+    let failInbox = false
+    const h = await setupLinkedWebhook(table => failInbox && table === 'inbox')
+    failInbox = true
+    const event = inboxEvent({
+      deliveryId: 'webhook-merge-inbox-retry', type: 'pull_request.merged', subject: 'acme/widgets#12',
+      title: 'Merged', receivedAt: 1100,
+    })
+
+    await expect(h.service.submitInbox(event)).rejects.toThrow('injected put failure: inbox:')
+
+    expect(h.tables.inbox!.size).toBe(0)
+    expect(h.store.work.change(h.change.id)?.closureReady).toMatchObject({ ref: 'acme/widgets#12', outcome: 'merged' })
+    failInbox = false
+
+    expect(await h.service.submitInbox(event)).toBe('stored')
+
+    expect(h.tables.inbox!.size).toBe(1)
+    await h.service.flushNotices()
+    expect(mergedClosureNotices(h)).toHaveLength(1)
     await h.service.dispose()
   })
 

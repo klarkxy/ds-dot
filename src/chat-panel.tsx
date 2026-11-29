@@ -29,7 +29,8 @@ import { TrajectoryPanel, type TrajectoryApi } from './trajectory-panel.tsx'
 import type { BoardView, ChatItem, ChatSnapshot, DotSettings, RecipeBoardRow, RolloverReason, SelfStatusView } from './contracts.ts'
 import type { ChatImage } from './chat-images.ts'
 import { humanBytes, type ChatFileReceipt } from './chat-files.ts'
-import { SettingsPanel, useSettingProposals, type SaveNotice, type SettingsApi } from './settings-panel.tsx'
+import { SettingsPanel, useProposals, type SaveNotice, type SettingsApi } from './settings-panel.tsx'
+import { ProposalDiff } from './proposal-diff.tsx'
 import type { RenderFactorySlot } from '@klarkxy/dsh-plugin-kit/model-picker'
 import { cardCopy, fillText, formatDuration, formatTokens, formatWhen, intlLocale, t, toolLabel, type CopyLocale, type TextKey } from './ui-copy.ts'
 import { mergedRecipeBody } from './recipes.ts'
@@ -59,7 +60,6 @@ export interface ChatApi extends SettingsApi, ContextApi, TrajectoryApi, Knowled
   /** Create + dispatch a recipe task from the Tasks panel. */
   recipeRun?(id: string): Promise<{ readonly ok: true; readonly changeId: string; readonly runId?: string } | { readonly ok: false; readonly reason: string }>
   /** Approve or dismiss a pending recipe proposal. */
-  recipeProposalDecide?(id: string, allow: boolean): Promise<string>
   workAccept?(payload: WorkAcceptPayload): Promise<void>
   workReject?(payload: WorkRejectPayload): Promise<void>
   workAnswer?(payload: { readonly id: string; readonly allow: boolean; readonly note?: string }): Promise<void>
@@ -222,7 +222,7 @@ function WorkDrawer({ locale, api, tab, wide, settings, trajectoryRev, running, 
   const reloadSettings = useCallback(() => {
     api.settings(new AbortController().signal).then(onSaved, () => {})
   }, [api, onSaved])
-  const proposalState = useSettingProposals(api, !isTasks, reloadSettings, onProposalCount)
+  const proposalState = useProposals(api, !isTasks, reloadSettings, onProposalCount)
   useEffect(() => {
     if (tab === 'proposals' && proposalState.loaded && proposalState.rows.length === 0 && !proposalState.error) {
       requestTab('general')
@@ -374,56 +374,6 @@ function WorkDrawer({ locale, api, tab, wide, settings, trajectoryRev, running, 
 }
 
 /** The Recipes filter: saved work orders with stats, bound reminders and a two-step Run now. */
-/** The display form of one requirement: text plus the flags a revise can flip. */
-function requirementSummary(row: import('./work.ts').Requirement): string {
-  return `${row.text}${row.required ? '' : ' (optional)'}${row.scenarios?.length ? ` [${row.scenarios.map(item => item.when).join('; ')}]` : ''}`
-}
-
-/** Old→new for one text field; added/removed/changed lines for the lists — always diffed against the body approve would save. */
-function ProposalDiff({ locale, proposal }: { locale: CopyLocale; proposal: NonNullable<RecipeBoardRow['proposal']> }) {
-  const base = proposal.base ?? { goal: '', requirementsFromGoal: false, requirements: [], constraints: [] }
-  const merged = mergedRecipeBody(base, proposal.patch ?? {})
-  const rows: { label: string; before?: string; after?: string; added?: readonly string[]; removed?: readonly string[]; changed?: readonly { before: string; after: string }[] }[] = []
-  if (merged.goal !== base.goal) rows.push({ label: t(locale, 'proposalGoal'), before: base.goal, after: merged.goal })
-  if ((merged.notes ?? '') !== (base.notes ?? '')) rows.push({ label: t(locale, 'proposalNotes'), before: base.notes ?? '', after: merged.notes ?? '' })
-  {
-    const want = merged.requirements
-    const have = base.requirements
-    const added = want.filter(row => !have.some(old => old.requirementRef === row.requirementRef)).map(requirementSummary)
-    const removed = have.filter(old => !want.some(row => row.requirementRef === old.requirementRef)).map(requirementSummary)
-    const changed = want.flatMap(row => {
-      const old = have.find(item => item.requirementRef === row.requirementRef)
-      return old && JSON.stringify(old) !== JSON.stringify(row) ? [{ before: requirementSummary(old), after: requirementSummary(row) }] : []
-    })
-    if (added.length > 0 || removed.length > 0 || changed.length > 0) rows.push({ label: t(locale, 'proposalRequirements'), added, removed, changed })
-  }
-  {
-    const want = merged.constraints ?? []
-    const have = base.constraints ?? []
-    const added = want.filter(row => !have.some(old => old.constraintRef === row.constraintRef)).map(row => row.text)
-    const removed = have.filter(old => !want.some(row => row.constraintRef === old.constraintRef)).map(row => row.text)
-    const changed = want.flatMap(row => {
-      const old = have.find(item => item.constraintRef === row.constraintRef)
-      return old && old.text !== row.text ? [{ before: old.text, after: row.text }] : []
-    })
-    if (added.length > 0 || removed.length > 0 || changed.length > 0) rows.push({ label: t(locale, 'proposalConstraints'), added, removed, changed })
-  }
-  if (rows.length === 0) return null
-  return (
-    <div className="dsh-dot-recipe-proposal-diff">
-      {rows.map((row, index) => (
-        <div key={`${row.label}-${index}`} className="dsh-dot-recipe-proposal-field">
-          <span className="dsh-ui-meta">{row.label}</span>
-          {row.before !== undefined ? <span className="dsh-ui-meta dsh-dot-recipe-diff-change">«{row.before}» → «{row.after}»</span> : null}
-          {row.changed?.map(pair => <span key={`~${pair.before}`} className="dsh-ui-meta dsh-dot-recipe-diff-change">«{pair.before}» → «{pair.after}»</span>)}
-          {row.added?.map(text => <span key={`+${text}`} className="dsh-ui-meta dsh-dot-recipe-diff-add">+ {text}</span>)}
-          {row.removed?.map(text => <span key={`-${text}`} className="dsh-ui-meta dsh-dot-recipe-diff-remove">− {text}</span>)}
-        </div>
-      ))}
-    </div>
-  )
-}
-
 export function RecipesView({ locale, api, rows, error, onChanged }: {
   locale: CopyLocale; api: ChatApi; rows: readonly RecipeBoardRow[]; error?: string; onChanged: () => void
 }) {
@@ -437,7 +387,7 @@ export function RecipesView({ locale, api, rows, error, onChanged }: {
   const armTimer = useRef<ReturnType<typeof setTimeout>>()
   useEffect(() => () => { if (armTimer.current !== undefined) clearTimeout(armTimer.current) }, [])
   const decide = (proposalId: string, allow: boolean) => {
-    if (!api.recipeProposalDecide || proposalBusy) return
+    if (proposalBusy) return
     if (allow && approveArm !== proposalId) {
       setApproveArm(proposalId)
       if (armTimer.current !== undefined) clearTimeout(armTimer.current)
@@ -446,7 +396,7 @@ export function RecipesView({ locale, api, rows, error, onChanged }: {
     }
     setApproveArm(undefined)
     setProposalBusy(proposalId)
-    api.recipeProposalDecide(proposalId, allow).then(() => {
+    api.decideProposal(proposalId, allow).then(() => {
       setProposalErrors(prev => { const next = { ...prev }; delete next[proposalId]; return next })
       onChanged()
     }, (failure: unknown) => {
@@ -530,10 +480,10 @@ export function RecipesView({ locale, api, rows, error, onChanged }: {
                 <span className="dsh-ui-hint">{row.proposal.reason}</span>
                 {row.proposal.kind === 'revise' ? <ProposalDiff locale={locale} proposal={row.proposal} /> : null}
                 <div className="dsh-dot-recipe-proposal-actions">
-                  <Button variant="primary" size="sm" disabled={proposalBusy === row.proposal.id || !api.recipeProposalDecide} onClick={() => decide(row.proposal!.id, true)}>
+                  <Button variant="primary" size="sm" disabled={proposalBusy === row.proposal.id} onClick={() => decide(row.proposal!.id, true)}>
                     {approveArm === row.proposal.id ? t(locale, 'proposalApproveConfirm') : t(locale, 'proposalApprove')}
                   </Button>
-                  <Button variant="ghost" size="sm" disabled={proposalBusy === row.proposal.id || !api.recipeProposalDecide} onClick={() => decide(row.proposal!.id, false)}>
+                  <Button variant="ghost" size="sm" disabled={proposalBusy === row.proposal.id} onClick={() => decide(row.proposal!.id, false)}>
                     {t(locale, 'proposalDismiss')}
                   </Button>
                 </div>
@@ -628,7 +578,7 @@ export function ChatPanel({ locale, api, Card, onOpenSession, renderFactorySlot 
   const [proposalCount, setProposalCount] = useState(0)
   useEffect(() => {
     const life = new AbortController()
-    api.settingProposals(life.signal).then(rows => { if (!life.signal.aborted) setProposalCount(rows.length) }, () => {})
+    api.proposals(life.signal).then(rows => { if (!life.signal.aborted) setProposalCount(rows.length) }, () => {})
     return () => life.abort()
   }, [api])
   // One mount-time probe: the newest self-upgrade backup caches for the

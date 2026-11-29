@@ -455,15 +455,15 @@ describe('UI locale wiring & client RPC sync', () => {
       models: async () => ({ groups: [{ id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] }] }),
       settings: async () => DEFAULT_SETTINGS,
       setSettings: async () => DEFAULT_SETTINGS,
-      settingProposals: async () => [{
+      proposals: async () => [{
         id: 'p-1',
-        field: 'taskModels' as const,
+        target: { kind: 'setting' as const, field: 'taskModels' as const },
         before: { mode: 'all', list: [] },
         after: { mode: 'allow', list: ['deepseek/deepseek-chat'] },
         reason: 'limit models',
         createdAt: 1,
       }],
-      decideSetting: async () => 'ok',
+      decideProposal: async () => 'ok',
       knowledge: async () => ({
         agreements: { entries: [], canUndo: false },
         cognition: { entries: [], history: [] },
@@ -524,7 +524,7 @@ describe('UI locale wiring & client RPC sync', () => {
             if (endpoint === 'wait') return new Promise(resolve => { signal?.addEventListener('abort', () => resolve({ ok: true, value: undefined }), { once: true }) })
             if (endpoint === 'board') return { ok: true, value: { tasks: [], tickets: [], pending: [], schedules: [] } }
             if (endpoint === 'settings') return { ok: true, value: DEFAULT_SETTINGS }
-            if (endpoint === 'settings.proposals') return { ok: true, value: [] }
+            if (endpoint === 'proposals.list') return { ok: true, value: [] }
             return { ok: true, value: 'ok' }
           },
         },

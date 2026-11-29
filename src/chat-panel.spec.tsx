@@ -54,8 +54,8 @@ function makeApi(snapshot: ChatSnapshot): ChatApi {
     setTaskPriority: async () => {},
     settings: async () => DEFAULT_SETTINGS,
     setSettings: async () => DEFAULT_SETTINGS,
-    settingProposals: async () => [],
-    decideSetting: async () => 'ok',
+    proposals: async () => [],
+    decideProposal: async () => 'ok',
     newSegment: async () => 'dot-2',
     knowledge: async () => ({ agreements: { entries: [], canUndo: false }, cognition: { entries: [], history: [] } }),
     editAgreements: async () => ({ agreements: { entries: [], canUndo: false }, cognition: { entries: [], history: [] } }),
@@ -747,11 +747,11 @@ describe('ChatPanel activity and notice cards', () => {
   it('opens the settings drawer with vertical navigation, conditional proposals, header status, and close controls', async () => {
     const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
     const base = makeApi(snapshot)
-    let proposals = [{ id: 'p-1', field: 'scope' as const, before: 'all', after: 'tracked', reason: 'test', createdAt: 1 }]
+    let proposals = [{ id: 'p-1', target: { kind: 'setting' as const, field: 'scope' as const }, before: 'all', after: 'tracked', reason: 'test', createdAt: 1 }]
     const api: ChatApi = {
       ...base,
-      settingProposals: async () => [...proposals],
-      decideSetting: async (id: string) => {
+      proposals: async () => [...proposals],
+      decideProposal: async (id: string) => {
         proposals = proposals.filter(row => row.id !== id)
         return 'ok'
       },
@@ -893,7 +893,7 @@ describe('ChatPanel activity and notice cards', () => {
 
     const verifyCase = async (armedModel: { provider: string; model: string } | undefined, expectedKey: string, nextMinutes: number) => {
       let current = { ...DEFAULT_SETTINGS, model: { provider: 'p', model: 'old' } }
-      let proposals = [{ id: 'pm-1', field: 'model' as const, before: { provider: 'p', model: 'old' }, after: { provider: 'p', model: 'new' }, reason: 'faster', createdAt: 1 }]
+      let proposals = [{ id: 'pm-1', target: { kind: 'setting' as const, field: 'model' as const }, before: { provider: 'p', model: 'old' }, after: { provider: 'p', model: 'new' }, reason: 'faster', createdAt: 1 }]
       const saved: Array<Record<string, unknown>> = []
       let keepaliveCalls = 0
       const api: ChatApi = {
@@ -906,8 +906,8 @@ describe('ChatPanel activity and notice cards', () => {
           const m = armedModel ?? current.model ?? { provider: 'p', model: 'old' }
           return { provider: m.provider, model: m.model, minutes: current.cacheTtl?.[`${m.provider}/${m.model}`] ?? 15, defaultMinutes: 15 }
         },
-        settingProposals: async () => [...proposals],
-        decideSetting: async (id, allow) => {
+        proposals: async () => [...proposals],
+        decideProposal: async (id, allow) => {
           proposals = proposals.filter(row => row.id !== id)
           if (allow) current = { ...current, model: { provider: 'p', model: 'new' } }
           return 'ok'

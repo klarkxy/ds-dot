@@ -781,7 +781,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
             return { ok: false, error: { code: error instanceof DotError ? error.code : 'dot/failed', message: messageOf(error) } }
           }
         }
-        case 'settings.proposals': return { ok: true, value: store.settingProposals }
+        case 'proposals.list': return { ok: true, value: service.proposalViews() }
         case 'settings.taskpermissions': {
           const live = host.taskPermissionOptions?.() ?? { safeAuto: false, auto: false }
           const options: TaskPermission[] = ['workspace-write', 'danger-full-access']
@@ -820,9 +820,9 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
             return { ok: true, value: { configured: false } }
           })
         }
-        case 'settings.decide': {
+        case 'proposal.decide': {
           const id = field(payload, 'id')
-          return { ok: true, value: await service.selfSettings.decide(typeof id === 'string' ? id : '', field(payload, 'allow') === true) }
+          return { ok: true, value: await service.decideProposal(typeof id === 'string' ? id : '', field(payload, 'allow') === true) }
         }
         case 'segment.new': return { ok: true, value: await service.newSegment() }
         case 'update.status': return { ok: true, value: service.updateStatus() ?? null }
@@ -871,7 +871,6 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
           const result = await service.runRecipe(id ?? '', { origin: 'human' })
           return { ok: true, value: result }
         }
-        case 'recipe.proposal.decide': return { ok: true, value: await service.decideRecipeProposal(payload !== null && typeof payload === 'object' ? payload as Record<string, unknown> : {}) }
         case 'schedule.remove': {
           const id = field(payload, 'id')
           return { ok: true, value: typeof id === 'string' ? await service.removeSchedule(id) : false }

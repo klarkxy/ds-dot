@@ -754,8 +754,8 @@ describe('i18n end-to-end lifecycle and PersonaPanel integration', () => {
             return current
           },
           models: async () => ({ groups: [] }),
-          settingProposals: async () => [],
-          decideSetting: async () => '',
+          proposals: async () => [],
+          decideProposal: async () => '',
           settings: async () => current,
           knowledge: async () => knowledge,
           editAgreements: async () => knowledge,

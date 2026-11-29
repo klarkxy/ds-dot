@@ -1,5 +1,5 @@
 import { DotError, messageOf, type DotService } from './service.ts'
-import { SETTINGS_UPDATE_HEAD, SETTINGS_UPDATE_TRUST_LINE, SETTING_FIELDS, TOOL, type CapabilityGroupView, type DotSettings, type SettingField, type SettingProposal } from './contracts.ts'
+import { SETTINGS_UPDATE_HEAD, SETTINGS_UPDATE_TRUST_LINE, SETTING_FIELDS, TOOL, type CapabilityGroupView, type DotSettings, type Proposal, type SettingField } from './contracts.ts'
 import { coreSettingsSnapshot } from './core-settings.ts'
 import { type CopyLocale } from './i18n/index.ts'
 import { lockedField, patchSettings } from './settings.ts'
@@ -21,8 +21,9 @@ function textOf(value: unknown): string {
 
 const equal = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right)
 
-export function proposalText(proposal: SettingProposal): string {
-  return `${proposal.field}\nBefore: ${textOf(proposal.before)}\nAfter: ${textOf(proposal.after)}\nWhy: ${proposal.reason}`
+export function proposalText(proposal: Proposal): string {
+  const field = proposal.target.kind === 'setting' ? proposal.target.field : 'unknown'
+  return `${field}\nBefore: ${textOf(proposal.before)}\nAfter: ${textOf(proposal.after)}\nWhy: ${proposal.reason}`
 }
 
 /** Trusted current-value context carried with the next real delivery; it is not a prompt section or a user instruction. */
@@ -49,12 +50,19 @@ export class SelfSettings {
     try { return (await this.dot.capabilitiesView()).groups } catch { return undefined }
   }
 
+  private pendingSettingProposals(): readonly Proposal[] {
+    return this.dot.store.pendingProposals.filter(proposal => proposal.target.kind === 'setting')
+  }
+
   async read(): Promise<string> {
     const knowledge = await this.dot.knowledgeView()
     const locale = this.dot.locale ?? 'zh'
     const locks = this.dot.store.settings.locks ?? {}
     const fields = SETTING_FIELDS.map(field => `${field}${locks[field] ? ' [locked by the human]' : ''}: ${textOf(valueOf(this.dot.store.settings, field, agreementsText(knowledge.agreements.entries), locale))}`)
-    const pending = this.dot.store.settingProposals.map(proposal => `${proposal.id} · ${proposal.field}: ${proposal.reason}`).join('\n')
+    const pending = this.pendingSettingProposals().map(proposal => {
+      const field = proposal.target.kind === 'setting' ? proposal.target.field : 'unknown'
+      return `${proposal.id} · ${field}: ${proposal.reason}`
+    }).join('\n')
     return `${fields.join('\n')}\n\nOnly propose an unlocked field with ${TOOL.settings} (action=propose); the human must approve it. Locks and homeDir are human-only.${pending ? `\n\nWaiting proposals:\n${pending}` : ''}`
   }
 
@@ -79,28 +87,30 @@ export class SelfSettings {
       before = valueOf(this.dot.store.settings, field, '', locale)
       after = valueOf(patchSettings(this.dot.store.settings, patch, locale, await this.capabilityGroups()), field, '', locale)
     }
-    if (this.dot.store.settingProposals.some(proposal => proposal.field === field)) throw new DotError('dot/proposal-exists', `a change to ${field} already waits for the human; ask them to review it before proposing another`)
+    if (this.pendingSettingProposals().some(proposal => proposal.target.kind === 'setting' && proposal.target.field === field)) throw new DotError('dot/proposal-exists', `a change to ${field} already waits for the human; ask them to review it before proposing another`)
     if (equal(before, after)) throw new DotError('dot/invalid', `${field} already has this value`)
-    const proposal: SettingProposal = { id: `setting-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, field, before, after, reason: input.reason.trim(), createdAt: Date.now() }
-    await this.dot.store.putSettingProposal(proposal)
+    const proposal: Proposal = {
+      id: `setting-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      source: 'dot',
+      target: { kind: 'setting', field },
+      before,
+      after,
+      reason: input.reason.trim(),
+      status: 'pending',
+      createdAt: Date.now(),
+    }
+    await this.dot.store.putProposal(proposal)
     return `Proposal ${proposal.id} waits for the human in Settings > Proposed changes. Nothing changed yet.\n${proposalText(proposal)}`
   }
 
-  async decide(id: string, allow: boolean): Promise<string> {
-    const result = await this.dot.serialSettings(() => this.decideNow(id, allow))
-    // settingsChanged queues on the same serial lane decideNow ran in, so it
-    // can only be awaited after that lane work has returned.
-    if (result.changed) await this.dot.settingsChanged()
-    return result.message
-  }
-
-  private async decideNow(id: string, allow: boolean): Promise<{ message: string; changed: boolean }> {
-    const proposal = this.dot.store.settingProposal(id)
-    if (!proposal) throw new DotError('dot/unknown-proposal', `no waiting settings proposal ${id}`)
-    const field = lockedField(this.dot.store.settings, proposal.field)!
+  /** Decide one pending setting proposal. The caller owns the settings serial lane. */
+  async decideNow(proposal: Proposal, allow: boolean): Promise<{ message: string; changed: boolean }> {
+    if (proposal.target.kind !== 'setting') throw new DotError('dot/invalid', `proposal ${proposal.id} is not a settings proposal`)
+    const field = lockedField(this.dot.store.settings, proposal.target.field)!
+    const decidedAt = Date.now()
     if (!allow) {
-      await this.dot.store.deleteSettingProposal(id)
-      return { message: `Declined ${id}; no settings changed.`, changed: false }
+      await this.dot.store.putProposal({ ...proposal, status: 'declined', decidedAt })
+      return { message: `Declined ${proposal.id}; no settings changed.`, changed: false }
     }
     const locale = this.dot.locale ?? 'zh'
     const knowledge = await this.dot.knowledgeView()
@@ -108,16 +118,19 @@ export class SelfSettings {
     // saved while the agreements were still one raw text block stays valid.
     const current = field === 'agreements' ? splitEntryText(agreementsText(knowledge.agreements.entries)) : valueOf(this.dot.store.settings, field, '', locale)
     const baseline = field === 'agreements' ? (proposal.before === null || proposal.before === undefined ? [] : splitEntryText(String(proposal.before))) : proposal.before
-    if (!equal(current, baseline)) throw new DotError('dot/proposal-stale', `${field} changed after this proposal. Decline it and ask Dorothy to propose the change again from the current value.`)
+    if (!equal(current, baseline)) {
+      await this.dot.store.putProposal({ ...proposal, status: 'stale', decidedAt })
+      throw new DotError('dot/proposal-stale', `${field} changed after this proposal, so it is now stale. Ask Dorothy to propose the change again from the current value.`)
+    }
     try {
       if (field === 'agreements') await this.dot.setAgreements(proposal.after === null ? '' : String(proposal.after), 'human')
       else await this.dot.store.setSettings(patchSettings(this.dot.store.settings, { [field]: proposal.after }, locale, await this.capabilityGroups()))
     } catch (error) {
       throw new DotError('dot/proposal-failed', messageOf(error))
     }
-    await this.dot.store.deleteSettingProposal(id)
+    await this.dot.store.putProposal({ ...proposal, status: 'approved', decidedAt })
     const now = field === 'agreements' ? agreementsText((await this.dot.knowledgeView()).agreements.entries) || null : valueOf(this.dot.store.settings, field, '', locale)
     // Agreements already reach dot before the next message; other fields apply through settingsChanged.
-    return { message: `Approved ${id}; ${field} is now ${textOf(now)}.`, changed: field !== 'agreements' }
+    return { message: `Approved ${proposal.id}; ${field} is now ${textOf(now)}.`, changed: field !== 'agreements' }
   }
 }

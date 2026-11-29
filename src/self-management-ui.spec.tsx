@@ -37,8 +37,8 @@ describe('Dorothy self-management controls', () => {
           ],
         }),
         settings: async () => current,
-        settingProposals: async () => [{ id: 'setting-1', field: 'scope' as const, before: 'all', after: 'tracked', reason: 'less noise', createdAt: 1 }],
-        decideSetting: async (id: string, allow: boolean) => { decisions.push({ id, allow }); return 'Approved' },
+        proposals: async () => [{ id: 'setting-1', target: { kind: 'setting' as const, field: 'scope' as const }, before: 'all', after: 'tracked', reason: 'less noise', createdAt: 1 }],
+        decideProposal: async (id: string, allow: boolean) => { decisions.push({ id, allow }); return 'Approved' },
         setSettings: async (patch: Partial<DotSettings>) => {
           current = { ...current, ...patch } as DotSettings
           return current

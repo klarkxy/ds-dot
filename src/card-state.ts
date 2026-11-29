@@ -14,6 +14,7 @@ export interface DotCardRecord {
   readonly view: ViewNode
   readonly expired: boolean
   readonly approvalId?: string
+  readonly proposalId?: string
   readonly approvalDetail?: import('./contracts.ts').ApprovalDetail
   readonly notificationPending?: boolean
   readonly answer?: ViewAnswer
@@ -28,7 +29,7 @@ export class DotCards {
   private readonly claims = new Set<string>()
   constructor(private readonly store: DotStore, private readonly log?: (message: string) => void, private readonly now: () => number = Date.now) {}
 
-  async present(shown: ShownView, callId: string, approvalId?: string): Promise<DotCardPresentation> {
+  async present(shown: ShownView, callId: string, approvalId?: string, options?: { readonly proposalId?: string }): Promise<DotCardPresentation> {
     const base: ViewPresentation = { owner: 'dsh-deep-view', ...shown, awaitReply: shown.interactive }
     if (!shown.interactive) return base
     const sessionId = this.store.dotSessionId
@@ -36,10 +37,10 @@ export class DotCards {
     const number = this.store.cardSequence + 1
     const id = `dot-card-${number}`
     const approvalDetail = approvalId ? this.store.approvalDetails.find(row => row.requestId === approvalId) : undefined
-    // Approval calls wait on their card, so a parallel or later card must not
-    // expire it; the request's own settlement (or a restart sweep) does.
-    const keepAlive = callId.startsWith('capability:') || callId.startsWith('install:')
-    const record: DotCardRecord = { id, number, sessionId, callId, title: shown.title, view: shown.view, expired: false, shownAt: this.now(), ...(keepAlive ? { keepAlive: true as const } : {}), ...(approvalId ? { approvalId } : {}), ...(approvalDetail ? { approvalDetail } : {}) }
+    // Approval calls wait on their card, and proposal cards stay until their
+    // proposal is decided; a parallel or later card must not expire either.
+    const keepAlive = callId.startsWith('capability:') || callId.startsWith('proposal:')
+    const record: DotCardRecord = { id, number, sessionId, callId, title: shown.title, view: shown.view, expired: false, shownAt: this.now(), ...(keepAlive ? { keepAlive: true as const } : {}), ...(approvalId ? { approvalId } : {}), ...(options?.proposalId ? { proposalId: options.proposalId } : {}), ...(approvalDetail ? { approvalDetail } : {}) }
     await this.store.addCard(record)
     return { ...base, viewId: id, dotCard: { number } }
   }

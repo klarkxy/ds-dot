@@ -103,15 +103,30 @@ describe('attentionItems', () => {
     expect(items.map(item => item.id)).toEqual(['work:c-2:v-2:key-2', 'card:dot-card-1', 'work:c-1:v-2:key-2'])
   })
 
-  it('lists pending recipe proposals as recipe items', () => {
-    const items = attentionItems([], board({
-      recipeProposals: [
-        { id: 'rpp-b', recipeId: 'rcp-1', recipeName: 'Weekly', kind: 'revise', createdAt: 7 },
-        { id: 'rpp-a', recipeId: 'rcp-2', recipeName: 'Report', kind: 'restore', createdAt: 3 },
-      ],
-    }))
-    expect(items.map(item => item.id)).toEqual(['recipe:rpp-a', 'recipe:rpp-b'])
-    expect(items[0]).toMatchObject({ kind: 'recipe', title: 'Report — restore', since: 3 })
+  it('lists pending setting, recipe and install proposals as proposal items', () => {
+    const proposal = (id: string, target: import('./contracts.ts').ProposalTarget, createdAt: number, recipeName?: string) => ({
+      id, source: 'reflection' as const, target, before: null, after: null, reason: 'why', status: 'pending' as const, createdAt,
+      ...(recipeName ? { recipeName } : {}),
+    })
+    const items = attentionItems([], board({}), [
+      proposal('set-1', { kind: 'setting', field: 'scope' }, 7),
+      proposal('rpp-1', { kind: 'recipe', recipeId: 'rcp-1', baseRevision: 2, action: 'restore' }, 3, 'Report'),
+      proposal('inst-1', { kind: 'install', name: '@x/pkg', version: '1.2.3', spec: '@x/pkg@1.2.3' }, 5),
+    ], 'en')
+    expect(items.map(item => item.id)).toEqual(['proposal:rpp-1', 'proposal:inst-1', 'proposal:set-1'])
+    expect(items[0]).toMatchObject({ kind: 'proposal', title: 'Report — restore', since: 3 })
+    expect(items[1]).toMatchObject({ kind: 'proposal', title: '@x/pkg@1.2.3' })
+    expect(items[2]!.title).toBe('Scope')
+  })
+
+  it('does not double-count a card bound to a proposal', () => {
+    const bound = card({ proposalId: 'inst-1', title: 'Install @x/pkg' })
+    const proposal = {
+      id: 'inst-1', source: 'dot' as const,
+      target: { kind: 'install' as const, name: '@x/pkg', version: '1.2.3', spec: '@x/pkg@1.2.3' },
+      before: null, after: '@x/pkg@1.2.3', reason: 'why', status: 'pending' as const, createdAt: 1,
+    }
+    expect(attentionItems([bound], board({}), [proposal]).map(item => item.id)).toEqual(['proposal:inst-1'])
   })
 })
 

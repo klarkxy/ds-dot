@@ -28,8 +28,8 @@ describe('routine check setting', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => { saved.push(patch); current = { ...current, ...patch } as DotSettings; return current },
     }
     function Harness({ locale }: { locale: 'zh' | 'en' }) {
@@ -74,7 +74,7 @@ describe('routine check setting', () => {
   it('locks settings from the advanced checklist instead of inline lock buttons', async () => {
     let current: DotSettings = { ...DEFAULT_SETTINGS }
     const api = {
-      models: async () => ({ groups: [] }), settings: async () => current, settingProposals: async () => [], decideSetting: async () => 'ok',
+      models: async () => ({ groups: [] }), settings: async () => current, proposals: async () => [], decideProposal: async () => 'ok',
       keepalive: async () => ({ provider: 'p', model: 'base', minutes: 5, defaultMinutes: 5 }),
       setSettings: async (patch: Partial<DotSettings>) => { current = { ...current, ...patch } as DotSettings; return current },
     }
@@ -112,8 +112,8 @@ describe('cache keepalive setting', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       keepalive: async () => ({ provider: 'p', model: 'base', minutes: current.cacheTtl?.['p/base'] ?? 5, defaultMinutes: 5 }),
       setSettings: async (patch: Partial<DotSettings>) => { saved.push(patch); current = { ...current, ...patch } as DotSettings; return current },
     }
@@ -149,8 +149,8 @@ describe('cache keepalive setting', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       keepalive: async () => ({ provider: 'provider-a', model: 'model-x', minutes: 15, defaultMinutes: 5 }),
       setSettings: async (patch: Partial<DotSettings>) => { saved.push(patch); current = { ...current, ...patch } as DotSettings; return current },
     }
@@ -173,8 +173,8 @@ describe('cache keepalive setting', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       keepalive: async () => undefined,
       setSettings: async (patch: Partial<DotSettings>) => { current = { ...current, ...patch } as DotSettings; return current },
     }
@@ -196,8 +196,8 @@ describe('factory reset', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => { current = { ...current, ...patch } as DotSettings; return current },
       previewFactoryReset: async () => ({
         token: 'tok-1', expiresAt: Date.now() + 60_000,
@@ -233,8 +233,8 @@ describe('factory reset', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => { current = { ...current, ...patch } as DotSettings; return current },
       previewFactoryReset: async () => ({
         token: 'tok-2', expiresAt: Date.now() + 60_000,
@@ -273,8 +273,8 @@ describe('factory reset', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => { current = { ...current, ...patch } as DotSettings; return current },
       previewFactoryReset: async () => ({
         token: 'tok-creds', expiresAt: Date.now() + 60_000,
@@ -316,8 +316,8 @@ describe('auto update setting', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => { saved.push(patch); current = { ...current, ...patch } as DotSettings; return current },
       updateStatus: async () => ({ lastCheckAt: Date.parse('2025-11-20T12:00:00'), lastResult: { kind: 'up-to-date', at: Date.parse('2025-11-20T12:00:00') } }),
       updateCheck: async () => { checks.push('x'); return { lastCheckAt: Date.parse('2025-11-20T15:00:00'), lastResult: { kind: 'updated', at: Date.parse('2025-11-20T15:00:00'), from: '0.3.0', to: '0.3.1' } } },
@@ -351,8 +351,8 @@ describe('auto update setting', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => { current = { ...current, ...patch } as DotSettings; return current },
     }
     const root = createRoot(document.getElementById('root')!)
@@ -372,8 +372,12 @@ describe('sectioned settings, switches, and help tips', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [{ id: 'p-1', field: 'reflection' as const, before: true, after: false, reason: 'save turns', createdAt: 1 }],
-      decideSetting: async (id: string, allow: boolean) => { decisions.push({ id, allow }); return 'ok' },
+      proposals: async () => [
+        { id: 'p-1', target: { kind: 'setting' as const, field: 'reflection' as const }, before: true, after: false, reason: 'save turns', createdAt: 1 },
+        { id: 'rpp-1', target: { kind: 'recipe' as const, recipeId: 'rcp-1', baseRevision: 2, action: 'restore' as const }, before: null, after: { targetRevision: 1 }, reason: 'regressed', createdAt: 2, recipeName: 'Weekly' },
+        { id: 'inst-1', target: { kind: 'install' as const, name: '@x/pkg', version: '1.2.3', spec: '@x/pkg@1.2.3', description: 'Useful package' }, before: null, after: '@x/pkg@1.2.3', reason: 'need it', createdAt: 3 },
+      ],
+      decideProposal: async (id: string, allow: boolean) => { decisions.push({ id, allow }); return 'ok' },
       keepalive: async () => ({ provider: 'p', model: 'base', minutes: 60, defaultMinutes: 60 }),
       updateStatus: async () => null,
       updateCheck: async () => ({}),
@@ -437,6 +441,10 @@ describe('sectioned settings, switches, and help tips', () => {
     await act(async () => { await Promise.resolve() })
     const chips = [...document.querySelectorAll('.dsh-dot-proposal-chip')].map(node => node.textContent)
     expect(chips).toEqual(['On', 'Off'])
+    expect(document.body.textContent).toContain('Weekly — restore')
+    expect(document.body.textContent).toContain('Restore to rev 1')
+    expect(document.body.textContent).toContain('@x/pkg@1.2.3')
+    expect(document.body.textContent).toContain('Useful package')
     await act(async () => document.querySelector<HTMLButtonElement>('.dsh-dot-proposal button')!.click())
     expect(decisions).toEqual([{ id: 'p-1', allow: true }])
 
@@ -448,8 +456,8 @@ describe('sectioned settings, switches, and help tips', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       capabilities: async () => ({
         locked: [],
         groups: [{
@@ -487,8 +495,8 @@ describe('sectioned settings, switches, and help tips', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       capabilities: async () => ({
         locked: [],
         groups: [
@@ -531,8 +539,8 @@ describe('sectioned settings, switches, and help tips', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       capabilities: async () => ({
         locked: [],
         groups: [
@@ -590,8 +598,8 @@ describe('sectioned settings, switches, and help tips', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       capabilities: async () => ({
         locked: [],
         groups: [
@@ -633,8 +641,8 @@ describe('sectioned settings, switches, and help tips', () => {
     const api = {
       models: async () => { throw new Error('offline') },
       settings: async () => DEFAULT_SETTINGS,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async () => DEFAULT_SETTINGS,
     }
     const root = createRoot(document.getElementById('root')!)
@@ -649,8 +657,8 @@ describe('sectioned settings, switches, and help tips', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => { current = { ...current, ...patch } as DotSettings; return current },
     }
     function Harness() {
@@ -688,8 +696,8 @@ describe('desktop notifications switch', () => {
   const apiStub = () => ({
     models: async () => ({ groups: [] }),
     settings: async () => DEFAULT_SETTINGS,
-    settingProposals: async () => [],
-    decideSetting: async () => 'ok',
+    proposals: async () => [],
+    decideProposal: async () => 'ok',
     setSettings: async () => DEFAULT_SETTINGS,
   })
   const restoreBaseGlobals = () => {
@@ -763,8 +771,8 @@ describe('MCP servers page', () => {
   const apiStub = (over: Record<string, unknown> = {}) => ({
     models: async () => ({ groups: [] }),
     settings: async () => DEFAULT_SETTINGS,
-    settingProposals: async () => [],
-    decideSetting: async () => 'ok',
+    proposals: async () => [],
+    decideProposal: async () => 'ok',
     setSettings: async () => DEFAULT_SETTINGS,
     ...over,
   })
@@ -1114,8 +1122,8 @@ describe('capabilities sections', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => DEFAULT_SETTINGS,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async () => DEFAULT_SETTINGS,
       capabilities: async () => ({ locked: [], groups, grants: {}, applied: {} }),
     }
@@ -1140,8 +1148,8 @@ describe('capabilities sections', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => DEFAULT_SETTINGS,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async () => DEFAULT_SETTINGS,
       capabilities: async () => ({ locked: [], groups, grants: {}, applied: {} }),
     }
@@ -1170,8 +1178,8 @@ describe('capabilities sections', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => DEFAULT_SETTINGS,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async () => DEFAULT_SETTINGS,
       capabilities: async () => ({ locked: [], groups: hyphenGroups, grants: {}, applied: {} }),
     }
@@ -1211,8 +1219,8 @@ describe('dispatch settings layout', () => {
     const api = {
       models: async () => catalog,
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => {
         saves.push(patch)
         current = { ...current, ...patch } as DotSettings
@@ -1312,7 +1320,7 @@ describe('dispatch settings layout', () => {
     const proposals = [
       {
         id: 'p-preset',
-        field: 'defaultTaskPreset' as const,
+        target: { kind: 'setting' as const, field: 'defaultTaskPreset' as const },
         before: 'standard',
         after: 'dot-worker',
         reason: 'promote long shell commands after 5s',
@@ -1320,7 +1328,7 @@ describe('dispatch settings layout', () => {
       },
       {
         id: 'p-preset-fallback',
-        field: 'defaultTaskPreset' as const,
+        target: { kind: 'setting' as const, field: 'defaultTaskPreset' as const },
         before: 'custom-preset',
         after: 'standard',
         reason: 'restore host default',
@@ -1332,8 +1340,8 @@ describe('dispatch settings layout', () => {
     const api = {
       models: async () => catalog,
       settings: async () => current,
-      settingProposals: async () => proposals,
-      decideSetting: async (id: string, allow: boolean) => { decisions.push({ id, allow }); return 'ok' },
+      proposals: async () => proposals,
+      decideProposal: async (id: string, allow: boolean) => { decisions.push({ id, allow }); return 'ok' },
       setSettings: async (patch: Partial<DotSettings>) => {
         saves.push(patch)
         current = { ...current, ...patch } as DotSettings
@@ -1400,8 +1408,8 @@ describe('GitHub poll-primary settings', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => {
         saves.push(patch)
         current = { ...current, ...patch } as DotSettings
@@ -1451,8 +1459,8 @@ describe('GitHub poll-primary settings', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => DEFAULT_SETTINGS,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async () => DEFAULT_SETTINGS,
     }
     const admissionRule = { repo: 'acme/widgets', eventType: 'ci', senderClass: 'human', action: 'inbox' } as const
@@ -1493,8 +1501,8 @@ describe('GitHub poll-primary settings', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => {
         saves.push(patch)
         current = { ...current, ...patch } as DotSettings
@@ -1575,8 +1583,8 @@ describe('GitHub poll-primary settings', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => {
         saves.push(patch)
         current = { ...current, ...patch } as DotSettings
@@ -1662,8 +1670,8 @@ describe('GitHub poll-primary settings', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async () => current,
       githubPollStatus: async () => statusView,
       githubPollTest: async (req: { ghPath?: string; hostname?: string; repos?: readonly string[] }) => {
@@ -1722,8 +1730,8 @@ describe('GitHub poll-primary settings', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => {
         saves.push(patch)
         current = { ...current, ...patch } as DotSettings
@@ -1802,7 +1810,7 @@ describe('Run Watchdog settings', () => {
     const proposals = [
       {
         id: 'p-wd-mode',
-        field: 'watchdogMode' as const,
+        target: { kind: 'setting' as const, field: 'watchdogMode' as const },
         before: 'observe',
         after: 'auto',
         reason: 'enable read-only judge',
@@ -1810,7 +1818,7 @@ describe('Run Watchdog settings', () => {
       },
       {
         id: 'p-wd-model',
-        field: 'watchdogModel' as const,
+        target: { kind: 'setting' as const, field: 'watchdogModel' as const },
         before: null,
         after: 'deepseek/reasoner',
         reason: 'use reasoner for judge',
@@ -1820,8 +1828,8 @@ describe('Run Watchdog settings', () => {
     const api = {
       models: async () => catalog,
       settings: async () => current,
-      settingProposals: async () => proposals,
-      decideSetting: async () => 'ok',
+      proposals: async () => proposals,
+      decideProposal: async () => 'ok',
       setSettings: async (patch: Partial<DotSettings>) => {
         saves.push(patch)
         if ('watchdogModel' in patch) {
@@ -1902,8 +1910,8 @@ describe('Run Watchdog settings', () => {
     const api = {
       models: async () => catalog,
       settings: async () => DEFAULT_SETTINGS,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async () => DEFAULT_SETTINGS,
     }
     const root = createRoot(document.getElementById('root')!)

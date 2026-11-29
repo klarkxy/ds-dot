@@ -96,7 +96,7 @@ describe('old data directory', () => {
       expect('ticketId' in task).toBe(false)
       expect('role' in task).toBe(false)
       // Proposals for retired fields never reach the human.
-      expect(store.settingProposals.map(proposal => proposal.id)).toEqual(['prop-ok'])
+      expect(store.proposals.map(proposal => proposal.id)).toEqual(['prop-ok'])
       await domain.close()
     } finally {
       await facility.closeAll()
@@ -135,17 +135,18 @@ describe('old data directory', () => {
       const domain = await openCompatibleDomain(spec => facility.open(spec), dotDomain)
       const store = new DotStore(domain)
       expect(store.link('lnk-1')).toMatchObject({ changeId: 'chg-1', repo: 'org/repo', number: 7 })
-      await store.putRecipeProposal({
-        id: 'rpp-1', recipeId: 'rcp-1', baseRevision: 1, kind: 'restore', targetRevision: 1,
-        reason: 'rev 1: 1/4 accepted; rev 2 better', origin: 'detector', regression: 'acceptance',
-        status: 'pending', createdAt: 2,
+      await store.putProposal({
+        id: 'rpp-1', source: 'detector',
+        target: { kind: 'recipe', recipeId: 'rcp-1', baseRevision: 1, action: 'restore', regression: 'acceptance' },
+        before: null, after: { targetRevision: 1 },
+        reason: 'rev 1: 1/4 accepted; rev 2 better', status: 'pending', createdAt: 2,
       })
       await domain.close()
       // Reopen over the same directory: both tables read back under v10.
       const again = await openCompatibleDomain(spec => facility.open(spec), dotDomain)
       const store2 = new DotStore(again)
       expect(store2.link('lnk-1')).toMatchObject({ repo: 'org/repo', number: 7 })
-      expect(store2.recipeProposal('rpp-1')).toMatchObject({ recipeId: 'rcp-1', status: 'pending', regression: 'acceptance' })
+      expect(store2.proposal('rpp-1')).toMatchObject({ target: { recipeId: 'rcp-1', regression: 'acceptance' }, status: 'pending' })
       await again.close()
     } finally {
       await facility.closeAll()
@@ -287,6 +288,57 @@ describe('old data directory', () => {
       expect(store2.cognitionEntryHistory).toEqual([{ at: 25, entries: cognitionOld }])
       expect(again.table('cards').get('dot-card-2')).toMatchObject({ title: 'Second card' })
       expect(again.table('cognition').get(STATE_KEY)).toEqual({ entries: cognitionLive })
+      await again.close()
+    } finally {
+      await facility.closeAll()
+      await backend.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('opens v13 legacy proposal rows under v14, migrates them, and stays stable on reopen', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dot-v13-proposals-'))
+    const backend = new JsonStorageBackend(root)
+    const facility = new DomainFacility({
+      storage: { backend: { get: (name: string) => {
+        if (name !== 'json') throw new Error('unexpected backend')
+        return backend
+      } } }, logger: { error() {}, warn() {} }, emit() {},
+    } as never, { backend: 'json' })
+    const v13Document = {
+      unit: { name: 'klarkxy_dsh_dot', version: 13 },
+      global: null,
+      tables: {
+        state: { [STATE_KEY]: { dotSessionId: 'dot-1' } },
+        proposals: {
+          'set-legacy': { id: 'set-legacy', field: 'scope', before: 'tracked', after: 'all', reason: 'watch more', createdAt: 1 },
+        },
+        recipe_proposals: {
+          'rpp-pending': { id: 'rpp-pending', recipeId: 'rcp-1', baseRevision: 2, kind: 'revise', patch: { goal: 'better' }, reason: 'improve', origin: 'reflection', status: 'pending', createdAt: 2 },
+          'rpp-dismissed': { id: 'rpp-dismissed', recipeId: 'rcp-1', baseRevision: 1, kind: 'restore', targetRevision: 1, reason: 'old', origin: 'reflection', status: 'dismissed', createdAt: 3, decidedAt: 4 },
+          'rpp-detector': { id: 'rpp-detector', recipeId: 'rcp-2', baseRevision: 4, kind: 'restore', targetRevision: 3, reason: 'regressed', origin: 'detector', regression: 'acceptance', status: 'pending', createdAt: 5 },
+        },
+      },
+    }
+    await writeFile(join(root, 'klarkxy_dsh_dot.json'), JSON.stringify(v13Document), 'utf8')
+    try {
+      expect(dotDomain.version).toBe(14)
+      const domain = await openCompatibleDomain(spec => facility.open(spec), dotDomain)
+      const store = new DotStore(domain)
+      expect(store.proposal('set-legacy')).toMatchObject({ source: 'dot', target: { kind: 'setting', field: 'scope' }, status: 'pending' })
+      expect(store.proposal('rpp-pending')).toMatchObject({ source: 'reflection', target: { kind: 'recipe', action: 'revise' }, after: { goal: 'better' }, status: 'pending' })
+      expect(store.proposal('rpp-dismissed')).toMatchObject({ status: 'declined', decidedAt: 4, after: { targetRevision: 1 } })
+      expect(store.proposal('rpp-detector')).toMatchObject({ source: 'detector', target: { regression: 'acceptance' } })
+      await store.flush()
+      expect([...domain.table('recipe_proposals').entries()]).toEqual([])
+      expect(domain.table('proposals').get('set-legacy')).toMatchObject({ target: { kind: 'setting', field: 'scope' } })
+      expect(domain.table('proposals').get('rpp-pending')).toMatchObject({ target: { kind: 'recipe', action: 'revise' } })
+      await domain.close()
+
+      const again = await openCompatibleDomain(spec => facility.open(spec), dotDomain)
+      const reopened = new DotStore(again)
+      expect(reopened.proposals.map(row => row.id)).toEqual(store.proposals.map(row => row.id))
+      expect([...again.table('recipe_proposals').entries()]).toEqual([])
       await again.close()
     } finally {
       await facility.closeAll()

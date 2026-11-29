@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { COGNITION_HISTORY_MAX, DEFAULT_SETTINGS, type CognitionEntry } from './contracts.ts'
 import type { DotCardRecord } from './card-state.ts'
 import { MAX_PAST_SEGMENTS, reasonBeforeDelivery } from './segments.ts'
-import { parseSettingProposal, STATE_KEY } from './storage.ts'
+import { parseProposal, STATE_KEY } from './storage.ts'
 import { DotStore, MAX_STORED_CARDS, type DotDomainHandle } from './store.ts'
 
 function fakeDomain(seed: Record<string, Record<string, unknown>> = {}, options: { failPut?: (table: string, key: string) => boolean } = {}) {
@@ -369,12 +369,16 @@ describe('DotStore', () => {
 
     mode = 'off'
     const proposals = new DotStore(wrapped)
-    await proposals.putSettingProposal({ id: 'setting-1', field: 'scope', before: 'all', after: 'tracked', reason: 'test', createdAt: 1 })
+    const decided = (id: string, at: number) => ({
+      id, source: 'dot' as const, target: { kind: 'setting' as const, field: 'scope' as const }, before: 'all', after: 'tracked',
+      reason: 'test', status: 'declined' as const, createdAt: at, decidedAt: at,
+    })
+    for (let index = 0; index < 50; index += 1) await proposals.putProposal(decided(`old-${index}`, index + 1))
     mode = 'proposal'
-    await expect(proposals.deleteSettingProposal('setting-1')).rejects.toMatchObject({ code: 'unknown-state' })
+    await expect(proposals.putProposal(decided('newest', 100))).rejects.toMatchObject({ code: 'unknown-state' })
     expect(proposals.work.dispatchAllowed(reserved.run.id)).toMatchObject({ code: 'recovery' })
     expect(await proposals.work.addDelivery(reserved.run.id, followUp)).toMatchObject({ code: 'recovery' })
-    expect(await proposals.work.reserveRun({ changeId: change.id, cwd: 'D:\\else', writeScope: { kind: 'paths', paths: [] }, at: 4 })).toMatchObject({ code: 'recovery' })
+    expect(await proposals.work.reserveRun({ changeId: change.id, cwd: 'D:\else', writeScope: { kind: 'paths', paths: [] }, at: 4 })).toMatchObject({ code: 'recovery' })
 
     mode = 'off'
     const state = new DotStore(wrapped)
@@ -393,22 +397,41 @@ describe('DotStore', () => {
   })
 })
 
-describe('DotStore settings proposals', () => {
-  it('keeps pending decisions across reload and removes them once settled', async () => {
+describe('DotStore proposals', () => {
+  const settingProposal = { id: 'setting-1', source: 'dot' as const, target: { kind: 'setting' as const, field: 'scope' as const }, before: 'all', after: 'tracked', reason: 'test', status: 'pending' as const, createdAt: 1 }
+
+  it('keeps pending decisions across reload and keeps decided rows for audit', async () => {
     const { domain, tables } = fakeDomain()
     const store = new DotStore(domain)
-    const proposal = { id: 'setting-1', field: 'scope' as const, before: 'all', after: 'tracked', reason: 'test', createdAt: 1 }
-    await store.putSettingProposal(proposal)
-    expect(new DotStore(domain).settingProposals).toEqual([proposal])
-    await store.deleteSettingProposal(proposal.id)
-    expect(tables.proposals!.size).toBe(0)
+    await store.putProposal(settingProposal)
+    expect(new DotStore(domain).proposals).toEqual([settingProposal])
+    await store.putProposal({ ...settingProposal, status: 'declined', decidedAt: 2 })
+    expect(tables.proposals!.size).toBe(1)
+    expect(new DotStore(domain).proposal('setting-1')).toMatchObject({ status: 'declined', decidedAt: 2 })
+  })
+
+  it('keeps every pending row but only the fifty newest decided rows', async () => {
+    const { domain, tables } = fakeDomain()
+    const store = new DotStore(domain)
+    const row = (id: string, createdAt: number, status: 'pending' | 'approved', decidedAt?: number) => ({
+      ...settingProposal, id, createdAt, status, ...(decidedAt !== undefined ? { decidedAt } : {}),
+    })
+    for (let index = 0; index < 55; index += 1) await store.putProposal(row(`decided-${index}`, index + 1, 'approved', index + 1))
+    for (let index = 0; index < 3; index += 1) await store.putProposal(row(`pending-${index}`, 100 + index, 'pending'))
+    expect(store.proposals).toHaveLength(53)
+    expect(store.proposals.filter(item => item.status === 'pending')).toHaveLength(3)
+    expect(store.proposal('decided-0')).toBeUndefined()
+    expect(tables.proposals!.has('decided-0')).toBe(false)
+    expect(store.proposal('decided-54')).toBeDefined()
+    await store.flush()
+    expect(new DotStore(domain).proposals).toHaveLength(53)
   })
 
   it('migrates a follow-host task-permission proposal baseline on load', () => {
-    expect(parseSettingProposal({
+    expect(parseProposal({
       id: 'keep', field: 'taskPermission', before: 'default', after: 'danger-full-access', reason: 'faster', createdAt: 1,
-    })).toMatchObject({ before: 'workspace-write', after: 'danger-full-access' })
-    expect(parseSettingProposal({
+    })).toMatchObject({ target: { kind: 'setting', field: 'taskPermission' }, before: 'workspace-write', after: 'danger-full-access' })
+    expect(parseProposal({
       id: 'drop', field: 'taskPermission', before: 'workspace-write', after: 'default', reason: 'follow host', createdAt: 2,
     })).toBeUndefined()
     const { domain } = fakeDomain({
@@ -420,8 +443,67 @@ describe('DotStore settings proposals', () => {
     })
     const store = new DotStore(domain)
     expect(store.settings.taskPermission).toBe('workspace-write')
-    expect(store.settingProposals.map(row => row.id)).toEqual(['keep'])
-    expect(store.settingProposals[0]).toMatchObject({ before: 'workspace-write', after: 'danger-full-access' })
+    expect(store.proposals.map(row => row.id)).toEqual(['keep'])
+    expect(store.proposals[0]).toMatchObject({ target: { kind: 'setting', field: 'taskPermission' }, before: 'workspace-write', after: 'danger-full-access' })
+  })
+
+  it('migrates legacy setting and recipe proposal rows into the unified table', async () => {
+    const { domain, tables } = fakeDomain({
+      proposals: {
+        'set-legacy': { id: 'set-legacy', field: 'scope', before: 'tracked', after: 'all', reason: 'watch more', createdAt: 1 },
+      },
+      recipe_proposals: {
+        'rpp-pending': { id: 'rpp-pending', recipeId: 'rcp-1', baseRevision: 2, kind: 'revise', patch: { goal: 'better' }, reason: 'improve', origin: 'reflection', status: 'pending', createdAt: 2 },
+        'rpp-dismissed': { id: 'rpp-dismissed', recipeId: 'rcp-1', baseRevision: 1, kind: 'restore', targetRevision: 1, reason: 'old', origin: 'reflection', status: 'dismissed', createdAt: 3, decidedAt: 4 },
+        'rpp-detector': { id: 'rpp-detector', recipeId: 'rcp-2', baseRevision: 4, kind: 'restore', targetRevision: 3, reason: 'regressed', origin: 'detector', regression: 'acceptance', status: 'pending', createdAt: 5 },
+      },
+    })
+    const store = new DotStore(domain)
+    await store.flush()
+    expect(store.proposal('set-legacy')).toMatchObject({ source: 'dot', target: { kind: 'setting', field: 'scope' }, status: 'pending' })
+    expect(store.proposal('rpp-pending')).toMatchObject({ source: 'reflection', target: { kind: 'recipe', action: 'revise' }, after: { goal: 'better' }, status: 'pending' })
+    expect(store.proposal('rpp-dismissed')).toMatchObject({ status: 'declined', decidedAt: 4, after: { targetRevision: 1 } })
+    expect(store.proposal('rpp-detector')).toMatchObject({ source: 'detector', target: { regression: 'acceptance' } })
+    expect(tables.recipe_proposals!.size).toBe(0)
+    expect(tables.proposals!.get('rpp-pending')).toMatchObject({ target: { kind: 'recipe' } })
+    expect(tables.proposals!.get('set-legacy')).toMatchObject({ target: { kind: 'setting' } })
+    expect(new DotStore(domain).proposals.map(row => row.id)).toEqual(store.proposals.map(row => row.id))
+  })
+
+  it('lets a unified row win over a same-id legacy row and deletes the legacy copy', async () => {
+    const unified = {
+      id: 'rpp-same', source: 'reflection', target: { kind: 'recipe', recipeId: 'rcp-1', baseRevision: 2, action: 'revise' },
+      before: null, after: { goal: 'new' }, reason: 'new', status: 'pending', createdAt: 4,
+    }
+    const { domain, tables } = fakeDomain({
+      proposals: { 'rpp-same': unified },
+      recipe_proposals: { 'rpp-same': { id: 'rpp-same', recipeId: 'rcp-1', baseRevision: 1, kind: 'restore', targetRevision: 1, reason: 'old', origin: 'reflection', status: 'pending', createdAt: 1 } },
+    })
+    const store = new DotStore(domain)
+    await store.flush()
+    expect(store.proposal('rpp-same')).toMatchObject({ after: { goal: 'new' }, createdAt: 4 })
+    expect(tables.recipe_proposals!.size).toBe(0)
+  })
+
+  it('stops before legacy deletes when a migration put fails, then retries on reopen', async () => {
+    const seed = {
+      recipe_proposals: {
+        'rpp-fail': { id: 'rpp-fail', recipeId: 'rcp-1', baseRevision: 2, kind: 'revise', patch: { goal: 'better' }, reason: 'improve', origin: 'reflection', status: 'pending', createdAt: 2 },
+      },
+    }
+    const first = fakeDomain(seed, { failPut: (table, key) => table === 'proposals' && key === 'rpp-fail' })
+    const store = new DotStore(first.domain)
+    await store.flush()
+    expect(first.puts.some(row => row.startsWith('recipe_proposals:-'))).toBe(false)
+    expect(first.tables.recipe_proposals!.has('rpp-fail')).toBe(true)
+    const retry = fakeDomain({
+      proposals: Object.fromEntries(first.tables.proposals!),
+      recipe_proposals: Object.fromEntries(first.tables.recipe_proposals!),
+    })
+    const reopened = new DotStore(retry.domain)
+    await reopened.flush()
+    expect(reopened.proposal('rpp-fail')).toMatchObject({ status: 'pending', target: { kind: 'recipe' } })
+    expect(retry.tables.recipe_proposals!.size).toBe(0)
   })
 })
 
@@ -989,7 +1071,7 @@ describe('factory reset of the store', () => {
     expect(store.list()).toEqual([])
     expect(store.schedules).toEqual([])
     expect(store.recipes).toEqual([])
-    expect(store.settingProposals).toEqual([])
+    expect(store.proposals).toEqual([])
     expect(store.agreementEntries).toEqual([])
     expect(store.cognitionEntries).toEqual([])
     expect(store.settings).toEqual(DEFAULT_SETTINGS)

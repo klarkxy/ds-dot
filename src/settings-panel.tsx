@@ -17,12 +17,13 @@ import {
   type DotSettings, type FactoryResetPreview, type FactoryResetResult, type GithubAdmissionAction,
   type GithubAdmissionRule, type GithubEventType, type GithubPollSettings, type GithubPollStatusView,
   type GithubPollTestResult, type GithubSenderClass, type KeepaliveInfo, type ModelChoice, type SettingField,
-  type SettingProposal, type TakeoverMode, type TaskModelRule, type TaskPermission, type WatchdogMode,
+  type ProposalView, type TakeoverMode, type TaskModelRule, type TaskPermission, type WatchdogMode,
 } from './contracts.ts'
 import { DESKTOP_NOTIFY_KEY } from './attention-client.ts'
 import type { UpdateResult, UpdateStatus } from './auto-update.ts'
 import { parseWatchdogModelChoice } from './settings.ts'
 import { factoryResetScope, formatWhen, t, type CopyLocale, type TextKey } from './ui-copy.ts'
+import { ProposalDiff } from './proposal-diff.tsx'
 
 /** null on model, watchdogModel, persona, address, mcpServers or githubPoll goes back to the default. */
 export type SettingsPatch = { readonly [K in keyof DotSettings]?: K extends 'model' ? ModelChoice | null : K extends 'watchdogModel' ? string | ModelChoice | null : K extends 'persona' | 'address' ? string | null : K extends 'mcpServers' | 'githubPoll' ? DotSettings[K] | null : DotSettings[K] }
@@ -34,8 +35,8 @@ export interface SettingsApi {
   keepalive?(signal: AbortSignal): Promise<KeepaliveInfo | undefined>
   /** Raw host model catalog; parsed here. */
   models(): Promise<unknown>
-  settingProposals(signal: AbortSignal): Promise<SettingProposal[]>
-  decideSetting(id: string, allow: boolean): Promise<string>
+  proposals(signal: AbortSignal): Promise<ProposalView[]>
+  decideProposal(id: string, allow: boolean): Promise<string>
   /** Extra-capability catalog + what the live segment applied; absent in tests. */
   capabilities?(signal: AbortSignal): Promise<CapabilityCatalogView>
   /** Dot-local MCP servers + recommended catalog; absent in tests. */
@@ -180,7 +181,7 @@ function InlineField({ label, tip, control, below }: {
   )
 }
 
-function formatProposalValue(locale: CopyLocale, field: SettingProposal['field'], value: unknown, choices: readonly ModelMenuChoice[]): { text: string; block: boolean } {
+function formatProposalValue(locale: CopyLocale, field: SettingField, value: unknown, choices: readonly ModelMenuChoice[]): { text: string; block: boolean } {
   if (value === null || value === undefined || value === '') {
     return {
       text: field === 'model' ? t(locale, 'sModelFollow')
@@ -248,7 +249,7 @@ function formatProposalValue(locale: CopyLocale, field: SettingProposal['field']
 }
 
 export interface ProposalsState {
-  readonly rows: readonly SettingProposal[]
+  readonly rows: readonly ProposalView[]
   readonly error: string
   readonly loaded: boolean
   readonly decide: (id: string, allow: boolean) => void
@@ -256,13 +257,13 @@ export interface ProposalsState {
 }
 
 /** Shared polling/decision hook so the settings drawer keeps badge counts live across every view. */
-export function useSettingProposals(
-  api: Pick<SettingsApi, 'settingProposals' | 'decideSetting'>,
+export function useProposals(
+  api: Pick<SettingsApi, 'proposals' | 'decideProposal'>,
   enabled: boolean,
   onDecided?: () => void,
   onCountChange?: (count: number) => void,
 ): ProposalsState {
-  const [rows, setRows] = useState<SettingProposal[]>([])
+  const [rows, setRows] = useState<ProposalView[]>([])
   const [error, setError] = useState('')
   const [loaded, setLoaded] = useState(false)
   const [refresh, setRefresh] = useState(0)
@@ -275,7 +276,7 @@ export function useSettingProposals(
   useEffect(() => {
     if (!enabled) return
     const life = new AbortController()
-    const load = () => api.settingProposals(life.signal).then(
+    const load = () => api.proposals(life.signal).then(
       next => { setRows(next); setLoaded(true); onCountRef.current?.(next.length); setError('') },
       failure => { if (!life.signal.aborted) { setLoaded(true); setError(failure instanceof Error ? failure.message : String(failure)) } },
     )
@@ -286,7 +287,7 @@ export function useSettingProposals(
 
   const decide = useCallback((id: string, allow: boolean) => {
     setError('')
-    api.decideSetting(id, allow).then(() => {
+    api.decideProposal(id, allow).then(() => {
       setRows(current => {
         const next = current.filter(row => row.id !== id)
         onCountRef.current?.(next.length)
@@ -310,27 +311,49 @@ function Proposals({ locale, choices, state, showTitle }: { locale: CopyLocale; 
       {error ? <div className="dsh-ui-error" role="alert">{error}</div> : null}
       <div className="dsh-dot-proposals">
         {rows.map(row => {
-          const before = formatProposalValue(locale, row.field, row.before, choices)
-          const after = formatProposalValue(locale, row.field, row.after, choices)
-          const block = before.block || after.block
+          const target = row.target
+          const kind = target.kind === 'setting' ? t(locale, 'sProposalKindSetting') : target.kind === 'recipe' ? t(locale, 'sProposalKindRecipe') : t(locale, 'sProposalKindInstall')
+          let title = ''
+          let body: ReactNode = null
+          if (target.kind === 'setting') {
+            title = t(locale, `field_${target.field}` as TextKey)
+            const before = formatProposalValue(locale, target.field, row.before, choices)
+            const after = formatProposalValue(locale, target.field, row.after, choices)
+            const block = before.block || after.block
+            body = block ? (
+              <div className="dsh-dot-proposal-blocks">
+                <div><span>{t(locale, 'sProposalBefore')}</span><pre>{before.text}</pre></div>
+                <div><span>{t(locale, 'sProposalAfter')}</span><pre>{after.text}</pre></div>
+              </div>
+            ) : (
+              <div className="dsh-dot-proposal-inline">
+                <span className="dsh-dot-proposal-chip" title={t(locale, 'sProposalBefore')}>{before.text}</span>
+                <span className="dsh-dot-proposal-arrow" aria-hidden="true">→</span>
+                <span className="dsh-dot-proposal-chip dsh-dot-proposal-chip--next" title={t(locale, 'sProposalAfter')}>{after.text}</span>
+              </div>
+            )
+          } else if (target.kind === 'recipe') {
+            const action = target.action === 'restore' ? t(locale, 'proposalKindRestore') : t(locale, 'proposalKindRevise')
+            title = `${row.recipeName ?? target.recipeId} — ${action}`
+            const revision = row.recipe?.targetRevision ?? (typeof row.after === 'object' && row.after !== null ? (row.after as { targetRevision?: unknown }).targetRevision : undefined)
+            body = (
+              <>
+                {target.action === 'restore' && typeof revision === 'number' ? <span className="dsh-ui-meta">{t(locale, 'sProposalRestoreRev').replace('{n}', String(revision))}</span> : null}
+                {target.action === 'revise' && row.recipe ? <ProposalDiff locale={locale} proposal={row.recipe} /> : null}
+              </>
+            )
+          } else {
+            title = `${target.name}@${target.version}`
+            body = target.description ? <p className="dsh-dot-proposal-reason">{target.description}</p> : null
+          }
           return (
             <section className="dsh-dot-proposal" key={row.id}>
               <div className="dsh-dot-proposal-head">
-                <strong>{t(locale, `field_${row.field}` as TextKey)}</strong>
+                <span className="dsh-ui-meta">{kind}</span>
+                <strong>{title}</strong>
               </div>
               <p className="dsh-dot-proposal-reason">{row.reason}</p>
-              {block ? (
-                <div className="dsh-dot-proposal-blocks">
-                  <div><span>{t(locale, 'sProposalBefore')}</span><pre>{before.text}</pre></div>
-                  <div><span>{t(locale, 'sProposalAfter')}</span><pre>{after.text}</pre></div>
-                </div>
-              ) : (
-                <div className="dsh-dot-proposal-inline">
-                  <span className="dsh-dot-proposal-chip" title={t(locale, 'sProposalBefore')}>{before.text}</span>
-                  <span className="dsh-dot-proposal-arrow" aria-hidden="true">→</span>
-                  <span className="dsh-dot-proposal-chip dsh-dot-proposal-chip--next" title={t(locale, 'sProposalAfter')}>{after.text}</span>
-                </div>
-              )}
+              {body}
               <div className="dsh-ui-actions">
                 <Button variant="primary" size="sm" onClick={() => decide(row.id, true)}>{t(locale, 'sApprove')}</Button>
                 <Button variant="ghost" size="sm" onClick={() => decide(row.id, false)}>{t(locale, 'sDecline')}</Button>
@@ -1109,7 +1132,7 @@ export function SettingsPanel({ locale, api, settings, section = 'all', proposal
   const reloadSettings = useCallback(() => {
     api.settings(new AbortController().signal).then(onSaved, () => {})
   }, [api, onSaved])
-  const ownProposals = useSettingProposals(api, proposals === undefined && show('proposals'), reloadSettings, onProposalCount)
+  const ownProposals = useProposals(api, proposals === undefined && show('proposals'), reloadSettings, onProposalCount)
   const proposalState = proposals ?? ownProposals
   const hasSettings = settings !== undefined
   const modelKey = settings?.model ? `${settings.model.provider}/${settings.model.model}` : ''

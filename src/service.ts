@@ -31,6 +31,7 @@ import {
 } from './work-actions.ts'
 import { absoluteScopePath, canonicalPath, onDiskPath, changeIsTerminal, DEFAULT_RUN_ORIGIN, MAX_COMPLETED_CHANGES, InputShapeError, inputContractError, isSameOrChildPath, occupantsConflict, runCostTotals, runIsTerminal, scopeWithinRoot, scopeWrites, type ChangeRecord, type Constraint, type Occupant, type Requirement, type RootHint, type RunOrigin, type RunRecord, type TaskIsolation, type WorkRefusal, type WriteScope } from './work.ts'
 import type { ShownView, ViewAnswer } from '@klarkxy/dsh-deep-view/contracts'
+import { GITHUB_AUTHOR_ASSOCIATIONS } from './contracts.ts'
 import { DotCards, cardAnswerText, type DotCardRecord } from './card-state.ts'
 import { checkChatImages, type ChatImage } from './chat-images.ts'
 import { CHAT_FILE_RECEIPT_LIMIT, CHAT_FILE_RECEIPT_TTL_MS, checkChatFileData, checkChatFileIds, checkChatFileRef, fileName, type ChatFileReceipt, type ChatFileRef } from './chat-files.ts'
@@ -100,6 +101,7 @@ import {
 } from './background.ts'
 import {
   GithubPollCursorStore,
+  deliveryHandoff,
   GithubPollSourceAdapter,
   GithubPoller,
   observePullClosure,
@@ -184,6 +186,20 @@ export type RelayOutcome =
   | { readonly decided: 'pending'; readonly id: string; readonly settled: Promise<PendingAnswer | undefined>; readonly withdraw: () => void }
   | { readonly decided: 'deny' }
   | { readonly decided: 'skip' }
+
+const GITHUB_ACTOR_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/
+
+const GITHUB_STATE_CHANGE_TYPES = new Set(['pull_request.closed', 'pull_request.merged', 'pull_request.reopened', 'issues.closed', 'issues.reopened'])
+
+function githubSenderLine(record: InboxRecord): string {
+  const actor = record.actor ?? ''
+  if (!actor && GITHUB_STATE_CHANGE_TYPES.has(record.type)) return 'From: unknown actor'
+  if (!GITHUB_ACTOR_RE.test(actor)) return 'From: unverified sender'
+  const bot = actor.endsWith('[bot]') ? ' (bot account)' : ''
+  const role = record.actorRole
+  if (!role || !GITHUB_AUTHOR_ASSOCIATIONS.includes(role)) return `From: ${actor} · GitHub association unknown${bot}`
+  return `From: ${actor} · GitHub association ${role}${bot}`
+}
 
 function realpathIfResolvable(path: string): string | undefined {
   try { return realpathSync(path) } catch { return undefined }
@@ -345,7 +361,7 @@ export class DotService {
       settings: () => options.store.settings,
       isQuiet: () => {
         const dot = this.store.dotSessionId
-        return !this.closing && (dot === undefined || !this.host.isRunning(dot)) && this.batcher.size === 0 && this.pending.list().length === 0
+        return !this.closing && (dot === undefined || !this.host.isRunning(dot)) && this.batcher.pendingNonQuiet === 0 && this.pending.list().length === 0
       },
       now: this.now,
       timer: options.timer ?? realTimer,
@@ -366,7 +382,6 @@ export class DotService {
       emitResultNotice: (change, detail) => this.emitClosureResultNotice(change, detail),
       inboxList: () => this.inbox.list(),
       submitInbox: event => this.submitInbox(event),
-      supplementWorkRun: (runId, text, senderId, expected) => this.supplementWorkRun(runId, text, senderId, expected),
       dotSessionId: () => this.store.dotSessionId,
       trace: (event, message, data) => this.emit({ event, message, ...(data ? { data } : {}) }),
       now: this.now,
@@ -3626,7 +3641,8 @@ export class DotService {
     const settings = effectiveGithubPollSettings(this.store.settings)
     if (settings.repos.includes(norm)) return false
     const state = this.githubPollCursorStore.getRepoState(norm)
-    if (state?.lastMode === 'poll' && state.lastDeliveredAt !== undefined && receivedAt < state.lastDeliveredAt) {
+    const handoffWatermark = deliveryHandoff(state, 'webhook')
+    if (handoffWatermark !== undefined && receivedAt > 0 && receivedAt <= handoffWatermark) {
       return false
     }
     return true
@@ -3748,9 +3764,10 @@ export class DotService {
 
   private inboxNoticeFor(record: InboxRecord): { readonly text: string; readonly display: string } {
     const notice = inboxNotice(record)
-    const linked = this.linkedTaskLines(record)
-    if (linked.length === 0) return notice
-    const extra = linked.join('\n')
+    const trusted = record.source === 'github' ? [githubSenderLine(record)] : []
+    const extraLines = [...trusted, ...this.linkedTaskLines(record)]
+    if (extraLines.length === 0) return notice
+    const extra = extraLines.map(line => `  ${line}`).join('\n')
     return { text: `${notice.text}\n${extra}`, display: `${notice.display}\n${extra}` }
   }
 
@@ -5370,17 +5387,20 @@ export class DotService {
   }
 
   private queueInboxNotice(record: InboxRecord): void {
-    if (this.batcher.some(item => item.kind === 'inbox' && item.wakeKey === record.id)) return
+    const matches = (item: Notice) => item.kind === 'inbox' && item.wakeKey === record.id
+    if (this.batcher.some(matches)) return
     const sessionId = this.store.dotSessionId ?? ''
     const notice = this.inboxNoticeFor(record)
-    this.notify({
+    const item: Notice = {
       sessionId,
       kind: 'inbox',
       wakeKey: record.id,
       at: this.now(),
       text: notice.text,
       display: { kind: 'inbox', sessionId, summary: notice.display },
-    })
+    }
+    if (record.quiet === true) this.batcher.hold(item, { quiet: true })
+    else this.notify(item)
   }
 
   /** Inbox rows the delivered batch carried become delivered; a failed relay leaves them pending. */

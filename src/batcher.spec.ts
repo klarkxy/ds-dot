@@ -34,6 +34,19 @@ describe('idle notice queue', () => {
     b.hold(n('b')); await b.drain(); expect(batches[0]).toHaveLength(2)
     b.push({ ...n('c'), kind: 'approval' }, true, 10_000); expect(b.take()).toHaveLength(1)
   })
+  it('keeps quiet held notices out of the hold limit and pending non-quiet count', async () => {
+    const c = clock(), batches: Notice[][] = []
+    const b = new NoticeBatcher(async items => { batches.push([...items]) }, { timer: c.timer, isIdle: () => true, holdLimit: 2 })
+    for (let i = 0; i < 25; i++) b.hold(n(`q${i}`), { quiet: true })
+    await b.drain()
+    expect(batches).toHaveLength(0)
+    expect(b.pendingNonQuiet).toBe(0)
+    expect(b.size).toBe(25)
+    b.push(n('real'))
+    c.advance(1500)
+    await b.drain()
+    expect(batches[0]).toHaveLength(26)
+  })
   it('requeues failed delivery ahead of new items with a 60 second retry', async () => {
     const c = clock(), batches: string[][] = []
     let fail = true

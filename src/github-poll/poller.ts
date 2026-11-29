@@ -6,7 +6,7 @@ import { polledTargets } from '../links.ts'
 import { normalizeGithubRepo } from '../settings.ts'
 import type { ChangeRecord, RunRecord } from '../work.ts'
 import type { GithubPollCursorStore, StreamName } from './cursor-store.ts'
-import { RETRY_WINDOW_MS } from './cursor-store.ts'
+import { RETRY_WINDOW_MS, deliveryHandoff } from './cursor-store.ts'
 import { CliError, GhCli, redactGithubTokens, testGhAvailability, type ExecFileRunner } from './gh-cli.ts'
 import { ciCounts, ciFailures, ciSummary, pullChecks, reviewThread } from './github-read.ts'
 import { PullSchema, autoLinkBranchPull, buildPullInboxInput, type GhPull } from './pull-lifecycle.ts'
@@ -503,13 +503,14 @@ export class GithubPoller {
     const sourceId = settings.sourceId || 'primary-github'
     const nowIso = new Date(nowMs).toISOString()
     const repoState = this.deps.cursorStore.getRepoState(repo)
+    const pollHandoffSince = deliveryHandoff(repoState, 'poll')
     let events = 0
     const streamErrors: unknown[] = []
 
     // 1. issues & pulls stream
     if (settings.streams.issues || settings.streams.pulls) {
       try {
-        const res = await this.pollIssuesAndPullsStream(cli, settings, repo, sourceId, nowMs, nowIso, repoState?.lastDeliveredAt, signal)
+        const res = await this.pollIssuesAndPullsStream(cli, settings, repo, sourceId, nowMs, nowIso, pollHandoffSince, signal)
         events += res.events
         if (res.error !== undefined) streamErrors.push(res.error)
       } catch (error) {
@@ -523,13 +524,13 @@ export class GithubPoller {
     // 2. comments stream (issue comments + PR review comments + linked PR reviews)
     if (settings.streams.comments) {
       try {
-        events += await this.pollCommentsStream(cli, settings, repo, sourceId, 'comments', 'issues/comments', nowMs, nowIso, repoState?.lastDeliveredAt, signal)
+        events += await this.pollCommentsStream(cli, settings, repo, sourceId, 'comments', 'issues/comments', nowMs, nowIso, pollHandoffSince, signal)
       } catch (error) {
         if (isAbortError(error, signal)) throw error
         streamErrors.push(error)
       }
       try {
-        events += await this.pollCommentsStream(cli, settings, repo, sourceId, 'review-comments', 'pulls/comments', nowMs, nowIso, repoState?.lastDeliveredAt, signal)
+        events += await this.pollCommentsStream(cli, settings, repo, sourceId, 'review-comments', 'pulls/comments', nowMs, nowIso, pollHandoffSince, signal)
       } catch (error) {
         if (isAbortError(error, signal)) throw error
         streamErrors.push(error)
@@ -571,9 +572,9 @@ export class GithubPoller {
     return streamErrors.length > 0 ? { events, error: streamErrors[0] } : { events }
   }
 
-  private initialSinceForStream(nowMs: number, handoffAt?: number): { readonly since: string; readonly coldStart: boolean } {
-    if (handoffAt !== undefined && Number.isFinite(handoffAt)) {
-      return { since: clampHorizonSince(floorSecondIso(handoffAt), nowMs), coldStart: false }
+  private initialSinceForStream(nowMs: number, handoffSince?: number): { readonly since: string; readonly coldStart: boolean } {
+    if (handoffSince !== undefined && Number.isFinite(handoffSince)) {
+      return { since: clampHorizonSince(floorSecondIso(handoffSince), nowMs), coldStart: false }
     }
     return { since: clampHorizonSince(floorSecondIso(nowMs), nowMs), coldStart: true }
   }
@@ -585,15 +586,15 @@ export class GithubPoller {
     sourceId: string,
     nowMs: number,
     _nowIso: string,
-    handoffAt: number | undefined,
+    handoffSince: number | undefined,
     signal: AbortSignal,
   ): Promise<{ readonly events: number; readonly error?: unknown }> {
     const floorIso = floorSecondIso(nowMs)
     const stored = this.deps.cursorStore.getStreamCursor(repo, 'issues')
-    const init = stored ? { since: clampHorizonSince(stored.since, nowMs), coldStart: false } : this.initialSinceForStream(nowMs, handoffAt)
+    const init = stored ? { since: clampHorizonSince(stored.since, nowMs), coldStart: false } : this.initialSinceForStream(nowMs, handoffSince)
     const since = init.since
-    let startedIssues = stored ? stored.startedIssues : (settings.streams.issues ? (handoffAt !== undefined ? init.since : floorIso) : undefined)
-    let startedPulls = stored ? stored.startedPulls : (settings.streams.pulls ? (handoffAt !== undefined ? init.since : floorIso) : undefined)
+    let startedIssues = stored ? stored.startedIssues : (settings.streams.issues ? (handoffSince !== undefined ? init.since : floorIso) : undefined)
+    let startedPulls = stored ? stored.startedPulls : (settings.streams.pulls ? (handoffSince !== undefined ? init.since : floorIso) : undefined)
 
     // Cold-start when there is no cursor and no handoff: fetch baseline snapshot in the starting UTC second without historical flood.
     if (!stored && init.coldStart) {
@@ -717,7 +718,7 @@ export class GithubPoller {
           rawBody: pr.body ?? '',
           senderType: pr.user.type,
         })
-        if (outcome.inboxResult === 'stored' || outcome.inboxResult === 'merged' || outcome.directRunIds.length > 0 || outcome.closureNotifiedChanges.length > 0) {
+        if (outcome.inboxResult === 'stored' || outcome.inboxResult === 'merged' || outcome.closureNotifiedChanges.length > 0) {
           emitted += 1
         }
       } else {
@@ -739,7 +740,7 @@ export class GithubPoller {
           rawBody: item.body ?? '',
           senderType: item.user.type,
         })
-        if (outcome.inboxResult === 'stored' || outcome.inboxResult === 'merged' || outcome.directRunIds.length > 0) {
+        if (outcome.inboxResult === 'stored' || outcome.inboxResult === 'merged') {
           emitted += 1
         }
       }
@@ -777,14 +778,14 @@ export class GithubPoller {
     endpoint: 'issues/comments' | 'pulls/comments',
     nowMs: number,
     nowIso: string,
-    handoffAt: number | undefined,
+    handoffSince: number | undefined,
     signal: AbortSignal,
   ): Promise<number> {
     const floorIso = floorSecondIso(nowMs)
     const stored = this.deps.cursorStore.getStreamCursor(repo, stream)
-    const init = stored ? { since: clampHorizonSince(stored.since, nowMs), coldStart: false } : this.initialSinceForStream(nowMs, handoffAt)
+    const init = stored ? { since: clampHorizonSince(stored.since, nowMs), coldStart: false } : this.initialSinceForStream(nowMs, handoffSince)
     const since = init.since
-    const startedComments = stored?.startedComments ?? (handoffAt !== undefined ? init.since : floorIso)
+    const startedComments = stored?.startedComments ?? (handoffSince !== undefined ? init.since : floorIso)
 
     if (!stored && init.coldStart) {
       const coldRes = await cli.repoPagesWithHeaders(
@@ -875,7 +876,7 @@ export class GithubPoller {
         ...(directContext ? { directContext } : {}),
         senderType: comment.user.type,
       })
-      if (outcome.inboxResult === 'stored' || outcome.inboxResult === 'merged' || outcome.directRunIds.length > 0) {
+      if (outcome.inboxResult === 'stored' || outcome.inboxResult === 'merged') {
         emitted += 1
       }
     }
@@ -911,7 +912,7 @@ export class GithubPoller {
     const targets = polledTargets(this.deps.links(), this.deps.changes(), this.deps.runs(), nowMs, repo)
     const commentsCursor = this.deps.cursorStore.getStreamCursor(repo, 'comments')
     const repoState = this.deps.cursorStore.getRepoState(repo)
-    const handoffAt = repoState?.lastDeliveredAt
+    const handoffSince = deliveryHandoff(repoState, 'poll')
     const floorIso = floorSecondIso(nowMs)
     let emitted = 0
     const targetErrors: unknown[] = []
@@ -939,8 +940,8 @@ export class GithubPoller {
       let startedComments: string
       if (stored) {
         startedComments = stored.startedComments
-      } else if (handoffAt !== undefined && Number.isFinite(handoffAt)) {
-        startedComments = clampHorizonSince(floorSecondIso(handoffAt), nowMs)
+      } else if (handoffSince !== undefined && Number.isFinite(handoffSince)) {
+        startedComments = clampHorizonSince(floorSecondIso(handoffSince), nowMs)
       } else if (commentsCursor?.startedComments && commentsCursor.updatedAt < nowMs) {
         startedComments = commentsCursor.startedComments
       } else {
@@ -991,7 +992,7 @@ export class GithubPoller {
           rawBody: review.body ?? '',
           senderType: review.user.type,
         })
-        if (outcome.inboxResult === 'stored' || outcome.inboxResult === 'merged' || outcome.directRunIds.length > 0) {
+        if (outcome.inboxResult === 'stored' || outcome.inboxResult === 'merged') {
           emitted += 1
         }
       }

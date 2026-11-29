@@ -227,6 +227,14 @@ export class ReflectionRunner {
     return { sessionId, ...foldTrajectory(events) }
   }
 
+  /** Cancel and drain the active pass without permanently disposing the runner. */
+  async cancelActive(): Promise<void> {
+    if (this.active) {
+      try { await this.options.host.stop(this.active.sessionId) } catch { /* best effort */ }
+    }
+    await this.activeRun?.catch(() => undefined)
+  }
+
   /**
    * Stop on plugin unload: cancel the pass in flight, then await it so its
    * `finally` really finishes (releasing the session and completing any store

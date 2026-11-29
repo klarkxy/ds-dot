@@ -41,7 +41,7 @@ import { shouldDeferApprovalToSafeAuto } from './approval-safe-auto.ts'
 import { REFLECTION_INSTRUCTIONS, REFLECTION_PRESET_ID } from './reflection.ts'
 import { KnowledgeError, parseKnowledgeEdit } from './memory.ts'
 import { APPROVAL_GRACE_MS, DotError, DotService, messageOf } from './service.ts'
-import { detectSelfInstall } from './self-root.ts'
+import { detectSelfInstall, recoverSelfUpgrade } from './self-root.ts'
 import { configI18n } from './i18n/index.ts'
 import { patchSettings } from './settings.ts'
 import { dotDomain, parseInboxRecord, parsePeerDelivery, parseTask } from './storage.ts'
@@ -112,6 +112,16 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   const log = (message: string) => {
     try { ctx.logger?.info?.(message) } catch { /* host logger is optional */ }
     logger.info('dot.runtime', message)
+  }
+  const homeDir = config.homeDir?.trim() || join(dshHomeDir(), 'dot')
+  const selfInstall = detectSelfInstall()
+  // Module code is already loaded by the host, so this cannot repair a build
+  // whose output crashes at module evaluation. It is still the earliest plugin
+  // bootstrap point available before storage, service behavior, or the new
+  // lib-dependent preset machinery starts; hosts that need module-load-crash
+  // recovery must invoke the same filesystem recovery before importing the lib.
+  if (selfInstall?.mode === 'linked') {
+    recoverSelfUpgrade(homeDir, selfInstall, log)
   }
   const domain = await openCompatibleDomain(
     spec => (ctx.storageDomain as unknown as { open(s: typeof spec): Promise<DotDomainHandle> }).open(spec),
@@ -202,13 +212,13 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     capabilities,
     peers: new PeerLedger(domain.table('peers'), parsePeerDelivery),
     inbox: new InboxLedger(domain.table('inbox'), parseInboxRecord),
-    homeDir: config.homeDir?.trim() || join(dshHomeDir(), 'dot'),
+    homeDir,
     log,
     trace: logger,
     approvalGraceMs: Number.isFinite(config.approvalGraceMs) ? Math.max(0, Math.min(60_000, config.approvalGraceMs!)) : APPROVAL_GRACE_MS,
     cognitionPromptEntries: Number.isFinite(config.cognitionPromptEntries) ? Math.max(0, Math.trunc(config.cognitionPromptEntries!)) : COGNITION_PROMPT_ENTRIES_DEFAULT,
     pluginManager: () => ctx.get('pluginManager' as never),
-    selfInstall: detectSelfInstall(),
+    selfInstall,
     globalMcpNames,
     credentials: {
       describe: async (ref: string) => credentialsService()?.describe?.(await credentialRefFor(ref)),

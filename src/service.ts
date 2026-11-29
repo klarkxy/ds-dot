@@ -1433,14 +1433,7 @@ export class DotService {
       const view = await this.host.dotContext(sessionId)
       const handoff = handoffTokens(this.store.segment?.opening)
       let reason: RolloverReason | undefined = requested ? 'dot-requested' : reasonAfterTurn(view, handoff)
-      if (!requested && reason === 'context-full') {
-        const inboundTurns = transcriptRows(events).filter(row => row.role !== 'dot').length
-        if (this.contextFullStalled !== sessionId && this.store.segment?.reason === 'context-full' && inboundTurns <= 1) {
-          this.contextFullStalled = sessionId
-          this.options.log?.(`dsh-dot: rollover skipped for ${sessionId}: this segment opened after a context-full rollover and is already full after its first turn; in-place compaction continues instead`)
-        }
-        if (this.contextFullStalled === sessionId) reason = undefined
-      }
+      if (!requested && reason === 'context-full' && this.contextFullStalls(sessionId, events)) reason = undefined
       if (!reason) {
         if (!requested && rolloverBlocked(view, handoff) && this.rolloverBlockedWarnedSession !== sessionId) {
           this.rolloverBlockedWarnedSession = sessionId
@@ -1492,6 +1485,16 @@ export class DotService {
   onWatchdogChange(listener: () => void): () => void {
     this.watchdogListeners.add(listener)
     return () => { this.watchdogListeners.delete(listener) }
+  }
+
+  /** A context-full segment already full after its first inbound turn cannot be relieved by another move; latch it. */
+  private contextFullStalls(sessionId: string, events: readonly RawEvent[]): boolean {
+    if (this.contextFullStalled === sessionId) return true
+    if (this.store.segment?.reason !== 'context-full') return false
+    if (transcriptRows(events).filter(row => row.role !== 'dot').length > 1) return false
+    this.contextFullStalled = sessionId
+    this.options.log?.(`dsh-dot: rollover skipped for ${sessionId}: this segment opened after a context-full rollover and is already full after its first turn; in-place compaction continues instead`)
+    return true
   }
 
   /** Whether the context-full move is held back: either the fixed prefix is too large, or this session already showed the move cannot make room. */
@@ -6004,7 +6007,8 @@ export class DotService {
   private async dueBeforeDelivery(dot: string): Promise<RolloverReason | undefined> {
     const segment = this.store.segment
     if (!segment || segment.sessionId !== dot || this.host.isRunning(dot)) return undefined
-    const { replied, lastReplyAt } = this.repliedInEvents(await this.host.readEvents(dot))
+    const events = await this.host.readEvents(dot)
+    const { replied, lastReplyAt } = this.repliedInEvents(events)
     // A recent cache ping also keeps the segment warm: the idle clock counts from it too.
     const lastActiveAt = Math.max(lastReplyAt ?? 0, this.lastKeepaliveAt?.sessionId === dot ? this.lastKeepaliveAt.at : 0)
     if (this.requestedSegment) return 'dot-requested'
@@ -6037,7 +6041,10 @@ export class DotService {
       seenCognition,
       capabilities: wanted.capabilities,
       frozenCapabilities: segment.capabilities,
-    }) ?? (this.contextFullStalled === dot ? undefined : reasonAfterTurn(view, handoffTokens(this.store.segment?.opening)))
+    }) ?? (() => {
+      const afterTurn = reasonAfterTurn(view, handoffTokens(this.store.segment?.opening))
+      return afterTurn === 'context-full' && this.contextFullStalls(dot, events) ? undefined : afterTurn
+    })()
   }
 
   /**

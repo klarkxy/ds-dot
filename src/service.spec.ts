@@ -906,6 +906,33 @@ describe('DotService segments', () => {
     expect(h.calls).not.toContain(`release-dot ${dot}`)
   })
 
+  it('latches a stalled context-full move when delivery arrives before the after-turn check', async () => {
+    const logs: string[] = []
+    const h = setup(undefined, undefined, join(tmpdir(), 'dsh-dot-spec-context-stall-delivery'), { log: line => { logs.push(line) } })
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('a', 10), reply('b', 20)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(first)
+    const dot = h.store.dotSessionId!
+    expect(h.store.segment).toMatchObject({ sessionId: dot, reason: 'context-full' })
+
+    h.events.set(dot, [human('c', 30), reply('d', 40)])
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 100, tools: 100, messages: 79_800 } })
+
+    await h.service.say('go on')
+
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(h.calls).toContain(`say ${dot} go on`)
+    expect(h.calls).not.toContain(`release-dot ${dot}`)
+    expect(logs.filter(line => line.includes('this segment opened after a context-full rollover'))).toEqual([
+      `dsh-dot: rollover skipped for ${dot}: this segment opened after a context-full rollover and is already full after its first turn; in-place compaction continues instead`,
+    ])
+
+    await h.service.onDotIdle(dot)
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(logs.filter(line => line.includes('this segment opened after a context-full rollover'))).toHaveLength(1)
+  })
+
   it('rolls a context-full segment normally when only a later inbound turn fills it', async () => {
     const h = setup()
     const first = await h.service.ensureDot()

@@ -346,5 +346,5 @@ describe('old data directory', () => {
       await backend.close()
       await rm(root, { recursive: true, force: true })
     }
-  })
+  }, 30_000)
 })

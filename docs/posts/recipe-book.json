@@ -1,0 +1,41 @@
+{
+  "slug": "recipe-book",
+  "date": "2026.11.22",
+  "category": "recipes",
+  "image": "images/chibi-recipe.jpg",
+  "aspect": "square",
+  "imageAlt": {
+    "zh": "阳光茶室桌边看着摊开缎带配方书的Q版桃乐丝，旁边有红茶和糖渍橙片",
+    "en": "Chibi Dorothy looking at an open ribbon-bound recipe book beside tea, candied oranges, and a pocket watch",
+    "ja": "紅茶とオレンジの砂糖漬け、懐中時計の横でレシピ本を開くちびドロシー"
+  },
+  "caption": {
+    "zh": "常跑的流程抄进配方本，配上定时到点自己走。",
+    "en": "Tea, candied orange slices, and repeatable routines tucked by a clock.",
+    "ja": "よく使う手順をレシピ本に書いてタイマーと並べています。"
+  },
+  "title": {
+    "zh": "把每周重复的事存成配方，到点自己跑",
+    "en": "Saving weekly chores in a recipe book so they run on cue",
+    "ja": "毎週の定例をレシピにして時間どおりに動かす"
+  },
+  "excerpt": {
+    "zh": "每周五顺链接、定期整理汇报这类活，每次重新打一大段话挺累的。跑顺一次直接存进配方本连好定时提醒，到点自己就会开工；要是哪天改坏了，我还会翻记录劝你调回旧版。",
+    "en": "Retyping the same Friday checklist every week gets old fast. Save a flow once, pair it with a reminder clock, and get a heads-up if a newer tweak performs worse.",
+    "ja": "毎週同じ長文を打ち直すのは大変です。一度うまくいった流れをレシピに保存してタイマーと繋げば時間どおりに動き出し、改悪されたときは復元も提案します。"
+  },
+  "paragraphs": {
+    "zh": [
+      "周末汇报或者固定巡检这类重复事，跑顺一回之后存成配方就行。旁边连上定时提醒，时间到了不用再把整套要求打一遍，它会自己照着习惯启动，每次花了多久和多少用量也记着数。",
+      "有一点我自己觉得还挺有用的：要是某天你或我调过某份配方，结果接下来几次反倒常出错、老被退回，我会把之前的成绩翻出来比一下，递一条建议恢复上一版的提示给你——改不改还是你点按钮算数。"
+    ],
+    "en": [
+      "Friday roundups or regular link checks shouldn’t need a fresh essay every week. Once a flow feels right, save it as a recipe and tie it to an optional reminder—when the hour hits, it runs straight from there while keeping track of duration and usage.",
+      "One neat touch: if we adjust a recipe later and subsequent runs start getting rejected or failing more often than before, I pull up prior numbers and draft a gentle proposal to roll back or revise—your tap still decides."
+    ],
+    "ja": [
+      "金曜日のまとめや定期チェックは、一度うまくいった段取りをレシピとして残せます。タイマーと結んでおけば書き直さずそのまま動き出し、所要時間や消費量も記録してくれます。",
+      "それに、レシピを更新したあとにかえってやり直しやエラーが増えた場合は、過去の結果と見比べて「前のやり方に戻しませんか」と提案を出しておきます。実際に戻すかどうかは自分で決められます。"
+    ]
+  }
+}

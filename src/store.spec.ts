@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { DEFAULT_SETTINGS } from './contracts.ts'
-import { reasonBeforeDelivery } from './segments.ts'
+import { COGNITION_HISTORY_MAX, DEFAULT_SETTINGS, type CognitionEntry } from './contracts.ts'
+import type { DotCardRecord } from './card-state.ts'
+import { MAX_PAST_SEGMENTS, reasonBeforeDelivery } from './segments.ts'
 import { parseSettingProposal, STATE_KEY } from './storage.ts'
-import { DotStore, type DotDomainHandle } from './store.ts'
+import { DotStore, MAX_STORED_CARDS, type DotDomainHandle } from './store.ts'
 
-function fakeDomain(seed: Record<string, Record<string, unknown>> = {}) {
+function fakeDomain(seed: Record<string, Record<string, unknown>> = {}, options: { failPut?: (table: string, key: string) => boolean } = {}) {
   const tables: Record<string, Map<string, unknown>> = {
     state: new Map(Object.entries(seed.state ?? {})),
+    cards: new Map(Object.entries(seed.cards ?? {})),
+    past_segments: new Map(Object.entries(seed.past_segments ?? {})),
+    cognition: new Map(Object.entries(seed.cognition ?? {})),
+    cognition_history: new Map(Object.entries(seed.cognition_history ?? {})),
     tasks: new Map(Object.entries(seed.tasks ?? {})),
     tickets: new Map(Object.entries(seed.tickets ?? {})),
     schedules: new Map(Object.entries(seed.schedules ?? {})),
@@ -29,7 +34,11 @@ function fakeDomain(seed: Record<string, Record<string, unknown>> = {}) {
     table: name => ({
       entries: () => tables[name]!.entries(),
       get: key => tables[name]!.get(key),
-      put: async (key, value) => { puts.push(`${name}:${key}`); tables[name]!.set(key, value) },
+      put: async (key, value) => {
+        if (options.failPut?.(name, key)) throw new Error(`injected put failure: ${name}:${key}`)
+        puts.push(`${name}:${key}`)
+        tables[name]!.set(key, value)
+      },
       delete: async key => { puts.push(`${name}:-${key}`); return tables[name]!.delete(key) },
       update: async (key, recipe) => {
         const rows = tables[name]!
@@ -53,6 +62,23 @@ function unknownState(): Error {
   const error = new Error('durable outcome unknown')
   ;(error as { code?: string }).code = 'unknown-state'
   return error
+}
+
+function card(number: number, over: Partial<DotCardRecord> = {}): DotCardRecord {
+  return {
+    id: `dot-card-${number}`,
+    number,
+    sessionId: 'dot-1',
+    callId: `call-${number}`,
+    title: `Card ${number}`,
+    view: { type: 'options' as const, id: 'choice', options: [{ label: 'A' }] },
+    expired: false,
+    ...over,
+  }
+}
+
+function cognitionEntry(id: string, text: string, at = 1): CognitionEntry {
+  return { id, text, createdAt: at, updatedAt: at, seenAt: at }
 }
 
 
@@ -511,9 +537,10 @@ describe('DotStore agreements and cognition', () => {
     expect(row.agreementsUndo).toBeUndefined()
     expect(row.cognition).toBeUndefined()
     expect(row.cognitionHistory).toBeUndefined()
+    for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) expect(row).not.toHaveProperty(key)
     expect((row.agreementEntries as { id: string }[]).map(entry => entry.id)).toEqual(['a1', 'a2', 'a3', 'a4'])
     expect((row.agreementEntriesUndo as { id: string }[]).map(entry => entry.id)).toEqual(['a5'])
-    expect(row.cognitionEntryHistory).toHaveLength(2)
+    expect(tables.cognition_history!.size).toBe(2)
     // Migration seeds the id counters above every entry it handed out.
     expect(row.knowledgeIdSeq).toEqual({ a: 5, c: 8 })
     expect(new DotStore(domain).cognitionEntries.map(entry => entry.text)).toEqual(['old idea', 'older idea', '旧条目  双空格'])
@@ -587,6 +614,362 @@ describe('DotStore agreements and cognition', () => {
     expect(store.nextKnowledgeId('c')).toBe('c10')
   })
 
+})
+
+
+describe('DotStore split row writes', () => {
+  const segment = (sessionId: string, startedAt: number) => ({ sessionId, startedAt, persona: 'p' })
+
+  it('keeps ordinary conversation writes to the small state row', async () => {
+    const cardSeed = Object.fromEntries(Array.from({ length: MAX_STORED_CARDS }, (_, index) => {
+      const row = card(index + 1, { expired: true })
+      return [row.id, row]
+    }))
+    const pastSeed = Object.fromEntries(Array.from({ length: MAX_PAST_SEGMENTS }, (_, index) => [
+      `past-${index}`,
+      { sessionId: `past-${index}`, startedAt: index * 10, endedAt: index * 10 + 5 },
+    ]))
+    const historySeed = Object.fromEntries(Array.from({ length: COGNITION_HISTORY_MAX }, (_, index) => {
+      const at = index + 1
+      return [String(at), { at, entries: [cognitionEntry(`c${at}`, `version ${at}`, at)] }]
+    }))
+    const { domain, tables, puts } = fakeDomain({
+      state: { [STATE_KEY]: { dotSessionId: 'dot-live', cardSequence: MAX_STORED_CARDS, knowledgeIdSeq: { a: 0, c: COGNITION_HISTORY_MAX + 1 } } },
+      cards: cardSeed,
+      past_segments: pastSeed,
+      cognition: { current: { entries: [cognitionEntry(`c${COGNITION_HISTORY_MAX + 1}`, 'live', 20)] } },
+      cognition_history: historySeed,
+    })
+    const store = new DotStore(domain)
+    expect(store.cards).toHaveLength(MAX_STORED_CARDS)
+    expect(store.pastSegments).toHaveLength(MAX_PAST_SEGMENTS)
+    expect(store.cognitionEntryHistory).toHaveLength(COGNITION_HISTORY_MAX)
+    await store.flush()
+    puts.length = 0
+
+    await store.noteConversation(123)
+
+    expect(puts).toEqual(['state:current'])
+    const row = tables.state!.get(STATE_KEY) as Record<string, unknown>
+    for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) expect(row).not.toHaveProperty(key)
+  })
+
+  it('addCard writes only changed card rows before state and deletes pruned rows', async () => {
+    const { domain, puts } = fakeDomain()
+    const store = new DotStore(domain)
+    await store.addCard(card(1))
+    puts.length = 0
+
+    await store.addCard(card(2))
+
+    expect(puts).toEqual(['cards:dot-card-1', 'cards:dot-card-2', 'state:current'])
+    for (let number = 3; number <= MAX_STORED_CARDS; number++) await store.addCard(card(number))
+    puts.length = 0
+
+    await store.addCard(card(MAX_STORED_CARDS + 1))
+
+    expect(puts).toEqual([
+      `cards:dot-card-${MAX_STORED_CARDS}`,
+      `cards:dot-card-${MAX_STORED_CARDS + 1}`,
+      'state:current',
+      'cards:-dot-card-1',
+    ])
+  })
+
+  it('setCardAnswer writes exactly one card row', async () => {
+    const { domain, puts } = fakeDomain()
+    const store = new DotStore(domain)
+    await store.addCard(card(1))
+    puts.length = 0
+
+    await store.setCardAnswer('dot-card-1', { id: 'dot-card-1', action: 'choice', values: { choice: 'A' } })
+
+    expect(puts).toEqual(['cards:dot-card-1'])
+  })
+
+  it('beginSegment writes the past row before state and deletes rows past the cap', async () => {
+    const { domain, puts } = fakeDomain()
+    const store = new DotStore(domain)
+    await store.beginSegment(segment('dot-1', 1))
+    puts.length = 0
+
+    await store.beginSegment(segment('dot-2', 2))
+
+    expect(puts).toEqual(['past_segments:dot-1', 'state:current'])
+
+    const capped = fakeDomain()
+    const cappedStore = new DotStore(capped.domain)
+    await cappedStore.beginSegment(segment('s0', 0))
+    for (let index = 1; index <= MAX_PAST_SEGMENTS; index++) {
+      await cappedStore.beginSegment(segment(`s${index}`, index))
+    }
+    capped.puts.length = 0
+
+    await cappedStore.beginSegment(segment(`s${MAX_PAST_SEGMENTS + 1}`, MAX_PAST_SEGMENTS + 1))
+
+    expect(capped.puts).toEqual([`past_segments:s${MAX_PAST_SEGMENTS}`, 'state:current', 'past_segments:-s0'])
+  })
+
+  it('setCognitionEntries writes history, cognition, then state, caps versions, and skips history for confirm-only changes', async () => {
+    const { domain, puts } = fakeDomain()
+    const store = new DotStore(domain)
+    let current = cognitionEntry('c1', 'v0', 1)
+    await store.setCognitionEntries([current], 10)
+    expect(puts).toEqual(['cognition_history:10', 'cognition:current', 'state:current'])
+    puts.length = 0
+
+    current = { ...current, text: 'v1', updatedAt: 20, seenAt: 20 }
+    await store.setCognitionEntries([current], 20)
+
+    expect(puts).toEqual(['cognition_history:20', 'cognition:current', 'state:current'])
+
+    let at = 20
+    let version = 1
+    while (store.cognitionEntryHistory.length < COGNITION_HISTORY_MAX) {
+      at += 10
+      version += 1
+      current = { ...current, text: `v${version}`, updatedAt: at, seenAt: at }
+      await store.setCognitionEntries([current], at)
+    }
+    const evicted = store.cognitionEntryHistory.at(-1)!.at
+    puts.length = 0
+    at += 10
+    current = { ...current, text: 'evicting', updatedAt: at, seenAt: at }
+
+    await store.setCognitionEntries([current], at)
+
+    expect(puts).toEqual([`cognition_history:${at}`, 'cognition:current', 'state:current', `cognition_history:-${evicted}`])
+    puts.length = 0
+
+    await store.setCognitionEntries([{ ...current, seenAt: at + 1 }], at + 10)
+
+    expect(puts).toEqual(['cognition:current', 'state:current'])
+  })
+
+  it('reloads split rows in order and restores cognition after reload', async () => {
+    const first = card(1, { expired: true })
+    const second = card(2)
+    const older = { at: 20, entries: [cognitionEntry('c2', 'older', 2)] }
+    const newer = { at: 30, entries: [cognitionEntry('c3', 'newer', 3)] }
+    const { domain } = fakeDomain({
+      state: { [STATE_KEY]: { dotSessionId: 'dot-live', cardSequence: 2, knowledgeIdSeq: { a: 0, c: 4 } } },
+      cards: { 'dot-card-2': second, 'dot-card-1': first },
+      past_segments: {
+        'past-b': { sessionId: 'past-b', startedAt: 8, endedAt: 20 },
+        'past-a': { sessionId: 'past-a', startedAt: 1, endedAt: 10 },
+      },
+      cognition: { current: { entries: [cognitionEntry('c4', 'live', 4)] } },
+      cognition_history: { '20': older, '30': newer },
+    })
+
+    const store = new DotStore(domain)
+
+    expect(store.cards.map(row => row.id)).toEqual(['dot-card-1', 'dot-card-2'])
+    expect(store.pastSegments.map(row => row.sessionId)).toEqual(['past-a', 'past-b'])
+    expect(store.cognitionEntries.map(row => row.text)).toEqual(['live'])
+    expect(store.cognitionEntryHistory.map(row => row.at)).toEqual([30, 20])
+    expect(await store.restoreCognition(20, 40)).toBe(true)
+    expect(store.cognitionEntries.map(row => row.text)).toEqual(['older'])
+  })
+
+  it('migrates all four legacy state keys into tables before writing the stripped state row', async () => {
+    const legacyCard = card(1)
+    const legacyPast = { sessionId: 'past-1', startedAt: 1, endedAt: 2, reason: 'manual' as const }
+    const legacyCognition = [cognitionEntry('c1', 'live', 1)]
+    const legacyHistory = [{ at: 7, entries: [cognitionEntry('c2', 'old', 2)] }]
+    const { domain, tables, puts } = fakeDomain({
+      state: { [STATE_KEY]: {
+        dotSessionId: 'dot-live',
+        cardSequence: 1,
+        knowledgeIdSeq: { a: 0, c: 2 },
+        cards: [legacyCard],
+        pastSegments: [legacyPast],
+        cognitionEntries: legacyCognition,
+        cognitionEntryHistory: legacyHistory,
+      } },
+      cards: { stale: card(99, { id: 'stale' }) },
+    })
+
+    const store = new DotStore(domain)
+    await store.flush()
+
+    expect(puts).toEqual([
+      'cards:dot-card-1',
+      'past_segments:past-1',
+      'cognition:current',
+      'cognition_history:7',
+      'cards:-stale',
+      'state:current',
+    ])
+    expect(tables.cards!.has('stale')).toBe(false)
+    expect(tables.cards!.get('dot-card-1')).toMatchObject({ number: 1 })
+    expect(tables.past_segments!.get('past-1')).toMatchObject({ endedAt: 2 })
+    expect(tables.cognition!.get('current')).toEqual({ entries: legacyCognition })
+    expect(tables.cognition_history!.get('7')).toEqual(legacyHistory[0])
+    const row = tables.state!.get(STATE_KEY) as Record<string, unknown>
+    for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) expect(row).not.toHaveProperty(key)
+  })
+
+  it('keeps legacy state keys authoritative when a migration row copy fails', async () => {
+    const legacyCard = card(1)
+    const legacyPast = { sessionId: 'past-1', startedAt: 1, endedAt: 2, reason: 'manual' as const }
+    const legacyCognition = [cognitionEntry('c1', 'live', 1)]
+    const legacyHistory = [{ at: 7, entries: [cognitionEntry('c2', 'old', 2)] }]
+    let failCognition = true
+    const { domain, tables } = fakeDomain({
+      state: { [STATE_KEY]: {
+        dotSessionId: 'dot-live',
+        cardSequence: 1,
+        knowledgeIdSeq: { a: 0, c: 2 },
+        cards: [legacyCard],
+        pastSegments: [legacyPast],
+        cognitionEntries: legacyCognition,
+        cognitionEntryHistory: legacyHistory,
+      } },
+    }, { failPut: (table, key) => failCognition && table === 'cognition' && key === STATE_KEY })
+
+    const store = new DotStore(domain)
+    await store.flush()
+
+    expect(tables.cognition!.has(STATE_KEY)).toBe(false)
+    let row = tables.state!.get(STATE_KEY) as Record<string, unknown>
+    for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) expect(row).toHaveProperty(key)
+
+    await store.noteConversation(123)
+
+    row = tables.state!.get(STATE_KEY) as Record<string, unknown>
+    expect(row.lastConversationAt).toBe(123)
+    for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) expect(row).toHaveProperty(key)
+
+    failCognition = false
+    const recovered = new DotStore(domain)
+    await recovered.flush()
+
+    row = tables.state!.get(STATE_KEY) as Record<string, unknown>
+    for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) expect(row).not.toHaveProperty(key)
+    expect(recovered.cards.map(entry => entry.id)).toEqual(['dot-card-1'])
+    expect(recovered.pastSegments.map(entry => entry.sessionId)).toEqual(['past-1'])
+    expect(recovered.cognitionEntries).toEqual(legacyCognition)
+    expect(recovered.cognitionEntryHistory).toEqual(legacyHistory)
+    expect(tables.cognition!.get(STATE_KEY)).toEqual({ entries: legacyCognition })
+  })
+
+  it('keeps the legacy state row current for split-only writes while migration is pending', async () => {
+    const legacyCard = card(1)
+    const legacyCognition = [cognitionEntry('c1', 'live', 1)]
+    let failCognition = true
+    const { domain, tables, puts } = fakeDomain({
+      state: { [STATE_KEY]: {
+        dotSessionId: 'dot-live',
+        cardSequence: 1,
+        knowledgeIdSeq: { a: 0, c: 1 },
+        cards: [legacyCard],
+        cognitionEntries: legacyCognition,
+      } },
+    }, { failPut: (table, key) => failCognition && table === 'cognition' && key === STATE_KEY })
+
+    const store = new DotStore(domain)
+    await store.flush()
+    expect(tables.cognition!.has(STATE_KEY)).toBe(false)
+    puts.length = 0
+    const answer = { id: 'dot-card-1', action: 'choice', values: { choice: 'A' } }
+
+    await store.setCardAnswer('dot-card-1', answer)
+
+    expect(puts).toEqual(['cards:dot-card-1', 'state:current'])
+    const pendingRow = tables.state!.get(STATE_KEY) as { cards?: Partial<DotCardRecord>[] }
+    expect(pendingRow.cards?.[0]?.answer).toEqual(answer)
+
+    failCognition = false
+    const recovered = new DotStore(domain)
+    await recovered.flush()
+
+    expect(recovered.cards[0]?.answer).toEqual(answer)
+    const strippedRow = tables.state!.get(STATE_KEY) as Record<string, unknown>
+    for (const key of ['cards', 'pastSegments', 'cognitionEntries', 'cognitionEntryHistory']) expect(strippedRow).not.toHaveProperty(key)
+  })
+
+  it('aborts a capped cognition edit before current, state, or eviction when the history put fails', async () => {
+    const live = [cognitionEntry(`c${COGNITION_HISTORY_MAX + 1}`, 'pre-edit', 20)]
+    const historySeed = Object.fromEntries(Array.from({ length: COGNITION_HISTORY_MAX }, (_, index) => {
+      const at = index + 1
+      return [String(at), { at, entries: [cognitionEntry(`c${at}`, `version ${at}`, at)] }]
+    }))
+    const { domain, tables, puts } = fakeDomain({
+      state: { [STATE_KEY]: { dotSessionId: 'dot-live', knowledgeIdSeq: { a: 0, c: COGNITION_HISTORY_MAX + 1 } } },
+      cognition: { current: { entries: live } },
+      cognition_history: historySeed,
+    }, { failPut: (table, key) => table === 'cognition_history' && key === '100' })
+    const store = new DotStore(domain)
+    await store.flush()
+    puts.length = 0
+    const edited = { ...live[0]!, text: 'post-edit', updatedAt: 100, seenAt: 100 }
+
+    await expect(store.setCognitionEntries([edited], 100)).rejects.toThrow('injected put failure')
+
+    expect(puts).toEqual([])
+    expect(tables.cognition!.get(STATE_KEY)).toEqual({ entries: live })
+    expect(tables.cognition_history!.size).toBe(COGNITION_HISTORY_MAX)
+    expect(tables.cognition_history!.has('1')).toBe(true)
+    const reloaded = new DotStore(domain)
+    expect(reloaded.cognitionEntries).toEqual(live)
+    expect(reloaded.cognitionEntryHistory).toHaveLength(COGNITION_HISTORY_MAX)
+  })
+
+  it('aborts beginSegment before the state row when the past-segment put fails', async () => {
+    const { domain, tables, puts } = fakeDomain({}, {
+      failPut: (table, key) => table === 'past_segments' && key === 'dot-1',
+    })
+    const store = new DotStore(domain)
+    await store.beginSegment(segment('dot-1', 1))
+    puts.length = 0
+
+    await expect(store.beginSegment(segment('dot-2', 2))).rejects.toThrow('injected put failure')
+
+    expect(puts).toEqual([])
+    expect(tables.past_segments!.has('dot-1')).toBe(false)
+    expect((tables.state!.get(STATE_KEY) as { dotSessionId?: string }).dotSessionId).toBe('dot-1')
+    expect(new DotStore(domain).dotSessionId).toBe('dot-1')
+  })
+
+  it('lifts the cognition counter over table rows and hides a past row for the live session', () => {
+    const { domain } = fakeDomain({
+      state: { [STATE_KEY]: { dotSessionId: 'dot-live', knowledgeIdSeq: { a: 0, c: 3 } } },
+      cognition: { current: { entries: [cognitionEntry('c2', 'live', 2)] } },
+      cognition_history: { '5': { at: 5, entries: [cognitionEntry('c7', 'past', 1)] } },
+      past_segments: {
+        'dot-live': { sessionId: 'dot-live', startedAt: 1, endedAt: 2 },
+        'past-ok': { sessionId: 'past-ok', startedAt: 3, endedAt: 4 },
+      },
+    })
+
+    const store = new DotStore(domain)
+
+    expect(store.nextKnowledgeId('c')).toBe('c8')
+    expect(store.pastSegments.map(row => row.sessionId)).toEqual(['past-ok'])
+  })
+
+  it('factoryReset empties the split tables', async () => {
+    const { domain, tables } = fakeDomain({
+      state: { [STATE_KEY]: { dotSessionId: 'dot-live', knowledgeIdSeq: { a: 0, c: 1 } } },
+      cards: { 'dot-card-1': card(1) },
+      past_segments: { 'past-1': { sessionId: 'past-1', startedAt: 1, endedAt: 2 } },
+      cognition: { current: { entries: [cognitionEntry('c1', 'live', 1)] } },
+      cognition_history: { '1': { at: 1, entries: [] } },
+    })
+    const store = new DotStore(domain)
+
+    await store.factoryReset(10)
+
+    expect(tables.cards!.size).toBe(0)
+    expect(tables.past_segments!.size).toBe(0)
+    expect(tables.cognition!.size).toBe(0)
+    expect(tables.cognition_history!.size).toBe(0)
+    expect(store.cards).toEqual([])
+    expect(store.pastSegments).toEqual([])
+    expect(store.cognitionEntries).toEqual([])
+    expect(store.cognitionEntryHistory).toEqual([])
+  })
 })
 
 

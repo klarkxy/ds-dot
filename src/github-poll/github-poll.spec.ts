@@ -47,7 +47,7 @@ import {
 } from './index.ts'
 
 function memoryDomain(): { domain: DotDomainHandle; tables: Record<string, Map<string, unknown>>; puts: string[] } {
-  const names = ['state', 'tasks', 'schedules', 'proposals', 'recipes', 'links', 'recipe_proposals', 'changes', 'inputs', 'runs', 'verifications', 'peers', 'inbox', 'github_poll', 'watchdog']
+  const names = ['state', 'cards', 'past_segments', 'cognition', 'cognition_history', 'tasks', 'schedules', 'proposals', 'recipes', 'links', 'recipe_proposals', 'changes', 'inputs', 'runs', 'verifications', 'peers', 'inbox', 'github_poll', 'watchdog']
   const tables: Record<string, Map<string, unknown>> = {}
   for (const name of names) tables[name] = new Map()
   const puts: string[] = []

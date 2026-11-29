@@ -346,7 +346,8 @@ describe('dot-worker preset definition', () => {
 
   function createApplyTestContext(overrides?: { readonly sessionController?: unknown }) {
     const tables: Record<string, Map<string, unknown>> = {
-      state: new Map(), tasks: new Map(), tickets: new Map(), schedules: new Map(),
+      state: new Map(), cards: new Map(), past_segments: new Map(), cognition: new Map(), cognition_history: new Map(),
+      tasks: new Map(), tickets: new Map(), schedules: new Map(),
       recipes: new Map(), recipe_proposals: new Map(), proposals: new Map(),
       changes: new Map(), inputs: new Map(), runs: new Map(), verifications: new Map(),
       peers: new Map(), inbox: new Map(), links: new Map(), github_poll: new Map(), watchdog: new Map(),

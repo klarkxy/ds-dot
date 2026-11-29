@@ -13,24 +13,32 @@ import { InboxLedger, memoryInboxTable } from './inbox.ts'
 import { DotService } from './service.ts'
 import { parseInboxRecord } from './storage.ts'
 import { DotStore, type DotDomainHandle } from './store.ts'
+import { makeTaskLink } from './links.ts'
 
 function memoryDomain() {
   const names = ['state', 'tasks', 'tickets', 'schedules', 'proposals', 'recipes', 'links', 'recipe_proposals', 'changes', 'inputs', 'runs', 'verifications', 'peers', 'inbox']
   const tables: Record<string, Map<string, unknown>> = {}
   for (const name of names) tables[name] = new Map()
+  const handles = new Map<string, ReturnType<DotDomainHandle['table']>>()
   const domain: DotDomainHandle = {
-    table: name => ({
-      entries: () => tables[name]!.entries(),
-      get: key => tables[name]!.get(key),
-      put: async (key, value) => { tables[name]!.set(key, value) },
-      delete: async key => tables[name]!.delete(key),
-      update: async (key, recipe) => {
-        const rows = tables[name]!
-        const next = recipe(rows.get(key))
-        rows.set(key, next)
-        return next
-      },
-    }),
+    table: name => {
+      const cached = handles.get(name)
+      if (cached) return cached
+      const handle = {
+        entries: () => tables[name]!.entries(),
+        get: key => tables[name]!.get(key),
+        put: async (key, value) => { tables[name]!.set(key, value) },
+        delete: async key => tables[name]!.delete(key),
+        update: async (key, recipe) => {
+          const rows = tables[name]!
+          const next = recipe(rows.get(key))
+          rows.set(key, next)
+          return next
+        },
+      } as ReturnType<DotDomainHandle['table']>
+      handles.set(name, handle)
+      return handle
+    },
     close: async () => {},
   }
   return domain
@@ -401,6 +409,76 @@ describe('dot inbox', () => {
       expect(result.archiveFailed).toEqual([])
       expect(h.inbox.list()).toEqual([])
       expect([...domain.table('inbox').entries()]).toEqual([])
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps same-subject CI rows from different forks separate while coalescing identical head metadata', async () => {
+    const ledger = new InboxLedger(memoryInboxTable(), parseInboxRecord)
+    const ci = (deliveryId: string, headRepo: string | undefined, title: string) => event({
+      deliveryId, type: 'workflow_run.completed', subject: 'acme/widgets:workflow:CI@feature/x',
+      title, summary: title, ...(headRepo ? { headRepo } : {}),
+    })
+    expect(await ledger.submit(ci('f1-a', 'fork-one/widgets', 'fork one first'), 1)).toMatchObject({ result: 'stored' })
+    expect(await ledger.submit(ci('f1-b', 'fork-one/widgets', 'fork one latest'), 2)).toMatchObject({ result: 'merged' })
+    expect(await ledger.submit(ci('f2-a', 'fork-two/widgets', 'fork two'), 3)).toMatchObject({ result: 'stored' })
+    expect(await ledger.submit(ci('unknown-a', undefined, 'unknown fork'), 4)).toMatchObject({ result: 'stored' })
+    const rows = ledger.list()
+    expect(rows).toHaveLength(3)
+    expect(rows.find(row => row.headRepo === 'fork-one/widgets')).toMatchObject({ title: 'fork one latest', count: 2 })
+    expect(rows.find(row => row.headRepo === 'fork-two/widgets')).toMatchObject({ title: 'fork two', count: 1 })
+    expect(rows.find(row => row.headRepo === undefined)).toMatchObject({ title: 'unknown fork', count: 1 })
+  })
+
+  it('retains the latest pull_request lifecycle state and head metadata across a coalesced comment', async () => {
+    const ledger = new InboxLedger(memoryInboxTable(), parseInboxRecord)
+    const head = { headRef: 'feature/x', headRepo: 'fork-one/widgets' }
+    const merged = event({
+      deliveryId: 'merge', type: 'pull_request.merged', title: 'Merged', receivedAt: 200,
+      pullRequestState: { state: 'merged', at: 200, type: 'pull_request.merged' }, ...head,
+    })
+    const comment = event({
+      deliveryId: 'comment', type: 'issue_comment.created', title: 'Later comment', summary: 'comment body', receivedAt: 300, ...head,
+    })
+    await ledger.submit(merged, 200)
+    expect(await ledger.submit(comment, 300)).toMatchObject({ result: 'merged' })
+    const row = ledger.list()[0]!
+    expect(row).toMatchObject({
+      type: 'issue_comment.created', title: 'Later comment', summary: 'comment body', receivedAt: 300,
+      headRef: 'feature/x', headRepo: 'fork-one/widgets',
+      pullRequestState: { state: 'merged', at: 200, type: 'pull_request.merged' }, count: 2,
+    })
+  })
+
+  it('retries links-before-inbox after an inbox write failure without duplicating the link event', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-inbox-write-retry-'))
+    const domain = memoryDomain()
+    const h = harness(domain, home)
+    try {
+      await h.store.setSettings({ ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0 })
+      const change = await h.service.createWorkChange({ title: 'Ship it', cwd: home, goal: 'g', at: 1 })
+      await h.store.putLink({ ...makeTaskLink(change.id, { repo: 'acme/widgets', branch: 'feature/x' }, 'dot', 1), headRepo: 'fork-one/widgets' })
+      const table = domain.table('inbox') as { put: (key: string, value: unknown) => Promise<void> }
+      const put = table.put.bind(table)
+      let fail = true
+      table.put = async (key, value) => {
+        if (fail) throw new Error('inbox table offline')
+        return put(key, value)
+      }
+      const input = event({
+        deliveryId: 'ci-retry', type: 'workflow_run.completed', subject: 'acme/widgets:workflow:CI@feature/x',
+        title: 'CI failure', summary: 'conclusion failure', headRepo: 'fork-one/widgets', receivedAt: 500,
+      })
+      await expect(h.service.submitInbox(input)).rejects.toThrow(/inbox table offline/)
+      expect(h.inbox.list()).toHaveLength(0)
+      expect(h.store.linksFor(change.id)[0]!.lastEvent).toMatchObject({ type: 'workflow_run.completed', count: 1, at: 500 })
+      fail = false
+      expect(await h.service.submitInbox(input)).toBe('stored')
+      expect(h.inbox.list()).toHaveLength(1)
+      const link = h.store.linksFor(change.id)[0]!
+      expect(link).toMatchObject({ branch: 'feature/x', headRepo: 'fork-one/widgets' })
+      expect(link.lastEvent).toMatchObject({ type: 'workflow_run.completed', count: 1, at: 500 })
     } finally {
       rmSync(home, { recursive: true, force: true })
     }

@@ -3928,6 +3928,57 @@ describe('task links', () => {
     await h.service.dispose()
   })
 
+  it('backfills a merged state retained through a later coalesced comment', async () => {
+    const h = setup()
+    const change = await h.service.createWorkChange({ title: 'Ship it', cwd: '/repo', goal: 'g', at: 1 })
+    const head = { headRef: 'feature/x', headRepo: 'fork-one/widgets' }
+    await h.service.submitInbox(inboxEvent({
+      deliveryId: 'merge-200', type: 'pull_request.merged', subject: 'acme/widgets#12', title: 'Merged', receivedAt: 200,
+      pullRequestState: { state: 'merged', at: 200, type: 'pull_request.merged' }, ...head,
+    }))
+    await h.service.submitInbox(inboxEvent({
+      deliveryId: 'comment-300', type: 'issue_comment.created', subject: 'acme/widgets#12', title: 'Later comment', summary: 'comment', receivedAt: 300, ...head,
+    }))
+    await h.service.manageTask({ action: 'link', task_id: change.id, ref: 'acme/widgets#12' })
+    const link = h.store.linksFor(change.id)[0]!
+    expect(link.state).toBe('merged')
+    expect(link.lastEvent).toMatchObject({ type: 'issue_comment.created', title: 'Later comment', at: 300 })
+    await h.service.dispose()
+  })
+
+  it('backfills stored CI chronologically so the newer event wins regardless of insertion order', async () => {
+    const h = setup()
+    const change = await h.service.createWorkChange({ title: 'Ship it', cwd: '/repo', goal: 'g', at: 1 })
+    await h.service.submitInbox(inboxEvent({ deliveryId: 'ci-newer', subject: 'acme/widgets:workflow:ci-new@feature/x', title: 'Newer CI', receivedAt: 300 }))
+    await h.service.submitInbox(inboxEvent({ deliveryId: 'ci-older', subject: 'acme/widgets:workflow:ci-old@feature/x', title: 'Older CI', receivedAt: 200 }))
+    await h.service.manageTask({ action: 'link', task_id: change.id, ref: 'acme/widgets@feature/x' })
+    expect(h.store.linksFor(change.id)[0]!.lastEvent).toMatchObject({ title: 'Newer CI', at: 300 })
+    await h.service.dispose()
+  })
+
+  it('backfills same-branch CI rows from different forks to the matching numbered PR link', async () => {
+    const h = setup()
+    const first = await h.service.createWorkChange({ title: 'One', cwd: '/repo', goal: 'g', at: 1 })
+    const second = await h.service.createWorkChange({ title: 'Two', cwd: '/repo', goal: 'g', at: 2 })
+    const pr = (n: number, fork: string, at: number) => inboxEvent({
+      deliveryId: `pr-${n}`, type: 'pull_request.opened', subject: `acme/widgets#${n}`, title: `PR ${n}`,
+      headRef: 'feature/x', headRepo: fork, receivedAt: at,
+    })
+    const ci = (fork: string, title: string, at: number) => inboxEvent({
+      deliveryId: `ci-${title}`, title, summary: title, headRepo: fork, receivedAt: at,
+    })
+    // Deliberately insert out of chronological order; backfill must sort it.
+    await h.service.submitInbox(ci('fork-two/widgets', 'CI two', 140))
+    await h.service.submitInbox(pr(13, 'fork-two/widgets', 110))
+    await h.service.submitInbox(ci('fork-one/widgets', 'CI one', 130))
+    await h.service.submitInbox(pr(12, 'fork-one/widgets', 100))
+    await h.service.manageTask({ action: 'link', task_id: first.id, ref: 'acme/widgets#12' })
+    await h.service.manageTask({ action: 'link', task_id: second.id, ref: 'acme/widgets#13' })
+    expect(h.store.linksFor(first.id)[0]!.lastEvent?.title).toBe('CI one')
+    expect(h.store.linksFor(second.id)[0]!.lastEvent?.title).toBe('CI two')
+    await h.service.dispose()
+  })
+
   it('a failing links table throws before the record exists so a retry redoes both', async () => {
     const h = setup()
     const change = await h.service.createWorkChange({ title: 'Ship it', cwd: '/repo', goal: 'g', at: 1 })

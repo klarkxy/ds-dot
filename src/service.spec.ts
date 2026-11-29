@@ -194,7 +194,7 @@ function fakeHost() {
   }
 }
 
-function setup(settings?: Partial<DotSettings>, trace?: { info: (event: string, message: string, context?: Record<string, unknown>) => boolean; debug: (event: string, message: string, context?: Record<string, unknown>) => boolean; warn: (event: string, message: string, error?: unknown, context?: Record<string, unknown>) => boolean }, homeDir = join(tmpdir(), 'dsh-dot-spec'), extra: { pluginManager?: () => unknown; git?: typeof runGit; capabilities?: unknown; cognitionPromptEntries?: number; selfInstall?: { readonly root: string; readonly mode: 'linked' | 'installed' }; selfBuild?: (root: string, signal?: AbortSignal) => Promise<{ readonly ok: boolean; readonly output: string }>; get?: (name: string) => unknown; backgroundLimitMs?: number } = {}) {
+function setup(settings?: Partial<DotSettings>, trace?: { info: (event: string, message: string, context?: Record<string, unknown>) => boolean; debug: (event: string, message: string, context?: Record<string, unknown>) => boolean; warn: (event: string, message: string, error?: unknown, context?: Record<string, unknown>) => boolean }, homeDir = join(tmpdir(), 'dsh-dot-spec'), extra: { pluginManager?: () => unknown; git?: typeof runGit; capabilities?: unknown; cognitionPromptEntries?: number; selfInstall?: { readonly root: string; readonly mode: 'linked' | 'installed' }; selfBuild?: (root: string, signal?: AbortSignal) => Promise<{ readonly ok: boolean; readonly output: string }>; get?: (name: string) => unknown; backgroundLimitMs?: number; credentials?: { describe?(ref: string): Promise<{ readonly configured: boolean; readonly masked?: string } | undefined>; unset?(ref: string): Promise<unknown> }; log?: (message: string) => void } = {}) {
   const fake = fakeHost()
   const clock = manualTimer()
   const store = new DotStore(undefined)
@@ -205,7 +205,7 @@ function setup(settings?: Partial<DotSettings>, trace?: { info: (event: string, 
   // A fresh install defaults to tracked; see DEFAULT_SETTINGS.
   void store.setSettings({ ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0, autoUpdate: false, scope: 'all', ...settings })
   let at = 1000
-  const service = new DotService({ host: fake.host, store, homeDir, approvalGraceMs: 0, timer: clock.timer, now: () => at, ...(trace ? { trace } : {}), ...(extra.pluginManager ? { pluginManager: extra.pluginManager } : {}), ...(extra.git ? { git: extra.git } : {}), ...(extra.capabilities !== undefined ? { capabilities: extra.capabilities as never } : {}), ...(extra.cognitionPromptEntries !== undefined ? { cognitionPromptEntries: extra.cognitionPromptEntries } : {}), ...(extra.selfInstall ? { selfInstall: extra.selfInstall } : {}), ...(extra.selfBuild ? { selfBuild: extra.selfBuild } : {}), ...(extra.get ? { get: extra.get } : {}), ...(extra.backgroundLimitMs !== undefined ? { backgroundLimitMs: extra.backgroundLimitMs } : {}) })
+  const service = new DotService({ host: fake.host, store, homeDir, approvalGraceMs: 0, timer: clock.timer, now: () => at, ...(trace ? { trace } : {}), ...(extra.pluginManager ? { pluginManager: extra.pluginManager } : {}), ...(extra.git ? { git: extra.git } : {}), ...(extra.capabilities !== undefined ? { capabilities: extra.capabilities as never } : {}), ...(extra.cognitionPromptEntries !== undefined ? { cognitionPromptEntries: extra.cognitionPromptEntries } : {}), ...(extra.selfInstall ? { selfInstall: extra.selfInstall } : {}), ...(extra.selfBuild ? { selfBuild: extra.selfBuild } : {}), ...(extra.get ? { get: extra.get } : {}), ...(extra.backgroundLimitMs !== undefined ? { backgroundLimitMs: extra.backgroundLimitMs } : {}), ...(extra.credentials ? { credentials: extra.credentials } : {}), ...(extra.log ? { log: extra.log } : {}) })
   return { ...fake, ...clock, store, service, advance: (ms: number) => { at += ms } }
 }
 
@@ -3768,6 +3768,131 @@ describe('factory reset', () => {
     expect(h.store.settings.approvals).toBe(DEFAULT_SETTINGS.approvals)
     expect(h.store.dotSessionId).toBeTruthy()
     expect(h.store.dotSessionId).not.toBe(dot)
+  })
+
+  it('reports MCP credentials the host store refuses to remove instead of dropping them silently', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-creds-'))
+    const logs: string[] = []
+    const unsetCalls: string[] = []
+    const h = setup({
+      mcpServers: {
+        github: { url: 'https://api.githubcopilot.com/mcp/readonly', headers: { Authorization: 'Bearer ${credential:DOT_MCP_GITHUB_TOKEN}' }, enabled: true },
+        slack: { url: 'https://mcp.slack.example/mcp', headers: { Authorization: 'Bearer ${credential:DOT_MCP_SLACK_TOKEN}' }, enabled: true },
+      },
+    }, undefined, home, {
+      credentials: {
+        unset: async ref => {
+          unsetCalls.push(ref)
+          if (ref === 'DOT_MCP_SLACK_TOKEN') throw new Error('host store unavailable')
+        },
+      },
+      log: line => { logs.push(line) },
+    })
+    try {
+      await h.service.ensureDot()
+      const result = await h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+      expect(result.archiveFailed).toEqual([])
+      expect(result.credentialsRetained).toEqual(['DOT_MCP_SLACK_TOKEN'])
+      expect(unsetCalls).toEqual(expect.arrayContaining(['DOT_MCP_GITHUB_TOKEN', 'DOT_MCP_SLACK_TOKEN']))
+      expect(logs.some(line => line.includes('factory reset could not remove MCP credential DOT_MCP_SLACK_TOKEN'))).toBe(true)
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('omits credentialsRetained when every MCP credential leaves the host store', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-creds-ok-'))
+    const unsetCalls: string[] = []
+    const h = setup({
+      mcpServers: {
+        github: { url: 'https://api.githubcopilot.com/mcp/readonly', headers: { Authorization: 'Bearer ${credential:DOT_MCP_GITHUB_TOKEN}' }, enabled: true },
+      },
+    }, undefined, home, {
+      credentials: { unset: async ref => { unsetCalls.push(ref) } },
+    })
+    try {
+      await h.service.ensureDot()
+      const result = await h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+      expect(result.archiveFailed).toEqual([])
+      expect(unsetCalls).toEqual(['DOT_MCP_GITHUB_TOKEN'])
+      expect('credentialsRetained' in result).toBe(false)
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects new MCP credential writes while a factory reset is in progress', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    let releaseTracked: () => void = () => {}
+    const trackedGate = new Promise<void>(resolve => { releaseTracked = resolve })
+    const tracked = h.service.withMcpCredentialWrite(async () => { await trackedGate; return 'write-done' })
+    const reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // The reset has closed the lifecycle gate and is draining on the in-flight write.
+    await expect(h.service.withMcpCredentialWrite(async () => 'late')).rejects.toMatchObject({ code: 'dot/reset-busy' })
+    releaseTracked()
+    expect(await tracked).toBe('write-done')
+    expect((await reset).archiveFailed).toEqual([])
+    await h.service.dispose()
+  })
+
+  it('awaits an in-flight MCP credential write before the reset drops the server tokens', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-write-drain-'))
+    const order: string[] = []
+    const h = setup({
+      mcpServers: {
+        github: { url: 'https://api.githubcopilot.com/mcp/readonly', headers: { Authorization: 'Bearer ${credential:DOT_MCP_GITHUB_TOKEN}' }, enabled: true },
+      },
+    }, undefined, home, {
+      credentials: { unset: async ref => { order.push(`unset:${ref}`) } },
+    })
+    try {
+      await h.service.ensureDot()
+      let releaseWrite: () => void = () => {}
+      const writeGate = new Promise<void>(resolve => { releaseWrite = resolve })
+      const write = h.service.withMcpCredentialWrite(async () => {
+        order.push('write-start')
+        await writeGate
+        order.push('write-end')
+      })
+      const reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(order).toEqual(['write-start'])
+      releaseWrite()
+      await write
+      const result = await reset
+      expect(result.archiveFailed).toEqual([])
+      expect(order).toEqual(['write-start', 'write-end', 'unset:DOT_MCP_GITHUB_TOKEN'])
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps every MCP credential when the host offers no removal capability', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-no-unset-'))
+    const logs: string[] = []
+    const h = setup({
+      mcpServers: {
+        github: { url: 'https://api.githubcopilot.com/mcp/readonly', headers: { Authorization: 'Bearer ${credential:DOT_MCP_GITHUB_TOKEN}' }, enabled: true },
+      },
+    }, undefined, home, {
+      log: line => { logs.push(line) },
+    })
+    try {
+      await h.service.ensureDot()
+      const result = await h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+      expect(result.archiveFailed).toEqual([])
+      expect(result.credentialsRetained).toEqual(['DOT_MCP_GITHUB_TOKEN'])
+      expect(logs.some(line => line.includes('factory reset could not remove MCP credential DOT_MCP_GITHUB_TOKEN: the host credentials service is unavailable'))).toBe(true)
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   it('re-arms the daily update check when the reset restores auto-update', async () => {

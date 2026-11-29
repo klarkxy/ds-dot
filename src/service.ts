@@ -1644,12 +1644,20 @@ export class DotService {
       await this.usagePass
       // Dot-owned MCP tokens leave the host credential store with the servers.
       const mcpRefs = dotOwnedCredentialRefs(Object.values(this.store.settings.mcpServers ?? {}))
+      const credentialsRetained: string[] = []
+      const unsetCredential = this.options.credentials?.unset
+      for (const ref of mcpRefs) {
+        try {
+          if (!unsetCredential) throw new Error('the host credentials service is unavailable')
+          await unsetCredential(ref)
+        } catch (failure) {
+          credentialsRetained.push(ref)
+          this.options.log?.(`dsh-dot: factory reset could not remove MCP credential ${ref}: ${messageOf(failure)}`)
+        }
+      }
       try {
         await this.store.factoryReset(this.now())
         sharedDotMcp().onSettingsChanged?.()
-        for (const ref of mcpRefs) {
-          try { await this.options.credentials?.unset?.(ref) } catch { /* best effort */ }
-        }
       } catch (failure) {
         throw new DotError('dot/reset-incomplete', `Factory reset is incomplete: sessions were archived and artifact files were removed, but clearing Dorothy's records failed (${messageOf(failure)}). Request a new preview to retry the remaining cleanup.`)
       }
@@ -1694,7 +1702,7 @@ export class DotService {
         sessionId,
         data: { archived: archived.length, archiveFailed: archiveFailed.length },
       })
-      return { archived, archiveFailed, sessionId, at: this.now() }
+      return { archived, archiveFailed, sessionId, at: this.now(), ...(credentialsRetained.length > 0 ? { credentialsRetained } : {}) }
     } finally {
       this.usageStopped = false
     }
@@ -4033,6 +4041,9 @@ export class DotService {
     void run.then(() => this.inFlight.delete(run), () => this.inFlight.delete(run))
     return run
   }
+
+  /** MCP credential writes are tracked like any other operation: a reset drains in-flight writes and refuses new ones with `dot/reset-busy`. */
+  withMcpCredentialWrite<T>(work: () => Promise<T>): Promise<T> { return this.track(work) }
 
   private assertOpen(): void {
     if (this.closing) throw new DotError('dot/disposed', 'dot is shutting down')

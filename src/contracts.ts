@@ -823,6 +823,8 @@ export interface FactoryResetResult {
   readonly archiveFailed: readonly { readonly sessionId: string; readonly message: string }[]
   readonly sessionId: string
   readonly at: number
+  /** MCP credential refs the host store refused to remove; the human must remove them manually. */
+  readonly credentialsRetained?: readonly string[]
 }
 
 /** The part of the settings that routes an incoming request. */

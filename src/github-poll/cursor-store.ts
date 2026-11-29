@@ -247,8 +247,8 @@ export class GithubPollCursorStore {
     const prev = this.getRepoState(norm)
     const legacyPoll = mode === 'webhook' && prev?.lastPollDeliveredAt === undefined && prev?.lastMode === 'poll' ? prev?.lastDeliveredAt : undefined
     const legacyWebhook = mode === 'poll' && prev?.lastWebhookDeliveredAt === undefined && prev?.lastMode === 'webhook' ? prev?.lastDeliveredAt : undefined
-    const lastPollDeliveredAt = mode === 'poll' ? Math.max(prev?.lastPollDeliveredAt ?? 0, deliveredAt) : prev?.lastPollDeliveredAt ?? legacyPoll
-    const lastWebhookDeliveredAt = mode === 'webhook' ? Math.max(prev?.lastWebhookDeliveredAt ?? 0, deliveredAt) : prev?.lastWebhookDeliveredAt ?? legacyWebhook
+    const lastPollDeliveredAt = mode === 'poll' ? Math.max(prev?.lastPollDeliveredAt ?? (prev?.lastMode === 'poll' ? prev?.lastDeliveredAt ?? 0 : 0), deliveredAt) : prev?.lastPollDeliveredAt ?? legacyPoll
+    const lastWebhookDeliveredAt = mode === 'webhook' ? Math.max(prev?.lastWebhookDeliveredAt ?? (prev?.lastMode === 'webhook' ? prev?.lastDeliveredAt ?? 0 : 0), deliveredAt) : prev?.lastWebhookDeliveredAt ?? legacyWebhook
     await this.updateRepoState(norm, {
       lastDeliveredAt: Math.max(prev?.lastDeliveredAt ?? 0, lastPollDeliveredAt ?? 0, lastWebhookDeliveredAt ?? 0, deliveredAt),
       lastMode: mode,

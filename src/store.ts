@@ -11,12 +11,12 @@ import { parseSettings } from './settings.ts'
 import type { DotCoreSettingsSnapshot } from './core-settings.ts'
 import { isCopyLocale, type CopyLocale } from './i18n/index.ts'
 import { maxEntrySuffix, sameCognitionContent, sameEntries } from './memory.ts'
-import { STATE_KEY, parseRecipeProposal, parseRecipeRecord, parseScheduleRecord, parseSettingProposal, parseState, parseTask, parseTaskLink, type DotState } from './storage.ts'
+import { STATE_KEY, parseCardRecord, parseCognitionRow, parseCognitionVersion, parsePastSegment, parseRecipeProposal, parseRecipeRecord, parseScheduleRecord, parseSettingProposal, parseState, parseTask, parseTaskLink, type DotState, type StoredState } from './storage.ts'
 import { ownedSessionIds, sessionIsOwned } from './peer.ts'
 import { WorkBook, isUnknownState, type ChangeRecord, type WorkPersist } from './work.ts'
 import { projectWorkIdle, projectWorkLedger } from './work-actions.ts'
 
-type TableName = 'state' | 'tasks' | 'schedules' | 'proposals' | 'changes' | 'inputs' | 'runs' | 'verifications' | 'peers' | 'inbox' | 'recipes' | 'links' | 'recipe_proposals' | 'github_poll' | 'watchdog'
+type TableName = 'state' | 'cards' | 'past_segments' | 'cognition' | 'cognition_history' | 'tasks' | 'schedules' | 'proposals' | 'changes' | 'inputs' | 'runs' | 'verifications' | 'peers' | 'inbox' | 'recipes' | 'links' | 'recipe_proposals' | 'github_poll' | 'watchdog'
 
 export interface DotTable {
   entries(): IterableIterator<[unknown, unknown]>
@@ -31,17 +31,30 @@ export interface DotDomainHandle {
   close(): Promise<void>
 }
 
+type CommitStep = (domain: DotDomainHandle) => Promise<unknown>
+
+interface SplitLoad {
+  readonly migrated: boolean
+  readonly puts: readonly CommitStep[]
+  readonly deletes: readonly CommitStep[]
+}
+
 /** Ledger cap: the oldest archived tasks are forgotten past this size. */
 export const MAX_TASKS = 300
 
 /** Reflection runs remembered for the trajectory list. */
 export const MAX_REFLECTION_RUNS = 30
 
-/** Interactive cards retained in the state row; older settled/expired cards are evicted. */
+/** Interactive cards retained in the cards table; older settled/expired cards are evicted. */
 export const MAX_STORED_CARDS = 100
 
 export class DotStore {
   private state: DotState
+  private cardRows: import('./card-state.ts').DotCardRecord[] = []
+  private pastRows: PastSegment[] = []
+  private cognitionList: CognitionEntry[] = []
+  private cognitionHistoryList: CognitionVersion[] = []
+  private splitPending = false
   private current: DotSettings
   private localePref: CopyLocale | undefined
   private readonly tasks = new Map<string, TaskRecord>()
@@ -57,13 +70,52 @@ export class DotStore {
   readonly work: WorkBook
 
   constructor(private readonly domain: DotDomainHandle | undefined, initialTasks?: readonly TaskRecord[]) {
-    const parsed = domain ? parseState(domain.table('state').get(STATE_KEY)) : { state: {} as DotState, migrated: false }
-    this.state = parsed.state
-    // A legacy row carried pre-entry knowledge: persist the migrated shape at once.
-    if (parsed.migrated) void this.write('state', STATE_KEY, this.state).catch(() => undefined)
+    const parsed = parseState(domain ? domain.table('state').get(STATE_KEY) : undefined)
+    const { cards: _cards, pastSegments: _pastSegments, cognitionEntries: _cognitionEntries, cognitionEntryHistory: _cognitionHistory, ...stripped } = parsed.state
+    this.state = stripped
     this.current = parseSettings(this.state.settings)
     const savedLocale = this.state.settings?.uiLocale
     this.localePref = isCopyLocale(savedLocale) ? savedLocale : undefined
+
+    let split = false
+    const migrationPuts: CommitStep[] = []
+    const migrationDeletes: CommitStep[] = []
+    if (domain) {
+      const loaded = [
+        this.loadCardRows(parsed.split.cards),
+        this.loadPastRows(parsed.split.pastSegments),
+        this.loadCognitionRows(parsed.split.cognitionEntries),
+        this.loadCognitionHistoryRows(parsed.split.cognitionEntryHistory),
+      ]
+      for (const part of loaded) {
+        split ||= part.migrated
+        migrationPuts.push(...part.puts)
+        migrationDeletes.push(...part.deletes)
+      }
+    }
+
+    // Crash-window guards only repair memory: a row written just before the
+    // crash must not resurrect itself as the live segment or reissue an id.
+    const currentSession = this.state.dotSessionId
+    if (currentSession !== undefined) this.pastRows = this.pastRows.filter(row => row.sessionId !== currentSession)
+    const cognitionSeq = maxEntrySuffix('c', [this.cognitionList, ...this.cognitionHistoryList.map(version => version.entries)])
+    const knowledgeSeq = this.state.knowledgeIdSeq ?? { a: 0, c: 0 }
+    if (cognitionSeq > knowledgeSeq.c) this.state = { ...this.state, knowledgeIdSeq: { ...knowledgeSeq, c: cognitionSeq } }
+
+    if (split) {
+      // Until the copy and the final stripped write both land, every state
+      // write keeps the v12 shape so the legacy row remains authoritative.
+      this.splitPending = true
+      const finishSplit: CommitStep = async handle => {
+        this.splitPending = false
+        await handle.table('state').put(STATE_KEY, this.stateRow())
+      }
+      void this.commit([...migrationPuts, ...migrationDeletes, finishSplit]).catch(() => undefined)
+    } else if (parsed.migrated) {
+      // A legacy row carried only pre-entry knowledge: persist the migrated shape at once.
+      void this.write('state', STATE_KEY, this.state).catch(() => undefined)
+    }
+
     for (const task of initialTasks ?? []) this.tasks.set(task.sessionId, task)
     if (domain) {
       for (const [key, value] of domain.table('tasks').entries()) {
@@ -98,6 +150,103 @@ export class DotStore {
       verifications: this.loadWork('verifications'),
     }, (table, key, value) => this.persistWork(table, key, value))
 
+  }
+
+  /** Load one split table, or collect the copy steps for its legacy state-row list when that key survived. */
+  private loadCardRows(legacy: readonly import('./card-state.ts').DotCardRecord[] | undefined): SplitLoad {
+    const table = this.domain!.table('cards')
+    if (legacy !== undefined) {
+      this.cardRows = [...legacy].sort((a, b) => a.number - b.number)
+      const keep = new Set(this.cardRows.map(card => card.id))
+      const stale: string[] = []
+      for (const [key] of table.entries()) {
+        if (!keep.has(String(key))) stale.push(String(key))
+      }
+      return {
+        migrated: true,
+        puts: this.cardRows.map(card => this.putStep('cards', card.id, card)),
+        deletes: stale.map(key => this.deleteStep('cards', key)),
+      }
+    }
+    const rows: import('./card-state.ts').DotCardRecord[] = []
+    for (const [key, value] of table.entries()) {
+      const card = parseCardRecord(value)
+      if (card && card.id === String(key)) rows.push(card)
+    }
+    this.cardRows = rows.sort((a, b) => a.number - b.number)
+    return { migrated: false, puts: [], deletes: [] }
+  }
+
+  /** Load past segments, or collect the copy steps for their legacy state-row list. */
+  private loadPastRows(legacy: readonly PastSegment[] | undefined): SplitLoad {
+    const table = this.domain!.table('past_segments')
+    const byEnded = (a: PastSegment, b: PastSegment) => a.endedAt - b.endedAt || a.startedAt - b.startedAt
+    if (legacy !== undefined) {
+      this.pastRows = [...legacy].sort(byEnded)
+      const keep = new Set(this.pastRows.map(row => row.sessionId))
+      const stale: string[] = []
+      for (const [key] of table.entries()) {
+        if (!keep.has(String(key))) stale.push(String(key))
+      }
+      return {
+        migrated: true,
+        puts: this.pastRows.map(row => this.putStep('past_segments', row.sessionId, row)),
+        deletes: stale.map(key => this.deleteStep('past_segments', key)),
+      }
+    }
+    const rows: PastSegment[] = []
+    for (const [key, value] of table.entries()) {
+      const row = parsePastSegment(value)
+      if (row && row.sessionId === String(key)) rows.push(row)
+    }
+    this.pastRows = rows.sort(byEnded)
+    return { migrated: false, puts: [], deletes: [] }
+  }
+
+  /** Load cognition, or collect the copy step for the legacy state-row entries. */
+  private loadCognitionRows(legacy: readonly CognitionEntry[] | undefined): SplitLoad {
+    const table = this.domain!.table('cognition')
+    if (legacy !== undefined) {
+      this.cognitionList = [...legacy]
+      const stale: string[] = []
+      for (const [key] of table.entries()) {
+        if (String(key) !== STATE_KEY) stale.push(String(key))
+      }
+      return {
+        migrated: true,
+        puts: [this.putStep('cognition', STATE_KEY, { entries: this.cognitionList })],
+        deletes: stale.map(key => this.deleteStep('cognition', key)),
+      }
+    }
+    const row = parseCognitionRow(table.get(STATE_KEY))
+    this.cognitionList = [...row?.entries ?? []]
+    return { migrated: false, puts: [], deletes: [] }
+  }
+
+  /** Load cognition history, or collect the copy steps for the legacy state-row versions. */
+  private loadCognitionHistoryRows(legacy: readonly CognitionVersion[] | undefined): SplitLoad {
+    const table = this.domain!.table('cognition_history')
+    const newestFirst = (a: CognitionVersion, b: CognitionVersion) => b.at - a.at
+    if (legacy !== undefined) {
+      this.cognitionHistoryList = [...legacy].sort(newestFirst)
+      const keep = new Set(this.cognitionHistoryList.map(row => String(row.at)))
+      const stale: string[] = []
+      for (const [key] of table.entries()) {
+        if (!keep.has(String(key))) stale.push(String(key))
+      }
+      return {
+        migrated: true,
+        puts: this.cognitionHistoryList.map(row => this.putStep('cognition_history', String(row.at), row)),
+        deletes: stale.map(key => this.deleteStep('cognition_history', key)),
+      }
+    }
+    const rows: CognitionVersion[] = []
+    for (const [key, value] of table.entries()) {
+      const row = parseCognitionVersion(value)
+      if (row && String(row.at) === String(key)) rows.push(row)
+    }
+    this.cognitionHistoryList = rows.sort(newestFirst)
+    return { migrated: false, puts: [], deletes: [] }
   }
 
   /** `null` is an unreadable table. An empty array is a table that really has no rows. */
@@ -138,7 +287,7 @@ export class DotStore {
     }
   }
 
-  get cards(): readonly import('./card-state.ts').DotCardRecord[] { return this.state.cards ?? [] }
+  get cards(): readonly import('./card-state.ts').DotCardRecord[] { return this.cardRows }
   get approvalDetails(): readonly import('./contracts.ts').ApprovalDetail[] { return this.state.approvalDetails ?? [] }
   saveApprovalDetail(detail: import('./contracts.ts').ApprovalDetail, keepIds?: ReadonlySet<string>): Promise<void> {
     const rest = this.approvalDetails.filter(row => row.requestId !== detail.requestId)
@@ -178,10 +327,24 @@ export class DotStore {
     return this.setDot({ selfBackup: next })
   }
 
+  /** Replace the card rows, writing only rows whose object identity changed; the state patch, when any, lands after them. */
+  private replaceCards(next: readonly import('./card-state.ts').DotCardRecord[], statePatch?: DotState): Promise<void> {
+    const rows = [...next].sort((a, b) => a.number - b.number)
+    const diff = this.diffRows(this.cardRows, rows, card => card.id)
+    if (statePatch) this.state = { ...this.state, ...statePatch }
+    this.cardRows = rows
+    this.changed()
+    return this.commit([
+      ...diff.puts.map(row => this.putStep('cards', row.key, row.value)),
+      ...(statePatch ? [this.stateStep()] : []),
+      ...diff.deletes.map(key => this.deleteStep('cards', key)),
+    ])
+  }
+
   addCard(card: import('./card-state.ts').DotCardRecord): Promise<void> {
-    const updated = [...this.cards.map(row => row.answer || row.keepAlive ? row : { ...row, expired: true }), card]
+    const updated = [...this.cards.map(row => row.answer || row.keepAlive || row.expired ? row : { ...row, expired: true }), card]
     if (updated.length <= MAX_STORED_CARDS) {
-      return this.setDot({ cardSequence: card.number, cards: updated })
+      return this.replaceCards(updated, { cardSequence: card.number })
     }
     let toDrop = updated.length - MAX_STORED_CARDS
     const pruned = updated.filter(row => {
@@ -189,26 +352,26 @@ export class DotStore {
       toDrop -= 1
       return false
     })
-    return this.setDot({ cardSequence: card.number, cards: pruned })
+    return this.replaceCards(pruned, { cardSequence: card.number })
   }
 
   expireCards(keepId?: string): Promise<void> {
     if (!this.cards.some(card => !card.expired && !card.answer && !card.keepAlive && card.id !== keepId)) return Promise.resolve()
-    return this.setDot({ cards: this.cards.map(card => card.answer || card.keepAlive || card.id === keepId ? card : { ...card, expired: true }) })
+    return this.replaceCards(this.cards.map(card => card.answer || card.keepAlive || card.expired || card.id === keepId ? card : { ...card, expired: true }))
   }
 
   /** Mark one unanswered card expired — a human request that ended without an answer. */
   expireCard(id: string): Promise<void> {
     if (!this.cards.some(card => card.id === id && !card.expired && !card.answer)) return Promise.resolve()
-    return this.setDot({ cards: this.cards.map(card => card.id === id && !card.answer ? { ...card, expired: true } : card) })
+    return this.replaceCards(this.cards.map(card => card.id === id && !card.answer ? { ...card, expired: true } : card))
   }
 
   setCardAnswer(id: string, answer: NonNullable<import('./card-state.ts').DotCardRecord['answer']>, notificationPending = false): Promise<void> {
-    return this.setDot({ cards: this.cards.map(card => card.id === id ? { ...card, answer, notificationPending } : card) })
+    return this.replaceCards(this.cards.map(card => card.id === id ? { ...card, answer, notificationPending } : card))
   }
 
   setCardNotificationPending(id: string, notificationPending: boolean): Promise<void> {
-    return this.setDot({ cards: this.cards.map(card => card.id === id ? { ...card, notificationPending } : card) })
+    return this.replaceCards(this.cards.map(card => card.id === id ? { ...card, notificationPending } : card))
   }
 
   noteConversation(at: number, replied = false): Promise<void> {
@@ -224,7 +387,7 @@ export class DotStore {
     return segment && segment.sessionId === this.state.dotSessionId ? segment : undefined
   }
 
-  get pastSegments(): readonly PastSegment[] { return this.state.pastSegments ?? [] }
+  get pastSegments(): readonly PastSegment[] { return this.pastRows }
   get usageCarry(): DotContextUsage | undefined { return this.state.usageCarry }
   get usageOffset(): DotUsageOffset | undefined { return this.state.usageOffset }
 
@@ -233,13 +396,16 @@ export class DotStore {
     const previous = this.state.dotSessionId
     const moved = previous !== undefined && previous !== next.sessionId
     const past = !moved
-      ? this.pastSegments
-      : [...this.pastSegments, {
+      ? this.pastRows
+      : [...this.pastRows, {
           sessionId: previous,
           startedAt: this.segment?.startedAt ?? 0,
           endedAt: next.startedAt,
           ...ended?.reason ? { reason: ended.reason } : {},
-        }].slice(-MAX_PAST_SEGMENTS)
+        }].slice(-MAX_PAST_SEGMENTS).sort((a, b) => a.endedAt - b.endedAt || a.startedAt - b.startedAt)
+    const cards = moved ? this.cardRows.map(card => card.answer || card.keepAlive || card.expired ? card : { ...card, expired: true }) : this.cardRows
+    const pastDiff = this.diffRows(this.pastRows, past, row => row.sessionId)
+    const cardDiff = this.diffRows(this.cardRows, cards, card => card.id)
     const { usageOffset: _offset, ...rest } = this.state
     const carry = moved && endedUsage ? addUsage(this.state.usageCarry, endedUsage) : this.state.usageCarry
     this.state = {
@@ -248,11 +414,16 @@ export class DotStore {
       ...(carry ? { usageCarry: carry } : {}),
       dotSessionId: next.sessionId,
       segment: next,
-      pastSegments: past,
-      ...(moved ? { cards: this.cards.map(card => card.answer || card.keepAlive ? card : { ...card, expired: true }) } : {}),
     }
+    this.pastRows = past
+    this.cardRows = cards
     this.changed()
-    return this.write('state', STATE_KEY, this.state)
+    return this.commit([
+      ...pastDiff.puts.map(row => this.putStep('past_segments', row.key, row.value)),
+      ...cardDiff.puts.map(row => this.putStep('cards', row.key, row.value)),
+      this.stateStep(),
+      ...pastDiff.deletes.map(key => this.deleteStep('past_segments', key)),
+    ])
   }
 
   /** Zero cumulative usage now; any usage already accrued in the active segment is subtracted via usageOffset. */
@@ -306,8 +477,8 @@ export class DotStore {
 
   get agreementEntries(): readonly AgreementEntry[] { return this.state.agreementEntries ?? [] }
   get agreementEntriesUndo(): readonly AgreementEntry[] | undefined { return this.state.agreementEntriesUndo }
-  get cognitionEntries(): readonly CognitionEntry[] { return this.state.cognitionEntries ?? [] }
-  get cognitionEntryHistory(): readonly CognitionVersion[] { return this.state.cognitionEntryHistory ?? [] }
+  get cognitionEntries(): readonly CognitionEntry[] { return this.cognitionList }
+  get cognitionEntryHistory(): readonly CognitionVersion[] { return this.cognitionHistoryList }
 
   /**
    * The id a new entry gets: the counter only ever moves forward, so a removed
@@ -360,9 +531,19 @@ export class DotStore {
     const latest = history[0]?.at ?? 0
     // Strictly increasing timestamps keep every version addressable for restore.
     const at = Math.max(Math.trunc(now), latest + 1)
-    const next = sameCognitionContent(entries, before) ? history : [{ entries: before, at }, ...history].slice(0, COGNITION_HISTORY_MAX)
+    const contentMoved = !sameCognitionContent(entries, before)
+    const next = contentMoved ? [{ entries: before, at }, ...history].slice(0, COGNITION_HISTORY_MAX) : history
+    const historyDiff = this.diffRows(this.cognitionHistoryList, next, row => String(row.at))
     this.liftKnowledgeSeq('c', entries)
-    return this.setDot({ cognitionEntries: entries, cognitionEntryHistory: next })
+    this.cognitionList = [...entries]
+    this.cognitionHistoryList = [...next]
+    this.changed()
+    return this.commit([
+      ...historyDiff.puts.map(row => this.putStep('cognition_history', row.key, row.value)),
+      this.putStep('cognition', STATE_KEY, { entries: this.cognitionList }),
+      this.stateStep(),
+      ...historyDiff.deletes.map(key => this.deleteStep('cognition_history', key)),
+    ])
   }
 
   /** Put an earlier cognition entry list back; the list it replaces joins the history too. @returns false for an unknown version. */
@@ -476,7 +657,7 @@ export class DotStore {
    */
   async factoryReset(now = Date.now()): Promise<void> {
     await this.flush()
-    const names: TableName[] = ['tasks', 'schedules', 'recipes', 'links', 'recipe_proposals', 'proposals', 'changes', 'inputs', 'runs', 'verifications', 'peers']
+    const names: TableName[] = ['tasks', 'schedules', 'recipes', 'links', 'recipe_proposals', 'proposals', 'changes', 'inputs', 'runs', 'verifications', 'peers', 'cards', 'past_segments', 'cognition', 'cognition_history']
     const domain = this.domain
     const op = this.tail.then(async () => {
       if (domain) {
@@ -503,11 +684,16 @@ export class DotStore {
       this.recipeProposalRows.clear()
       this.proposals.clear()
       this.work.clear()
+      this.cardRows = []
+      this.pastRows = []
+      this.cognitionList = []
+      this.cognitionHistoryList = []
       this.localePref = undefined
       this.current = parseSettings(undefined)
       this.cognitionRevision++
+      this.splitPending = false
       this.state = { lastFactoryResetAt: now }
-      if (domain) await this.durable(() => domain.table('state').put(STATE_KEY, this.state))
+      if (domain) await this.durable(() => domain.table('state').put(STATE_KEY, this.stateRow()))
       this.changed()
     })
     this.tail = op.catch(() => undefined)
@@ -850,13 +1036,69 @@ export class DotStore {
     }
   }
 
+  /** Rows whose key entered or whose object identity changed, plus keys that left. */
+  private diffRows<T>(before: readonly T[], next: readonly T[], keyOf: (row: T) => string): {
+    readonly puts: readonly { readonly key: string; readonly value: T }[]
+    readonly deletes: readonly string[]
+  } {
+    const previous = new Map(before.map(row => [keyOf(row), row]))
+    const keep = new Set<string>()
+    const puts: { key: string; value: T }[] = []
+    for (const row of next) {
+      const key = keyOf(row)
+      keep.add(key)
+      if (previous.get(key) !== row) puts.push({ key, value: row })
+    }
+    const deletes: string[] = []
+    for (const key of previous.keys()) {
+      if (!keep.has(key)) deletes.push(key)
+    }
+    return { puts, deletes }
+  }
+
+  private putStep(table: TableName, key: string, value: unknown): CommitStep {
+    return domain => domain.table(table).put(key, value)
+  }
+
+  private deleteStep(table: TableName, key: string): CommitStep {
+    return domain => domain.table(table).delete(key)
+  }
+
+  private stateStep(): CommitStep {
+    return domain => domain.table('state').put(STATE_KEY, this.stateRow())
+  }
+
+  /** The state row to persist; while migration is incomplete it keeps the authoritative v12 split fields. */
+  private stateRow(): StoredState {
+    if (!this.splitPending) return this.state
+    return {
+      ...this.state,
+      cards: this.cardRows,
+      pastSegments: this.pastRows,
+      cognitionEntries: this.cognitionList,
+      cognitionEntryHistory: this.cognitionHistoryList,
+    }
+  }
+
+  /** Run steps in one queue slot, in order; the first failure skips the rest. */
+  private commit(steps: readonly ((domain: DotDomainHandle) => Promise<unknown>)[]): Promise<void> {
+    const domain = this.domain
+    if (!domain || steps.length === 0) return Promise.resolve()
+    const op = this.tail.then(async () => {
+      for (const step of steps) await this.durable(() => step(domain))
+      if (this.splitPending) await this.durable(() => domain.table('state').put(STATE_KEY, this.stateRow()))
+    })
+    this.tail = op.catch(() => undefined)
+    return op
+  }
+
   private write(table: TableName, key: string, value: unknown): Promise<void> {
     const domain = this.domain
     if (domain === undefined) return Promise.resolve()
     // State is a single document: read the latest in-memory state when the queued
     // slot actually runs, so an older queued snapshot cannot overwrite a change that
     // landed in the meantime.
-    const op = this.tail.then(() => this.durable(() => domain.table(table).put(key, table === 'state' ? this.state : value)))
+    const op = this.tail.then(() => this.durable(() => domain.table(table).put(key, table === 'state' ? this.stateRow() : value)))
     this.tail = op.catch(() => undefined)
     return op
   }

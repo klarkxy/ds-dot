@@ -126,6 +126,10 @@ const cognitionVersionSchema = z.object({
   entries: z.array(cognitionEntrySchema),
 })
 
+const cognitionRowSchema = z.object({
+  entries: z.array(cognitionEntrySchema),
+})
+
 /** Pre-entry cognition history rows, still declared so old rows load and migrate. */
 const legacyCognitionVersionSchema = z.object({
   text: z.string(),
@@ -226,7 +230,6 @@ const proposalSchema = z.object({
 
 export interface DotState {
   readonly cardSequence?: number
-  readonly cards?: readonly import('./card-state.ts').DotCardRecord[]
   readonly approvalDetails?: readonly import('./contracts.ts').ApprovalDetail[]
   readonly lastReplyAt?: number
   readonly lastConversationAt?: number
@@ -238,16 +241,10 @@ export interface DotState {
   readonly coreSettingsAcknowledged?: DotCoreSettingsSnapshot
   /** The segment dotSessionId is running; absent for a session started before segments existed. */
   readonly segment?: Segment
-  /** Ended segments, oldest first. */
-  readonly pastSegments?: readonly PastSegment[]
   /** The human's own standing requirements, one entry per rule. */
   readonly agreementEntries?: readonly AgreementEntry[]
   /** What one undo of the agreements restores. */
   readonly agreementEntriesUndo?: readonly AgreementEntry[]
-  /** dot's own understanding, one entry per point. */
-  readonly cognitionEntries?: readonly CognitionEntry[]
-  /** Earlier cognition entry lists, newest first. */
-  readonly cognitionEntryHistory?: readonly CognitionVersion[]
   /** Monotonic id counters per prefix; a removed entry's id is never handed out again. */
   readonly knowledgeIdSeq?: { readonly a: number; readonly c: number }
   /** When dot's last successful background reflection finished. */
@@ -592,13 +589,18 @@ export function parseRecipeProposal(value: unknown): RecipeProposal | undefined 
 
 export const dotDomain = defineDomain({
   name: 'klarkxy_dsh_dot',
-  // v9 adds task links; v10 adds recipe proposals; v11 adds github_poll KV store; v12 adds watchdog KV store.
+  // v9 adds task links; v10 adds recipe proposals; v11 adds github_poll KV store; v12 adds watchdog KV store;
+  // v13 splits cards, past segments and cognition out of the state row.
   // Older rows still open: read schemas strip keys they no longer declare and dropped tables are never read.
-  version: 12,
-  compatibleVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+  version: 13,
+  compatibleVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
   tables: {
     // Stored rows may still carry the pre-entry knowledge shape; parseState migrates them.
     state: domainTable<string, StoredState>(stateSchema as z.ZodType<StoredState>),
+    cards: domainTable(cardSchema),
+    past_segments: domainTable(pastSegmentSchema),
+    cognition: domainTable(cognitionRowSchema),
+    cognition_history: domainTable(cognitionVersionSchema),
     tasks: domainTable<string, StoredTaskRecord>(storedTaskSchema),
     schedules: domainTable<string, ScheduleRecord>(scheduleSchema),
     proposals: domainTable<string, unknown>(proposalSchema),
@@ -634,8 +636,36 @@ export function parseTask(value: unknown): TaskRecord | undefined {
   } as TaskRecord
 }
 
-/** The state row as stored: legacy pre-entry knowledge shapes may still be present. */
-interface StoredState extends DotState {
+/** A malformed card row reads as absent. */
+export function parseCardRecord(value: unknown): import('./card-state.ts').DotCardRecord | undefined {
+  const parsed = cardSchema.safeParse(value)
+  return parsed.success ? parsed.data as import('./card-state.ts').DotCardRecord : undefined
+}
+
+/** A malformed past-segment row reads as absent. */
+export function parsePastSegment(value: unknown): PastSegment | undefined {
+  const parsed = pastSegmentSchema.safeParse(value)
+  return parsed.success ? parsed.data as PastSegment : undefined
+}
+
+/** A malformed cognition row reads as absent. */
+export function parseCognitionRow(value: unknown): { readonly entries: readonly CognitionEntry[] } | undefined {
+  const parsed = cognitionRowSchema.safeParse(value)
+  return parsed.success ? parsed.data : undefined
+}
+
+/** A malformed cognition-history row reads as absent. */
+export function parseCognitionVersion(value: unknown): CognitionVersion | undefined {
+  const parsed = cognitionVersionSchema.safeParse(value)
+  return parsed.success ? parsed.data : undefined
+}
+
+/** The state row as stored: legacy pre-split and pre-entry knowledge shapes may still be present. */
+export interface StoredState extends DotState {
+  readonly cards?: readonly import('./card-state.ts').DotCardRecord[]
+  readonly pastSegments?: readonly PastSegment[]
+  readonly cognitionEntries?: readonly CognitionEntry[]
+  readonly cognitionEntryHistory?: readonly CognitionVersion[]
   readonly agreements?: string
   readonly agreementsUndo?: string
   readonly cognition?: string
@@ -650,9 +680,9 @@ interface StoredState extends DotState {
  * when ranked. The legacy keys are dropped so the next write persists only
  * the new shape — older plugin versions keep their own keys untouched.
  */
-export function migrateKnowledge(stored: StoredState, now: number): { readonly state: DotState; readonly migrated: boolean } {
+export function migrateKnowledge(stored: StoredState, now: number): { readonly state: StoredState; readonly migrated: boolean } {
   const hasLegacy = typeof stored.agreements === 'string' || typeof stored.agreementsUndo === 'string' || typeof stored.cognition === 'string' || (stored.cognitionHistory ?? []).length > 0
-  if (!hasLegacy && stored.knowledgeIdSeq !== undefined) return { state: stored as DotState, migrated: false }
+  if (!hasLegacy && stored.knowledgeIdSeq !== undefined) return { state: stored, migrated: false }
   let aSeq = stored.knowledgeIdSeq?.a ?? maxEntrySuffix('a', [stored.agreementEntries ?? [], stored.agreementEntriesUndo ?? []])
   let cSeq = stored.knowledgeIdSeq?.c ?? maxEntrySuffix('c', [stored.cognitionEntries ?? [], ...(stored.cognitionEntryHistory ?? []).map(version => version.entries)])
   const nextA = () => `a${++aSeq}`
@@ -669,8 +699,28 @@ export function migrateKnowledge(stored: StoredState, now: number): { readonly s
 }
 
 /** The state row parsed and, when it still carried pre-entry knowledge, migrated to entries. */
-export function parseState(value: unknown, now = Date.now()): { readonly state: DotState; readonly migrated: boolean } {
+export function parseState(value: unknown, now = Date.now()): {
+  readonly state: StoredState
+  readonly migrated: boolean
+  readonly split: {
+    readonly cards?: readonly import('./card-state.ts').DotCardRecord[]
+    readonly pastSegments?: readonly PastSegment[]
+    readonly cognitionEntries?: readonly CognitionEntry[]
+    readonly cognitionEntryHistory?: readonly CognitionVersion[]
+  }
+} {
   const parsed = stateSchema.safeParse(value)
-  if (!parsed.success) return { state: {}, migrated: false }
-  return migrateKnowledge(parsed.data as StoredState, now)
+  if (!parsed.success) return { state: {}, migrated: false, split: {} }
+  const stored = parsed.data as StoredState
+  const migrated = migrateKnowledge(stored, now)
+  // Only keys the stored row itself carried are authoritative for the split
+  // tables. Migration can synthesize empty entry lists while seeding id
+  // counters; those must not masquerade as a v12 row and wipe a v13 table.
+  const split = {
+    ...stored.cards !== undefined ? { cards: migrated.state.cards ?? [] } : {},
+    ...stored.pastSegments !== undefined ? { pastSegments: migrated.state.pastSegments ?? [] } : {},
+    ...stored.cognitionEntries !== undefined || typeof stored.cognition === 'string' ? { cognitionEntries: migrated.state.cognitionEntries ?? [] } : {},
+    ...stored.cognitionEntryHistory !== undefined || stored.cognitionHistory !== undefined ? { cognitionEntryHistory: migrated.state.cognitionEntryHistory ?? [] } : {},
+  }
+  return { state: migrated.state, migrated: migrated.migrated, split }
 }

@@ -479,7 +479,8 @@ describe('live agent backfill and unified managed session event stream', () => {
 
   it('wires Cordis session/event, agent/created, backfill, managed scoping, and lifecycle clears through apply()', async () => {
     const tables: Record<string, Map<string, unknown>> = {
-      state: new Map(), tasks: new Map(), tickets: new Map(), schedules: new Map(),
+      state: new Map(), cards: new Map(), past_segments: new Map(), cognition: new Map(), cognition_history: new Map(),
+      tasks: new Map(), tickets: new Map(), schedules: new Map(),
       recipes: new Map(), recipe_proposals: new Map(), proposals: new Map(),
       changes: new Map(), inputs: new Map(), runs: new Map(), verifications: new Map(),
       peers: new Map(), inbox: new Map(), links: new Map(),

@@ -1006,3 +1006,141 @@ describe('run origin provenance', () => {
     expect(runStoppedByUser(book.run(reserved.run.id)!)).toBe(false)
   })
 })
+
+describe('crash-safe prune ordering, orphan sweep, and change numbering', () => {
+  function addTerminalChange(rows: Map<string, unknown>, n: number, runPhase: 'completed' | 'failed' | 'stopped', verdict: 'accept' | 'rework' | 'unverified', at: number): void {
+    const changeId = `c-${n}`
+    const inputId = `input-${n}`
+    const runId = `run-${n}`
+    rows.set(`inputs:${inputId}`, {
+      id: inputId, changeId, revision: 1, goal: `goal ${n}`, requirements: [], steps: [],
+      source: 'user', createdAt: at,
+    })
+    rows.set(`changes:${changeId}`, {
+      id: changeId, title: `T${n}`, cwd: 'H:\proj', baselineRefs: [],
+      currentRevision: 1, currentInputRef: inputId, control: 'cancelled', steps: [],
+      maxConcurrentRuns: 1, priority: 2, createdAt: at, updatedAt: at,
+    })
+    rows.set(`runs:${runId}`, {
+      id: runId, changeId, kind: 'work', inputRevision: 1, inputRef: inputId, stepRefs: [],
+      cwd: 'H:\proj', workspaceRoot: 'H:\proj', exclusiveRoot: 'H:\proj', uncertainBoundary: false,
+      writeScope: { kind: 'paths', paths: [] }, baselineRefs: [], requestedSessionId: `sess-${n}`,
+      creation: 'confirmed', deliveries: [], phase: runPhase, createdAt: at, updatedAt: at,
+    })
+    rows.set(`verifications:v-${n}`, {
+      id: `v-${n}`, changeId, inputRevision: 1, inputRef: inputId, runIds: [runId],
+      checks: [], verdict, createdAt: at,
+    })
+  }
+
+  function addOrphanRows(rows: Map<string, unknown>, n: number, changeId: string, at: number): void {
+    rows.set(`inputs:input-${n}`, {
+      id: `input-${n}`, changeId, revision: 1, goal: 'orphan', requirements: [], steps: [],
+      source: 'user', createdAt: at,
+    })
+    rows.set(`runs:run-${n}`, {
+      id: `run-${n}`, changeId, kind: 'work', inputRevision: 1, inputRef: `input-${n}`, stepRefs: [],
+      cwd: 'H:\proj', workspaceRoot: 'H:\proj', exclusiveRoot: 'H:\proj', uncertainBoundary: false,
+      writeScope: { kind: 'paths', paths: [] }, baselineRefs: [], requestedSessionId: `sess-${n}`,
+      creation: 'confirmed', deliveries: [], phase: 'stopped', createdAt: at, updatedAt: at,
+    })
+    rows.set(`verifications:v-${n}`, {
+      id: `v-${n}`, changeId, inputRevision: 1, inputRef: `input-${n}`, runIds: [`run-${n}`],
+      checks: [], verdict: 'accept', createdAt: at,
+    })
+  }
+
+  function restoreFrom(rows: Map<string, unknown>): WorkBook {
+    const tableRows = (table: string) => [...rows.entries()].filter(([key]) => key.startsWith(`${table}:`)).map(([, value]) => value)
+    return WorkBook.restore({
+      changes: tableRows('changes'),
+      inputs: tableRows('inputs'),
+      runs: tableRows('runs'),
+      verifications: tableRows('verifications'),
+    }, async () => {}, 'win32')
+  }
+
+  function buildCrashRows(): Map<string, unknown> {
+    const rows = new Map<string, unknown>()
+    addTerminalChange(rows, 1, 'failed', 'rework', 10)
+    addTerminalChange(rows, 2, 'failed', 'accept', 20)
+    addTerminalChange(rows, 3, 'stopped', 'accept', 30)
+    return rows
+  }
+
+  it('keeps every restored change whole or absent when a prune crashes at any delete step', async () => {
+    const totalDeletes = 8
+    for (let k = 0; k < totalDeletes; k++) {
+      const rows = buildCrashRows()
+      const outcomeCalls: { changeId: string; failedRounds: number }[] = []
+      const beforeRemove = async (change: { id: string }, failedRounds: number) => { outcomeCalls.push({ changeId: change.id, failedRounds }) }
+      let calls = 0
+      const crashingRemove = async (table: 'changes' | 'inputs' | 'runs' | 'verifications', key: string) => {
+        const index = calls++
+        if (index === k) throw new Error(`crash at delete ${index}`)
+        rows.delete(`${table}:${key}`)
+      }
+      const book = restoreFrom(rows)
+      expect(book.recoveryError).toBeUndefined()
+      await expect(book.pruneCompletedChanges(1, crashingRemove, beforeRemove, 1000)).rejects.toThrow(`crash at delete ${k}`)
+
+      const restored = restoreFrom(rows)
+      expect(restored.recoveryError).toBeUndefined()
+      const childKeysOf = (rowsMap: Map<string, unknown>, changeId: string) =>
+        [...rowsMap.keys()].filter(key => !key.startsWith('changes:') && (rowsMap.get(key) as { changeId?: string }).changeId === changeId).sort()
+      const pristine = buildCrashRows()
+      for (const change of restored.listChanges()) {
+        expect(childKeysOf(rows, change.id), `k=${k}: ${change.id} lost child rows without being removed`).toEqual(childKeysOf(pristine, change.id))
+      }
+
+      await restored.pruneCompletedChanges(1, async (table, key) => { rows.delete(`${table}:${key}`) }, beforeRemove, 1000)
+      const survivingChanges = new Set([...rows.keys()].filter(key => key.startsWith('changes:')).map(key => key.slice('changes:'.length)))
+      for (const [key, value] of rows) {
+        if (key.startsWith('changes:')) continue
+        const ref = (value as { changeId?: string }).changeId
+        if (ref !== undefined) expect(survivingChanges.has(ref), `k=${k}: orphan row ${key} survives the retry prune`).toBe(true)
+      }
+
+      const byChange = new Map<string, number[]>()
+      for (const call of outcomeCalls) {
+        const list = byChange.get(call.changeId) ?? []
+        list.push(call.failedRounds)
+        byChange.set(call.changeId, list)
+      }
+      for (const [changeId, rounds] of byChange) {
+        expect(new Set(rounds).size, `k=${k}: ${changeId} outcome failedRounds drifted across retries: ${rounds.join(',')}`).toBe(1)
+      }
+    }
+  })
+
+  it('sweeps orphaned child rows even when no change exceeds the keep limit', async () => {
+    const rows = new Map<string, unknown>()
+    addTerminalChange(rows, 1, 'stopped', 'accept', 10)
+    addOrphanRows(rows, 99, 'c-99', 5)
+    const book = restoreFrom(rows)
+    expect(book.recoveryError).toBeUndefined()
+    const result = await book.pruneCompletedChanges(10, async (table, key) => { rows.delete(`${table}:${key}`) }, undefined, 1000)
+    expect(result.prunedChanges).toEqual([])
+    expect(rows.has('inputs:input-99')).toBe(false)
+    expect(rows.has('runs:run-99')).toBe(false)
+    expect(rows.has('verifications:v-99')).toBe(false)
+    expect(rows.has('changes:c-1')).toBe(true)
+    expect(book.run('run-99')).toBeUndefined()
+    expect(book.input('input-99')).toBeUndefined()
+    expect(book.verification('v-99')).toBeUndefined()
+    expect(book.listChanges().map(change => change.id)).toEqual(['c-1'])
+  })
+
+  it('numbers a new change past orphaned child references so orphans are never adopted', async () => {
+    const rows = new Map<string, unknown>()
+    addTerminalChange(rows, 3, 'stopped', 'accept', 10)
+    rows.set('inputs:input-99', {
+      id: 'input-99', changeId: 'c-5', revision: 1, goal: 'orphan', requirements: [], steps: [],
+      source: 'user', createdAt: 5,
+    })
+    const book = restoreFrom(rows)
+    expect(book.recoveryError).toBeUndefined()
+    const created = await book.createChange({ title: 'New', cwd: 'H:\proj', goal: 'g', at: 50 })
+    expect(created.id).toBe('c-6')
+  })
+})

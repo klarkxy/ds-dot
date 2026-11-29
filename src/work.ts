@@ -805,7 +805,11 @@ export class WorkBook {
     book.loadVerifications(rows.verifications, problems, quarantined)
     if (problems.length > 0) book.recovery = problems.join('; ')
     if (quarantined.length > 0) book.verificationProblems = quarantined.join('; ')
-    book.changeSeq = maxSeq([...book.changes.keys()], 'c-')
+    // Orphaned child rows still reference their change id; a restore that numbered
+    // from live changes alone would reissue it and adopt the orphans into a new change.
+    const referencedChangeIds = [...book.inputs.values(), ...book.runs.values(), ...book.verifications.values()].map(row => row.changeId)
+    const quarantinedChangeIds = [...book.quarantined.values()].map(row => row.changeId).filter((id): id is string => typeof id === 'string')
+    book.changeSeq = maxSeq([...book.changes.keys(), ...referencedChangeIds, ...quarantinedChangeIds], 'c-')
     book.inputSeq = maxSeq([...book.inputs.keys()], 'input-')
     book.runSeq = maxSeq([...book.runs.keys()], 'run-')
     book.verificationSeq = maxSeq([...book.verifications.keys(), ...book.quarantined.keys()], 'v-')
@@ -2281,6 +2285,7 @@ export class WorkBook {
   ): Promise<{ readonly prunedChanges: readonly string[]; readonly keptArtifacts: ReadonlySet<string> }> {
     return this.exclusive(async () => {
       if (this.recovery) return { prunedChanges: [], keptArtifacts: this.referencedArtifacts() }
+      await this.sweepOrphanRows(removeDurable)
       const terminalChanges = [...this.changes.values()]
         .filter(change => changeIsTerminal(change, [...this.runs.values()].filter(run => run.changeId === change.id)))
         .sort((a, b) => a.updatedAt - b.updatedAt || Number(a.id.slice(2)) - Number(b.id.slice(2)))
@@ -2301,6 +2306,11 @@ export class WorkBook {
         }
         const changeInputs = [...this.inputs.values()].filter(inp => inp.changeId === change.id)
         const changeVers = [...this.verifications.values()].filter(ver => ver.changeId === change.id)
+        // The parent row goes first: a crash after it leaves only orphaned child
+        // rows, which the sweep above reaps on the next prune — and the victim is
+        // invisible to a retry, so beforeRemove never re-records a thinned outcome.
+        if (removeDurable) await removeDurable('changes', change.id)
+        this.changes.delete(change.id)
         for (const ver of changeVers) {
           if (removeDurable) await removeDurable('verifications', ver.id)
           this.verifications.delete(ver.id)
@@ -2313,13 +2323,30 @@ export class WorkBook {
           if (removeDurable) await removeDurable('inputs', inp.id)
           this.inputs.delete(inp.id)
         }
-        if (removeDurable) await removeDurable('changes', change.id)
-        this.changes.delete(change.id)
         prunedChanges.push(change.id)
       }
       if (prunedChanges.length > 0) this.currentRevision += 1
       return { prunedChanges, keptArtifacts: this.referencedArtifacts() }
     })
+  }
+
+  /** Reap child rows whose change is gone — leftovers of a prune interrupted mid-victim. */
+  private async sweepOrphanRows(removeDurable?: (table: 'changes' | 'inputs' | 'runs' | 'verifications', key: string) => Promise<void>): Promise<void> {
+    let swept = 0
+    const tables = [
+      ['verifications', this.verifications],
+      ['runs', this.runs],
+      ['inputs', this.inputs],
+    ] as const
+    for (const [table, rows] of tables) {
+      for (const row of [...rows.values()]) {
+        if (this.changes.has(row.changeId)) continue
+        if (removeDurable) await removeDurable(table, row.id)
+        rows.delete(row.id)
+        swept += 1
+      }
+    }
+    if (swept > 0) this.currentRevision += 1
   }
 
   /**

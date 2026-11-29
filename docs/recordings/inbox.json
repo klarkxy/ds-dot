@@ -1,0 +1,17 @@
+{
+  "id": "inbox",
+  "pr": 56,
+  "date": "2026.11.22",
+  "post": "github-watch",
+  "file": "dot-52-event-links.gif",
+  "title": {
+    "zh": "PR 新动态自动回到原任务",
+    "en": "PR updates linked back to their task",
+    "ja": "PR の新着通知を元のタスクへ紐づけ"
+  },
+  "desc": {
+    "zh": "开启 GitHub 联动后，外头 PR 上的新评论和检查结果会自己归回当初打开它的那条任务下面。",
+    "en": "With optional GitHub alerts on, fresh PR comments and checks fold straight back onto the originating task.",
+    "ja": "任意の GitHub 連携を有効にすると、PR についたコメントや結果が最初に開いたタスクの下にまとまります。"
+  }
+}

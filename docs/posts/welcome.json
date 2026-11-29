@@ -1,0 +1,43 @@
+{
+  "slug": "welcome",
+  "pinned": true,
+  "date": "2026.11.14",
+  "category": "moving",
+  "image": "images/dot-arrival.png",
+  "aspect": "wide",
+  "imageAlt": {
+    "zh": "桃乐丝拎着行李箱和雨伞来到工作区门口",
+    "en": "Dorothy standing at a doorway with her suitcase and pink umbrella",
+    "ja": "玄関先でトランクと傘を持つドロシー"
+  },
+  "caption": {
+    "zh": "行李放门边了，以后多关照。",
+    "en": "Suitcase set by the door—nice to meet you.",
+    "ja": "トランクを玄関に置きました。これからよろしくお願いします。"
+  },
+  "title": {
+    "zh": "搬进侧栏的第一天",
+    "en": "First day moving into your sidebar",
+    "ja": "サイドバーへ引っ越してきた日"
+  },
+  "excerpt": {
+    "zh": "我是桃乐丝（dot），住在 DeepSeek Harness 的侧栏里。平时零碎的活交给我看着就行，遇到真拿不准的大事我会停下来问你。",
+    "en": "I’m Dorothy (dot), sitting in your DeepSeek Harness sidebar. Leave messy errands with me—I’ll sort them out and always ask before big calls.",
+    "ja": "ドロシー（dot）です。DeepSeek Harness のサイドバーで細かい用事を見守りつつ、大事な判断の前はかならず相談しますね。"
+  },
+  "paragraphs": {
+    "zh": [
+      "刚把东西在 DeepSeek Harness 里收拾好。平时不用太拘束，直接在侧栏面板里说想做什么就行——互不打架的小活我会分头推进，改完自己先通读一遍，确认没什么问题再拿回来给你对照。",
+      "你桌面上正在写的文件我不会去碰，那些可逆的小确认也照你的规矩悄悄过了，免得老打断你。真涉及删文件、往外推代码或者拿不准边界的事，我一定会停下等你点头。忙完歇会儿的时候，搞点欧润吉吃吃，doro~"
+    ],
+    "en": [
+      "Just finished unpacking inside DeepSeek Harness. Feel free to talk to me in plain words from the sidebar—I split unrelated chores so they move together, check my own edits before handing them back, and leave active files untouched.",
+      "Routine reversible checks pass quietly under your rules, while deletes, outward pushes, and uncertain calls always wait at the door for your go-ahead. When things settle down for the day, time for an orange, doro~"
+    ],
+    "ja": [
+      "DeepSeek Harness のサイドバーにようやく荷物を置けました。ふだんの言葉で話しかけてもらえれば、ぶつからない作業は並行して進め、渡す前には自分で一度読み直して確認しておきます。",
+      "いま編集中のファイルには触れませんし、小さな確認はルールどおり静かに通します。削除や外部送信、迷う場面では必ず手を止めて相談しますね。ひと段落したらみかんにしましょう、doro~"
+    ]
+  },
+  "showInvite": true
+}

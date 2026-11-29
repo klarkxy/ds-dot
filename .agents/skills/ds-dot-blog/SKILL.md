@@ -18,18 +18,18 @@ description: "维护桃乐丝（Dorothy / ds-dot）的个人博客式 GitHub Pag
 2. **「合并 / 更新旧文」还是「新建一篇」？按主题相关性判断：**
    - **优先合并或更新已有文章**（大多数迭代 PR 走这条）：
      - 新 PR 是在强化某个已有主题（例如继续补强审批卡片、设置抽屉、配方提案、diff 审阅或 GitHub 联动），不要为了小改动零碎水一篇新文。
-     - 直接改写目标文章在 `POSTS` 里的三语 `excerpt` 与 `paragraphs`，将 `date` 刷新为**本次 PR 合入日期（`YYYY.MM.DD`）**，并调整非置顶 `POSTS` 的顺序使最新日期排在前面。
-     - 若将一篇较旧的短文并入另一篇主文章：保留主文章 `slug`，把相关内容融进主文章后删掉重复条目，并同步把 [`docs/app.js`](../../../docs/app.js) 中所有 `RECORDINGS[*].post` 从旧 `slug` 改指主文章 `slug`。
+     - 直接改写目标文章自己的 [`docs/posts/<slug>.json`](../../../docs/posts/) 里的三语 `excerpt` 与 `paragraphs`，将 `date` 刷新为**本次 PR 合入日期（`YYYY.MM.DD`）**，并在 [`docs/content/catalog.jsonl`](../../../docs/content/catalog.jsonl) 中调整该 post 行的位置，使非置顶文章最新日期排在前面。
+     - 若将一篇较旧的短文并入另一篇主文章：保留主文章 `slug`，把相关内容融进主文章后删掉重复条目，并同步把 [`docs/recordings/`](../../../docs/recordings/) 中所有受影响录屏 JSON 的 `post` 从旧 `slug` 改指主文章 `slug`。
    - **开辟独立新文章**：
-     - 仅当 PR 带来全新的产品场景、现有 5 类主题（`moving` / `work` / `rules` / `recipes` / `notes`）和已有文章放不进去、强行塞入会让原文章散架时，新建一条 `POSTS` 条目。
-     - 首页保持 `welcome`（`pinned: true`）置顶第一，其余非置顶文章严格按 `date` 从新到旧排列；需要新分类时可按需补充 `CATEGORIES`。
+     - 仅当 PR 带来全新的产品场景、现有 5 类主题（`moving` / `work` / `rules` / `recipes` / `notes`）和已有文章放不进去、强行塞入会让原文章散架时，新建一个 `docs/posts/<slug>.json` 条目，并在 catalog 中加一行 post 引用。
+     - 首页保持 `welcome`（`pinned: true`）置顶第一，其余非置顶文章在 catalog 中严格按 `date` 从新到旧排列；需要新分类时可按需补充 `CATEGORIES`。
 3. **豁免范围：** 纯内部重构、不影响用户行为的样式微调/修 bug、纯测试 PR 无需改博客，在 PR 模板勾选框标注 `N/A`。
 
 ## 维护步骤（Steps）
 
 ### 1. 盘点现有文章与录屏归属
 
-先读取 [`docs/app.js`](../../../docs/app.js) 顶部的 `CATEGORIES`、`RECORDINGS` 与 `POSTS`，确认本次 PR 的能力：
+先读取 [`docs/content/catalog.jsonl`](../../../docs/content/catalog.jsonl)、[`docs/posts/`](../../../docs/posts/) 与 [`docs/recordings/`](../../../docs/recordings/)（`CATEGORIES` 仍在 [`docs/app.js`](../../../docs/app.js)），确认本次 PR 的能力：
 - 是否已有主题高度重合的文章可以直接**更新或合并**；
 - PR 新增的交互录屏（若有）应归属到哪一篇文章的 `post` 字段下。
 
@@ -39,11 +39,12 @@ description: "维护桃乐丝（Dorothy / ds-dot）的个人博客式 GitHub Pag
 - 可用 `git show -s --format="%cI" <commit>` 或 PR 合入当日日期确定；若是准备中的 PR，填写预计/提交当日真实日期，合入后如需修正随手对齐。
 - 严禁填写捏造的跨月占位日期（如随便写几个虚构月份）。
 
-### 3. 登记实机录屏（`RECORDINGS`）
+### 3. 登记实机录屏（`docs/recordings/`）
 
 若 PR 附带了 `dsh web` 真实录屏并发布到仓库 `docs/demo-assets` 分支（GIF 文件**严禁提交到主代码分支**）：
-1. 在 `RECORDINGS` 中新增（或替换旧的同名能力录屏）条目：写清 `id`、`pr`（真实 PR 号）、`date`、`post`（所属文章 `slug`）、`file`（`docs/demo-assets` 下的文件名）以及三语 `title` / `desc`。
-2. 正文下方“顺手贴的真机录屏”区域和 `#clips` 页面会自动读取 `RECORDINGS` 渲染，无需手改分类数量。
+1. 新增（或替换旧的同名能力录屏）一个 `docs/recordings/<id>.json`：写清 `id`、`pr`（真实 PR 号）、`date`、`post`（所属文章 `slug`）、`file`（`docs/demo-assets` 下的文件名）以及三语 `title` / `desc`。
+2. 在 `docs/content/catalog.jsonl` 的 recording 组中加一行 `{ "kind": "recording", "file": "recordings/<id>.json" }`；行位置就是显示顺序。
+3. 正文下方“顺手贴的真机录屏”区域和 `#clips` 页面会自动按 catalog 读取渲染，无需手改分类数量。
 
 ### 4. 配图处理（仅新建独立文章需要新图时）
 
@@ -78,33 +79,45 @@ npm pack --dry-run --ignore-scripts
 
 - 确认 `node --check docs/app.js` 零语法报错。
 - 在桌面（`1440×900`）与移动端（`390×844`）本地静态预览确认：控制台 0 报错、所有插画与外部 PR GIF 正常加载、三语切换及灯箱正常、`scrollWidth <= innerWidth` 无横向溢出。
-- 从 `npm pack --dry-run --ignore-scripts` 输出确认 `.agents/`、`docs/app.js`、`docs/index.html`、`docs/styles.css` 与 `docs/images/chibi-*.jpg` 均未混入 npm 打包清单。
+- 从 `npm pack --dry-run --ignore-scripts` 输出确认 `.agents/`、`docs/app.js`、`docs/index.html`、`docs/styles.css`、`docs/posts/`、`docs/recordings/`、`docs/content/` 与 `docs/images/chibi-*.jpg` 均未混入 npm 打包清单。
 
-## 数据结构速查（`docs/app.js`）
+## 内容文件与 catalog 维护
 
-```js
-// RECORDINGS 条目：每个 PR 演示 GIF 一条
+每篇文章是一个 `docs/posts/<slug>.json`，每段录屏是一个 `docs/recordings/<id>.json`；[`docs/app.js`](../../../docs/app.js) 只负责异步加载，不再在文件头部插入条目或重排数组。`docs/content/catalog.jsonl` 每行一个紧凑 JSON 引用，行顺序就是显示顺序：新增条目时把新行放到期望显示顺序的位置。根目录 `.gitattributes` 对该文件启用 `merge=union`，两个分支在同一位置各自新增不同条目时通常可以零冲突保留两行；修改同一个 entry JSON 或同一 catalog 行仍应当正常冲突并接受人工审查。
+
+## 数据结构速查（entry JSON）
+
+`docs/recordings/<id>.json` 示例（每个 PR 演示 GIF 一条）：
+
+```json
 {
-  id: 'worktree',
-  pr: 58,
-  date: '2026.11.22',
-  post: 'parallel-and-diff', // 关联所属 POSTS[*].slug
-  file: 'dot-54-worktree-runs.gif',
-  title: { zh: '...', en: '...', ja: '...' },
-  desc: { zh: '...', en: '...', ja: '...' },
+  "id": "worktree",
+  "pr": 58,
+  "date": "2026.11.22",
+  "post": "parallel-and-diff",
+  "file": "dot-54-worktree-runs.gif",
+  "title": { "zh": "...", "en": "...", "ja": "..." },
+  "desc": { "zh": "...", "en": "...", "ja": "..." }
 }
+```
 
-// POSTS 条目：置顶篇在最前，其余按 date 从新到旧排列
+`docs/posts/<slug>.json` 示例（`welcome` 置顶篇在 catalog 最前，其余按 `date` 从新到旧排列）：
+
+```json
 {
-  slug: 'parallel-and-diff',
-  date: '2026.11.22', // 合入日期 (YYYY.MM.DD, +08:00)
-  category: 'work',   // moving | work | rules | recipes | notes
-  image: 'images/chibi-dispatch.jpg',
-  aspect: 'square',   // wide | square
-  imageAlt: { zh: '...', en: '...', ja: '...' },
-  caption: { zh: '...', en: '...', ja: '...' },
-  title: { zh: '...', en: '...', ja: '...' },
-  excerpt: { zh: '...', en: '...', ja: '...' },
-  paragraphs: { zh: ['...', '...'], en: ['...', '...'], ja: ['...', '...'] },
+  "slug": "parallel-and-diff",
+  "date": "2026.11.22",
+  "category": "work",
+  "image": "images/chibi-dispatch.jpg",
+  "aspect": "square",
+  "imageAlt": { "zh": "...", "en": "...", "ja": "..." },
+  "caption": { "zh": "...", "en": "...", "ja": "..." },
+  "title": { "zh": "...", "en": "...", "ja": "..." },
+  "excerpt": { "zh": "...", "en": "...", "ja": "..." },
+  "paragraphs": {
+    "zh": ["...", "..."],
+    "en": ["...", "..."],
+    "ja": ["...", "..."]
+  }
 }
 ```

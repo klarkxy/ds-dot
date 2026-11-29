@@ -36,6 +36,17 @@ export function clipTokens(text: string, budget: number): string {
 
 const DOT_NOISE = /^(?:No text\.|[.…·•\-—_\s]+)$/iu
 
+/** Count inbound human or relayed-agent messages, before any carried notice is split out as transcript context. */
+export function inboundMessageCount(events: Iterable<RawEvent>): number {
+  let count = 0
+  for (const event of events) {
+    if (event.type !== 'user/message') continue
+    const kind = rec(rec(event.data)?.source)?.kind
+    if (kind === 'user' || kind === 'agent-message') count += 1
+  }
+  return count
+}
+
 /** Conversation rows of a session log, oldest first. */
 export function transcriptRows(events: Iterable<RawEvent>): TranscriptRow[] {
   const rows: TranscriptRow[] = []

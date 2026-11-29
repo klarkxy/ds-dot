@@ -28,6 +28,7 @@ import { killProcessTree, libHashOf, runSelfBuild, selfUpgradeJournalPath } from
 import { canonicalPath, onDiskPath } from './work.ts'
 import { upsertRecipeOutcome } from './recipes.ts'
 import { handoffTokens } from './segments.ts'
+import { transcriptRows } from './transcript.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
@@ -904,6 +905,39 @@ describe('DotService segments', () => {
     expect(h.store.dotSessionId).toBe(dot)
     expect(h.calls).toContain(`say ${dot} go on`)
     expect(h.calls).not.toContain(`release-dot ${dot}`)
+  })
+
+  it('latches when the first inbound message carries a notice with the human body', async () => {
+    const logs: string[] = []
+    const h = setup(undefined, undefined, join(tmpdir(), 'dsh-dot-spec-context-stall-notice'), { log: line => { logs.push(line) } })
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('a', 10), reply('b', 20)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(first)
+    const dot = h.store.dotSessionId!
+    expect(h.store.segment).toMatchObject({ sessionId: dot, reason: 'context-full' })
+
+    const carried = '[dot notice] watched task finished'
+    const carriedMessage: RawEvent = {
+      type: 'user/message',
+      time: 30,
+      data: {
+        content: [{ type: 'text', text: `${carried}\n\nplease check it` }],
+        source: { kind: 'user', dshDot: { carriedChars: carried.length } },
+      },
+    }
+    const events = [carriedMessage, reply('looking', 40)]
+    expect(transcriptRows(events).map(row => row.role)).toEqual(['notice', 'human', 'dot'])
+    h.events.set(dot, events)
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 100, tools: 100, messages: 79_800 } })
+
+    await h.service.onDotIdle(dot)
+
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(h.calls).not.toContain(`release-dot ${dot}`)
+    expect(logs.filter(line => line.includes('this segment opened after a context-full rollover'))).toEqual([
+      `dsh-dot: rollover skipped for ${dot}: this segment opened after a context-full rollover and is already full after its first turn; in-place compaction continues instead`,
+    ])
   })
 
   it('latches a stalled context-full move when delivery arrives before the after-turn check', async () => {

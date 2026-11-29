@@ -72,7 +72,7 @@ import { eventTier } from './tiers.ts'
 import { ArenaQueryError } from './arena-models.ts'
 import { TaskModelError, formatTaskModels, pickTaskModel, type TaskModelCatalog, type TaskModelQuery } from './task-models.ts'
 import { TaskPresetError, pickTaskPreset, type TaskPresetCatalog, type TaskPresetChoice } from './task-presets.ts'
-import { stamp, transcriptRows, type TranscriptRow } from './transcript.ts'
+import { inboundMessageCount, stamp, transcriptRows, type TranscriptRow } from './transcript.ts'
 import { formatDuration, formatTokens } from './ui-copy.ts'
 import type { RawEvent } from './chat.ts'
 import { coreSettingsSnapshot, sameCoreSettings, type DotCoreSettingsSnapshot } from './core-settings.ts'
@@ -1491,7 +1491,7 @@ export class DotService {
   private contextFullStalls(sessionId: string, events: readonly RawEvent[]): boolean {
     if (this.contextFullStalled === sessionId) return true
     if (this.store.segment?.reason !== 'context-full') return false
-    if (transcriptRows(events).filter(row => row.role !== 'dot').length > 1) return false
+    if (inboundMessageCount(events) > 1) return false
     this.contextFullStalled = sessionId
     this.options.log?.(`dsh-dot: rollover skipped for ${sessionId}: this segment opened after a context-full rollover and is already full after its first turn; in-place compaction continues instead`)
     return true

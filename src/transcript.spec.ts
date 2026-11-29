@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { RawEvent } from './chat.ts'
 import { awaitingReply, clipTokens, estimateTokens, exchanges, formatRows, openCardState, transcriptRows } from './transcript.ts'
+import { DEFAULT_SETTINGS } from './contracts.ts'
+import { settingsUpdateBlock } from './self-settings.ts'
 
 const text = (value: string) => [{ type: 'text', text: value }]
 const human = (seq: number, value: string, extra: Record<string, unknown> = {}): RawEvent => ({ seq, type: 'user/message', time: seq, data: { content: text(value), source: { kind: 'user', ...extra } } })
@@ -50,6 +52,32 @@ describe('transcriptRows', () => {
     expect(transcriptRows([human(1, `${carried}\n\nplease check it`, { dshDot: { carriedChars: carried.length } })])).toEqual([
       { role: 'notice', text: carried, at: 1 },
       { role: 'human', text: 'please check it', at: 1 },
+    ])
+  })
+
+  it('omits settings-only carried context and preserves the human words', () => {
+    const settings = settingsUpdateBlock(DEFAULT_SETTINGS)
+    expect(transcriptRows([human(1, `${settings}\n\nhello  there`, { dshDot: { carriedChars: settings.length } })])).toEqual([
+      { role: 'human', text: 'hello  there', at: 1 },
+    ])
+  })
+
+  it('omits only the settings block when a real notice and agreement notes ride with it', () => {
+    const settings = settingsUpdateBlock(DEFAULT_SETTINGS)
+    const agreement = '[dot agreement notes]\nreview the old rule'
+    const carriedNotice = '[dot notice] watched task finished'
+    const carried = [settings, agreement, carriedNotice].join('\n\n')
+    expect(transcriptRows([human(1, `${carried}\n\nplease check it`, { dshDot: { carriedChars: carried.length } })])).toEqual([
+      { role: 'notice', text: `${agreement}\n\n${carriedNotice}`, at: 1 },
+      { role: 'human', text: 'please check it', at: 1 },
+    ])
+  })
+
+  it('omits settings context from automatic notice transcript rows', () => {
+    const settings = settingsUpdateBlock(DEFAULT_SETTINGS)
+    const body = '[dot notice] watched task finished'
+    expect(transcriptRows([notice(1, `${settings}\n\n${body}`)])).toEqual([
+      { role: 'notice', text: body, at: 1 },
     ])
   })
 

@@ -11,6 +11,7 @@ import { GITHUB_AUTHOR_ASSOCIATIONS } from './contracts.ts'
 import { SETTING_FIELDS, WATCHDOG_MODES, WATCHDOG_SIGNALS, type AgreementEntry, type CognitionEntry, type CognitionVersion, type DotContextUsage, type DotUsageOffset, type InboxRecord, type RecipeProposal, type RecipeRecord, type TaskLink, type ReflectionRun, type ScheduleRecord, type SettingProposal, type TaskRecord } from './contracts.ts'
 import { maxEntrySuffix, migrateAgreementEntries, migrateCognitionEntries } from './memory.ts'
 import { migrateTaskPermissionBaseline, TASK_PERMISSIONS } from './settings.ts'
+import { coreSettingsSnapshotSchema, type DotCoreSettingsSnapshot } from './core-settings.ts'
 import type { UpdateStatus } from './auto-update.ts'
 import type { SelfBackup, SelfUpgradeMarker } from './self-root.ts'
 import type { PastSegment, Segment } from './segments.ts'
@@ -168,6 +169,8 @@ const stateSchema = z.object({
   dotSessionId: z.string().optional(),
   dotWorkspaceId: z.string().optional(),
   settings: z.record(z.string(), z.unknown()).optional(),
+  /** Newest core settings snapshot Dorothy is durably known to have received. */
+  coreSettingsAcknowledged: coreSettingsSnapshotSchema.optional().catch(undefined),
   segment: segmentSchema.optional(),
   pastSegments: z.array(pastSegmentSchema).optional(),
   /** The human's own standing requirements, one entry per rule. */
@@ -231,6 +234,8 @@ export interface DotState {
   readonly dotWorkspaceId?: string
   /** The human's settings; read through parseSettings. */
   readonly settings?: Readonly<Record<string, unknown>>
+  /** Newest core settings snapshot Dorothy is durably known to have received. */
+  readonly coreSettingsAcknowledged?: DotCoreSettingsSnapshot
   /** The segment dotSessionId is running; absent for a session started before segments existed. */
   readonly segment?: Segment
   /** Ended segments, oldest first. */

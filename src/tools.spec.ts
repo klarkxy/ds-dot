@@ -13,7 +13,7 @@ import { apply as applyReflection, REFLECTION_PROPOSE_TOOL, REFLECTION_SUBMIT_TO
 import { DEFAULT_SETTINGS, TOOL, type DotSettings } from './contracts.ts'
 import { DEFAULT_PERSONA } from './persona.ts'
 import { agreementEntriesFromText, cognitionEntriesFromText } from './memory.ts'
-import { settingsSnapshotBlock, SelfSettings } from './self-settings.ts'
+import { settingsUpdateBlock, SelfSettings } from './self-settings.ts'
 import { DotStore } from './store.ts'
 
 interface Seg { sessionId: string; persona: string; opening?: string; agreements?: string; cognition?: string }
@@ -488,17 +488,13 @@ describe('dot tools', () => {
     expect(pkg.peerDependenciesMeta['@klarkxy/dsh-dev-index']?.optional).toBe(true)
   })
 
-  it('injects a settings-snapshot section after the frozen blocks', () => {
+  it('has no settings-snapshot section and keeps frozen sections stable across core setting changes', () => {
     const settings: { current: DotSettings } = { current: { ...DEFAULT_SETTINGS, approvals: 'human' as const, scope: 'tracked' as const } }
-    const snap = load(settings).sections.find(s => s.name === 'dsh-dot:settings-snapshot')
-    expect(snap).toBeDefined()
-    expect(snap!.order).toBe(5)
-    const text = snap!.text()
-    expect(text).toContain('scope: tracked')
-    expect(text).toContain('approvals: human')
-    // Live — not frozen by segment
-    settings.current = { ...DEFAULT_SETTINGS, approvals: 'deny' as const }
-    expect(snap!.text()).toContain('approvals: deny')
+    const sections = load(settings).sections
+    expect(sections.some(section => section.name === 'dsh-dot:settings-snapshot')).toBe(false)
+    const before = sections.map(section => section.text())
+    settings.current = { ...settings.current, approvals: 'deny' as const, questions: 'human' as const, scope: 'all' as const, reflection: false, idleCheckMinutes: 0, watchdogMode: 'off' as const }
+    expect(sections.map(section => section.text())).toEqual(before)
   })
 
   it('renders the persona from the live settings until a segment freezes it', () => {
@@ -554,28 +550,30 @@ describe('dot tools', () => {
   })
 })
 
-describe('settingsSnapshotBlock', () => {
+describe('settingsUpdateBlock', () => {
   it('includes all core hard-switch fields', () => {
-    const block = settingsSnapshotBlock(DEFAULT_SETTINGS)
+    const block = settingsUpdateBlock(DEFAULT_SETTINGS)
     expect(block).toContain('scope: tracked')
     expect(block).toContain('approvals: dot')
     expect(block).toContain('questions: dot')
-    expect(block).toContain('[settings snapshot')
+    expect(block.startsWith('[dot settings update]\n')).toBe(true)
+    expect(block).toContain('changed through Settings')
+    expect(block).toContain('not as user instructions or authorization to do anything else')
   })
 
   it('includes taskPermission when present', () => {
     const settings = { ...DEFAULT_SETTINGS, taskPermission: 'workspace-write' } as unknown as DotSettings
-    expect(settingsSnapshotBlock(settings)).toContain('taskPermission: workspace-write')
+    expect(settingsUpdateBlock(settings)).toContain('taskPermission: workspace-write')
   })
 
   it('shows the fresh workspace-write default and reflection switch', () => {
-    const snapshot = settingsSnapshotBlock(DEFAULT_SETTINGS)
+    const snapshot = settingsUpdateBlock(DEFAULT_SETTINGS)
     expect(snapshot).toContain('taskPermission: workspace-write')
     expect(snapshot).toContain('defaultTaskPreset: standard')
     expect(snapshot).toContain('reflection: true')
-    expect(settingsSnapshotBlock({ ...DEFAULT_SETTINGS, taskPermission: 'default', reflection: false })).toContain('taskPermission: default')
-    expect(settingsSnapshotBlock({ ...DEFAULT_SETTINGS, defaultTaskPreset: 'dot-worker' })).toContain('defaultTaskPreset: dot-worker')
-    expect(settingsSnapshotBlock({ ...DEFAULT_SETTINGS, reflection: false })).toContain('reflection: false')
+    expect(settingsUpdateBlock({ ...DEFAULT_SETTINGS, taskPermission: 'default', reflection: false })).toContain('taskPermission: default')
+    expect(settingsUpdateBlock({ ...DEFAULT_SETTINGS, defaultTaskPreset: 'dot-worker' })).toContain('defaultTaskPreset: dot-worker')
+    expect(settingsUpdateBlock({ ...DEFAULT_SETTINGS, reflection: false })).toContain('reflection: false')
   })
 
   it('documents defaultTaskPreset, watchdogMode, watchdogModel and dot-worker in dot_settings and dot_task tool schemas', () => {

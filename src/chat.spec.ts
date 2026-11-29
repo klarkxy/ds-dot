@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { chatItems, type RawEvent } from './chat.ts'
 import { formatToolDetail, summarizeToolCall } from './chat-format.ts'
+import { DEFAULT_SETTINGS } from './contracts.ts'
+import { settingsUpdateBlock } from './self-settings.ts'
 
 const ev = (seq: number, type: string, data: unknown): RawEvent => ({ seq, type, time: 1000 + seq, data })
 
@@ -66,6 +68,68 @@ describe('chatItems', () => {
     expect(items.map(item => item.kind)).toEqual(['notice', 'user'])
     expect(items[0]).toMatchObject({ text: note })
     expect(items[1]).toMatchObject({ text: 'hello there' })
+  })
+
+  it('hides a settings-only carried block while leaving the human text byte-identical', () => {
+    const settings = settingsUpdateBlock(DEFAULT_SETTINGS)
+    const items = chatItems([
+      ev(1, 'user/message', {
+        content: [{ type: 'text', text: `${settings}\n\nhello  there` }],
+        source: { kind: 'user', dshDot: { carriedChars: settings.length } },
+      }),
+    ])
+    expect(items).toMatchObject([{ kind: 'user', text: 'hello  there' }])
+  })
+
+  it('omits only the settings block when notices and agreement notes ride with it', () => {
+    const settings = settingsUpdateBlock(DEFAULT_SETTINGS)
+    const agreement = '[dot agreement notes]\nreview the old rule'
+    const notice = '[dot notice] watched task finished'
+    const carried = [settings, agreement, notice].join('\n\n')
+    const items = chatItems([
+      ev(1, 'user/message', {
+        content: [{ type: 'text', text: `${carried}\n\nplease check it` }],
+        source: { kind: 'user', dshDot: { carriedChars: carried.length } },
+      }),
+    ])
+    expect(items.map(item => item.kind)).toEqual(['notice', 'user'])
+    expect(items[0]).toMatchObject({ text: `${agreement}\n\n${notice}` })
+    expect(items[0]!.kind === 'notice' && items[0]!.text).not.toContain('[dot settings update]')
+    expect(items[1]).toMatchObject({ text: 'please check it' })
+  })
+
+  it('hides a settings block prepended to an automatic notice delivery', () => {
+    const settings = settingsUpdateBlock(DEFAULT_SETTINGS)
+    const notice = '[dot notice] Updates:\nWatched sessions:\n- turn-end · watched: done'
+    const items = chatItems([
+      ev(1, 'user/message', { content: [{ type: 'text', text: `${settings}\n\n${notice}` }], source: { kind: 'agent-message', form: 'relay' } }),
+    ])
+    expect(items).toMatchObject([{ kind: 'notice', text: notice }])
+  })
+
+  it('parses a reminder after a strict settings prefix without showing the settings text', () => {
+    const settings = settingsUpdateBlock(DEFAULT_SETTINGS)
+    const reminder = [
+      '[dot reminder] Reminders you set for yourself are due:',
+      '- sch-12ab34 "检查发布" (once; due 2026-11-11 21:30; now removed): 看看流水线结果',
+      'Do what each one asks now.',
+    ].join('\n')
+    const items = chatItems([
+      ev(1, 'user/message', { content: [{ type: 'text', text: `${settings}\n\n${reminder}` }], source: { kind: 'agent-message', form: 'relay' } }),
+    ])
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ kind: 'notice', text: reminder })
+    expect(items[0]!.kind === 'notice' && items[0]!.notice?.isReminder).toBe(true)
+    expect(items[0]!.kind === 'notice' && items[0]!.notice?.entries[0]?.kind).toBe('reminder')
+    expect(items[0]!.text).not.toContain('[dot settings update]')
+  })
+
+  it('does not strip or lose malformed human text that merely begins with the settings marker', () => {
+    const malformed = '[dot settings update]\nnot really a trusted block\n\nhello  there'
+    const items = chatItems([
+      ev(1, 'user/message', { content: [{ type: 'text', text: malformed }], source: { kind: 'user' } }),
+    ])
+    expect(items).toMatchObject([{ kind: 'user', text: malformed }])
   })
 
   it('keeps show_view cards with their presentation and the answers given to them', () => {

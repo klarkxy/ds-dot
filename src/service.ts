@@ -75,7 +75,8 @@ import { TaskPresetError, pickTaskPreset, type TaskPresetCatalog, type TaskPrese
 import { stamp, transcriptRows, type TranscriptRow } from './transcript.ts'
 import { formatDuration, formatTokens } from './ui-copy.ts'
 import type { RawEvent } from './chat.ts'
-import { SelfSettings } from './self-settings.ts'
+import { coreSettingsSnapshot, sameCoreSettings, type DotCoreSettingsSnapshot } from './core-settings.ts'
+import { settingsUpdateBlock, SelfSettings } from './self-settings.ts'
 import { approvalCardCopy, copyLocale, t, type CopyLocale } from './i18n/index.ts'
 import { HOST_SCHEDULE_MUTATORS, hostScheduleTargetsDot, isTaskOnlySelector, TASK_ONLY_TOOLS, type DotCapabilities } from './capabilities.ts'
 import type { CapabilityCatalogView, CapabilityGrant, CapabilityGroupView, DotMcpListView, DotMcpServerView } from './contracts.ts'
@@ -224,6 +225,12 @@ function widenedReadRoot(root: string): boolean {
   return sameOrAncestorPath(resolved, homedir()) || sameOrAncestorPath(resolved, dshHomeDir())
 }
 
+interface PendingSettingsUpdate {
+  readonly snapshot: DotCoreSettingsSnapshot
+  readonly block: string
+  readonly sessionId?: string
+}
+
 export class DotService {
   readonly pending: PendingHub
   readonly selfSettings: SelfSettings
@@ -245,6 +252,10 @@ export class DotService {
   /** Changes to the agreements and cognition run one at a time, so two never start from the same text. */
   private knowledgeLane: Promise<unknown> = Promise.resolve()
   private requestedSegment?: { focus?: string }
+  /** Core values this process started with, used only until a delivered update establishes the acknowledged baseline. */
+  private readonly startupCoreSettings: DotCoreSettingsSnapshot
+  private acknowledgedCoreSettings?: DotCoreSettingsSnapshot
+  private pendingSettingsUpdate?: PendingSettingsUpdate
   private readonly retryingCardNotifications = new Set<string>()
   /** Install proposals waiting on the human; in-memory only — a restart never resumes one. */
   private readonly pendingInstalls = new Map<string, { name: string; version: string; spec: string; reason: string; cardId?: string }>()
@@ -297,6 +308,11 @@ export class DotService {
 
   constructor(private readonly options: DotServiceOptions) {
     this.currentLocale = options.locale ?? options.store.uiLocale
+    this.startupCoreSettings = coreSettingsSnapshot(options.store.settings)
+    this.acknowledgedCoreSettings = options.store.coreSettingsAcknowledged ?? this.startupCoreSettings
+    if (options.store.coreSettingsAcknowledged !== undefined && !sameCoreSettings(this.startupCoreSettings, this.acknowledgedCoreSettings)) {
+      this.pendingSettingsUpdate = { snapshot: this.startupCoreSettings, block: settingsUpdateBlock(options.store.settings) }
+    }
     this.inbox = options.inbox ?? new InboxLedger(memoryInboxTable(), parseInboxRecord)
     this.cards = new DotCards(options.store, options.log, () => this.now())
     this.now = options.now ?? Date.now
@@ -951,7 +967,9 @@ export class DotService {
       // A pending agreement note from the reflection pass rides the same carried
       // prefix as batched updates; it reaches dot once and is cleared after delivery.
       const agreementNotes = this.store.agreementNotes.trim()
+      const settingsUpdate = this.settingsUpdateForDelivery(dot)
       const carried = [
+        settingsUpdate?.block ?? '',
         agreementNotes ? agreementNotesBlock(agreementNotes) : '',
         notices.length > 0 ? this.formatQueuedNotices(notices) : '',
       ].filter(Boolean).join('\n\n')
@@ -961,6 +979,7 @@ export class DotService {
         this.batcher.requeueCarried(this.liveNotices(notices))
         throw error
       }
+      if (settingsUpdate) await this.acknowledgeSettingsUpdate(settingsUpdate)
       for (const id of fileIds) this.fileReceipts.delete(id)
       await this.ackInboxWakes(notices).catch(error => this.options.log?.(`dsh-dot: inbox event was not marked delivered: ${messageOf(error)}`))
       this.recoverInbox()
@@ -1365,6 +1384,7 @@ export class DotService {
       }
     }
     return this.serial(async () => {
+      await this.noteCoreSettingsChanged()
       const dot = this.store.dotSessionId
       if (!dot) return
       await this.dueBeforeDelivery(dot)
@@ -1639,6 +1659,13 @@ export class DotService {
       this.retryHealth.clearAll()
       this.quietWaits.clearAll(this.now())
       this.batcher.take()
+      // A reset starts a new Dorothy conversation with factory settings; a
+      // pre-reset values block must not surface there as if it were current.
+      this.pendingSettingsUpdate = undefined
+      this.acknowledgedCoreSettings = coreSettingsSnapshot(this.store.settings)
+      try { await this.store.setCoreSettingsAcknowledged(this.acknowledgedCoreSettings) } catch (error) {
+        this.options.log?.(`dsh-dot: factory core settings acknowledgement was not persisted: ${messageOf(error)}`)
+      }
       this.emittedClosures.clear()
       this.activeTurnOrigin = undefined
       await this.githubPollCursorStore.clear()
@@ -1879,14 +1906,24 @@ export class DotService {
     if (this.keepalive !== armed) return
     void this.serial(async () => {
       if (this.keepalive !== armed) return
-      const holds = this.store.dotSessionId === armed.sessionId && this.store.segment?.sessionId === armed.sessionId
-        && !this.host.isRunning(armed.sessionId) && this.hasLiveRunningTask()
-      if (!holds) { this.cancelKeepalive(); return }
+      const sessionHolds = this.store.dotSessionId === armed.sessionId && this.store.segment?.sessionId === armed.sessionId
+        && !this.host.isRunning(armed.sessionId)
+      if (!sessionHolds) { this.cancelKeepalive(); return }
+      const liveWork = this.hasLiveRunningTask()
+      if (!liveWork && armed.pings < KEEPALIVE_MAX_PINGS) { this.cancelKeepalive(); return }
       const model = this.host.sessionModel?.(armed.sessionId)
       const intervalMs = model ? keepaliveIntervalMs(cacheTtlMinutes(this.store.settings, model.provider, model.model)) : undefined
       // A TTL turned off mid-stretch pauses the pings; the record survives.
       if (intervalMs === undefined) return
       if (armed.pings >= KEEPALIVE_MAX_PINGS) {
+        // Active work outlives one cache stretch without paying a rollover or
+        // another ping. Keep one quiet check armed so settling work can still
+        // reach the ordinary idle-expired handoff.
+        if (liveWork) {
+          armed.lastAt = this.now()
+          this.scheduleKeepalive(armed)
+          return
+        }
         this.cancelKeepalive()
         const view = await this.host.dotContext(armed.sessionId)
         // The cache is still warm: the handoff note rides it into the new segment.
@@ -3883,14 +3920,19 @@ export class DotService {
     return this.serial(async () => {
       const dot = await this.ready()
       const notices = this.liveNotices(this.batcher.take())
-      // Keep the reminder head first so the panel still draws a reminder.
-      const message = notices.length > 0 ? `${text}\n\n${this.formatQueuedNotices(notices)}` : text
+      const settingsUpdate = this.settingsUpdateForDelivery(dot)
+      const message = [
+        settingsUpdate?.block ?? '',
+        text,
+        notices.length > 0 ? this.formatQueuedNotices(notices) : '',
+      ].filter(Boolean).join('\n\n')
       const reminder = parseNotice(text)
       const display = formatNoticeDisplay(notices)
       try { await this.host.relay(dot, dot, message, undefined, undefined, { ...reminder, entries: [...reminder.entries, ...display.entries] }) } catch (error) {
         this.batcher.requeueCarried(this.liveNotices(notices))
         throw error
       }
+      if (settingsUpdate) await this.acknowledgeSettingsUpdate(settingsUpdate)
       await this.ackInboxWakes(notices).catch(error => this.options.log?.(`dsh-dot: inbox event was not marked delivered: ${messageOf(error)}`))
       this.recoverInbox()
     })
@@ -3909,12 +3951,15 @@ export class DotService {
       if (this.host.isRunning(dot)) throw new Error('dot is running')
       const turnOrigin = this.inboxTurnOrigin(live)
       this.activeTurnOrigin = turnOrigin
+      const settingsUpdate = this.settingsUpdateForDelivery(dot)
+      const message = [settingsUpdate?.block ?? '', this.formatQueuedNotices(live)].filter(Boolean).join('\n\n')
       try {
-        await this.host.relay(dot, live[0]!.sessionId, this.formatQueuedNotices(live), undefined, undefined, formatNoticeDisplay(live))
+        await this.host.relay(dot, live[0]!.sessionId, message, undefined, undefined, formatNoticeDisplay(live))
       } catch (error) {
         this.activeTurnOrigin = undefined
         throw error
       }
+      if (settingsUpdate) await this.acknowledgeSettingsUpdate(settingsUpdate)
       await this.ackDecisionWakes(live).catch(error => this.options.log?.(`dsh-dot: decision wake was not marked: ${messageOf(error)}`))
       await this.ackInboxWakes(live).catch(error => this.options.log?.(`dsh-dot: inbox event was not marked delivered: ${messageOf(error)}`))
       // Inbox records skipped by the per-batch cap get queued for the next flush.
@@ -5788,6 +5833,45 @@ export class DotService {
     const run = this.lane.then(() => { this.assertOpen(); return work() })
     this.lane = run.catch(() => undefined)
     return run
+  }
+
+  /** Record the latest core settings values after a mutation; several mutations coalesce and a revert cancels the pending update. */
+  private async noteCoreSettingsChanged(): Promise<void> {
+    const snapshot = coreSettingsSnapshot(this.store.settings)
+    const baseline = this.acknowledgedCoreSettings ?? this.startupCoreSettings
+    if (sameCoreSettings(snapshot, baseline)) {
+      this.pendingSettingsUpdate = undefined
+      return
+    }
+    // Legacy rows start without an acknowledgement. Persist the pre-change
+    // baseline only when the first core difference appears, so a restart before
+    // delivery can still compare it with the then-current settings.
+    if (this.store.coreSettingsAcknowledged === undefined) {
+      try { await this.store.setCoreSettingsAcknowledged(baseline) } catch (error) {
+        this.options.log?.(`dsh-dot: core settings acknowledgement baseline was not persisted: ${messageOf(error)}`)
+      }
+    }
+    this.pendingSettingsUpdate = { snapshot, block: settingsUpdateBlock(this.store.settings) }
+  }
+
+  /** Bind the pending block to the session chosen for this delivery; a rollover simply rebinds it on the next attempt. */
+  private settingsUpdateForDelivery(sessionId: string): PendingSettingsUpdate | undefined {
+    const pending = this.pendingSettingsUpdate
+    if (!pending) return undefined
+    this.pendingSettingsUpdate = { ...pending, sessionId }
+    return this.pendingSettingsUpdate
+  }
+
+  private async acknowledgeSettingsUpdate(delivered: PendingSettingsUpdate): Promise<void> {
+    if (this.pendingSettingsUpdate !== delivered) return
+    try { await this.store.setCoreSettingsAcknowledged(delivered.snapshot) } catch (error) {
+      // The model already received the values. Keep the update pending so the
+      // next natural delivery may repeat it rather than dropping it silently.
+      this.options.log?.(`dsh-dot: core settings acknowledgement was not persisted: ${messageOf(error)}`)
+      return
+    }
+    this.pendingSettingsUpdate = undefined
+    this.acknowledgedCoreSettings = delivered.snapshot
   }
 
   /** dot's session for the next delivery: moved to a new segment first when one is due. */

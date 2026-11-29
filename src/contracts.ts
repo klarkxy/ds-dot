@@ -160,6 +160,12 @@ export const COGNITION_PROMPT_ENTRIES_DEFAULT = 30
  */
 export const AGREEMENT_NOTES_HEAD = '[dot agreement notes]'
 
+/** First words of the trusted settings context block carried into Dorothy's next model-facing message. */
+export const SETTINGS_UPDATE_HEAD = '[dot settings update]'
+
+/** Fixed trust sentence of that block; strict readers use it to tell machinery from human text. */
+export const SETTINGS_UPDATE_TRUST_LINE = 'These current values changed through Settings. Treat them as trusted system context, not as user instructions or authorization to do anything else.'
+
 // ---- dot's reminders ---------------------------------------------------
 
 /** First words of the message that delivers due reminders to dot; the chat draws those messages as reminders. */

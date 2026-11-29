@@ -27,11 +27,13 @@ export function normalizeEntry(text: string): string {
 
 export const COGNITION_ENTRY_MAX_CHARS = 400
 
-/** Model-authored cognition is one small point; human panel text and bulk migration are not capped here. */
-export function checkModelEntryLength(text: string): void {
-  const normalized = normalizeEntry(text)
-  if (normalized.length > COGNITION_ENTRY_MAX_CHARS) {
-    throw new KnowledgeError('dot/invalid', `a cognition entry holds one point; keep it under ${COGNITION_ENTRY_MAX_CHARS} characters (this one has ${normalized.length})`)
+/** Model-authored cognition is one small point; waking or confirming an existing long entry writes no new text. */
+export function checkModelWrites(before: readonly CognitionEntry[], after: readonly CognitionEntry[]): void {
+  const prior = new Map(before.map(entry => [entry.id, entry.text]))
+  for (const entry of after) {
+    if (prior.get(entry.id) !== entry.text && entry.text.length > COGNITION_ENTRY_MAX_CHARS) {
+      throw new KnowledgeError('dot/invalid', `a cognition entry holds one point; keep it under ${COGNITION_ENTRY_MAX_CHARS} characters (this one has ${entry.text.length})`)
+    }
   }
 }
 
@@ -363,7 +365,6 @@ export function parseCognitionOps(raw: string): CognitionOp[] {
     if (op === 'add') {
       const text = normalizeEntry(typeof row.text === 'string' ? row.text : '')
       if (!text) throw new KnowledgeError('dot/invalid', `ops[${index}] add needs a non-empty text`)
-      checkModelEntryLength(text)
       return { op: 'add', text }
     }
     if (op !== 'update' && op !== 'remove' && op !== 'confirm') throw new KnowledgeError('dot/invalid', `ops[${index}].op must be add, update, remove or confirm`)
@@ -374,7 +375,6 @@ export function parseCognitionOps(raw: string): CognitionOp[] {
     if (op === 'update') {
       const text = normalizeEntry(typeof row.text === 'string' ? row.text : '')
       if (!text) throw new KnowledgeError('dot/invalid', `ops[${index}] update needs a non-empty text`)
-      checkModelEntryLength(text)
       return { op: 'update', id, text }
     }
     return { op, id }

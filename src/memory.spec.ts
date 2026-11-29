@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AgreementEntry, CognitionEntry } from './contracts.ts'
 import {
-  agreementEntriesFromText, agreementsSection, agreementsText, applyAgreementEdit, applyCognitionEdit, applyCognitionOps,
+  agreementEntriesFromText, agreementsSection, agreementsText, applyAgreementEdit, applyCognitionEdit, applyCognitionOps, checkModelWrites,
   cognitionEntriesFromText, cognitionSection, cognitionText, cognitionWithActive, filterCognitionEntries, matchEntry, maxEntrySuffix, migrateAgreementEntries,
   migrateCognitionEntries, normalizeEntry, parseCognitionOps, parseKnowledgeEdit, rankCognition, sameCognitionContent, sameEntries, splitEntryText,
 } from './memory.ts'
@@ -294,14 +294,17 @@ describe('reflection ops', () => {
     expect(next.map(entry => entry.id)).toEqual(['c1', 'c5'])
   })
 
-  it('bounds reflection add and update text at 400 normalized characters', () => {
+  it('bounds only newly written model cognition text at 400 characters', () => {
     const full = 'x'.repeat(400)
     const over = 'x'.repeat(401)
-    expect(parseCognitionOps(JSON.stringify([{ op: 'add', text: full }]))[0]).toMatchObject({ op: 'add', text: full })
-    expect(parseCognitionOps(JSON.stringify([{ op: 'update', id: 'c1', text: full }]))[0]).toMatchObject({ op: 'update', text: full })
-    expect(() => parseCognitionOps(JSON.stringify([{ op: 'add', text: over }]))).toThrowError(expect.objectContaining({ code: 'dot/invalid' }))
-    expect(() => parseCognitionOps(JSON.stringify([{ op: 'add', text: over }]))).toThrow(/under 400 characters \(this one has 401\)/)
-    expect(() => parseCognitionOps(JSON.stringify([{ op: 'update', id: 'c1', text: over }]))).toThrowError(expect.objectContaining({ code: 'dot/invalid' }))
+    expect(parseCognitionOps(JSON.stringify([{ op: 'add', text: over }]))[0]).toMatchObject({ op: 'add', text: over })
+
+    const before = [cognition('c1', 'v'.repeat(500), 1, 3)]
+    expect(() => checkModelWrites(before, [{ ...before[0]!, seenAt: 20 }])).not.toThrow()
+    expect(() => checkModelWrites(before, [cognition('c2', full, 20, 20)])).not.toThrow()
+    expect(() => checkModelWrites(before, [cognition('c2', over, 20, 20)])).toThrowError(expect.objectContaining({ code: 'dot/invalid' }))
+    expect(() => checkModelWrites(before, [cognition('c2', over, 20, 20)])).toThrow(/under 400 characters \(this one has 401\)/)
+    expect(() => checkModelWrites(before, [{ ...before[0]!, text: over }])).toThrowError(expect.objectContaining({ code: 'dot/invalid' }))
   })
 
   it('validates everything first: a bad op drops the whole set', () => {

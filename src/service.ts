@@ -52,7 +52,7 @@ import { ACCEPTED_DELIVERY_HINT, IDLE_SILENCE_HINT } from './task-hints.ts'
 import { AutoUpdater, type PluginManagerLike, type UpdateStatus } from './auto-update.ts'
 import { DOT_TRACE, emitDotTrace, type DotTraceInput } from './trace.ts'
 import type { RunAccess, RunKind, ChangePriority, TaskLink } from './contracts.ts'
-import { KnowledgeError, agreementEntriesFromText, agreementNotesBlock, agreementsSection, applyAgreementEdit, applyCognitionEdit, applyCognitionOps, checkModelEntryLength, cognitionSection, cognitionWithActive, filterCognitionEntries, matchEntry, normalizeEntry, parseCognitionOps, parseKnowledgeEdit, sameEntries } from './memory.ts'
+import { KnowledgeError, agreementEntriesFromText, agreementNotesBlock, agreementsSection, applyAgreementEdit, applyCognitionEdit, applyCognitionOps, checkModelWrites, cognitionSection, cognitionWithActive, filterCognitionEntries, matchEntry, normalizeEntry, parseCognitionOps, parseKnowledgeEdit, sameEntries } from './memory.ts'
 import { COGNITION_PROMPT_ENTRIES_DEFAULT, type AgreementEntry, type CognitionEntry, type KnowledgeEdit } from './contracts.ts'
 import { deliverPeer, guardRunWriteTool, PeerLedger, refreshChildSeals, sealChildSession, type PeerSendInput } from './peer.ts'
 import { PendingHub, type PendingAnswer } from './pending.ts'
@@ -63,7 +63,7 @@ import { ReminderClock } from './reminders.ts'
 import { routeRequest } from './rules.ts'
 import { ScheduleInputError, describeTiming, onceDelivered, scheduleLines, type ScheduleInput } from './schedule.ts'
 import { KEEPALIVE_MAX_PINGS, cacheTtlMinutes, defaultCacheTtl, keepaliveIntervalMs } from './keepalive.ts'
-import { EMPTY_CAPABILITIES_SIGNATURE, IDLE_MIN_TOKENS, openingText, reasonAfterTurn, reasonBeforeDelivery, rolloverBlocked, type Segment } from './segments.ts'
+import { EMPTY_CAPABILITIES_SIGNATURE, IDLE_MIN_TOKENS, openingText, reasonAfterTurn, reasonBeforeDelivery, rolloverBlocked, handoffTokens, type Segment } from './segments.ts'
 import { parseInboxRecord } from './storage.ts'
 import type { DotStore } from './store.ts'
 import { factoryResetArchiveIds, factoryResetCounts, factoryResetStopGap, factoryResetTokenError, issueFactoryResetToken, type FactoryResetStopEvidence } from './factory-reset.ts'
@@ -1430,11 +1430,12 @@ export class DotService {
       if (latest) await this.store.noteConversation(latest.at, true)
       const requested = this.requestedSegment
       const view = await this.host.dotContext(sessionId)
-      const reason: RolloverReason | undefined = requested ? 'dot-requested' : reasonAfterTurn(view)
+      const handoff = handoffTokens(this.store.segment?.opening)
+      const reason: RolloverReason | undefined = requested ? 'dot-requested' : reasonAfterTurn(view, handoff)
       if (!reason) {
-        if (!requested && rolloverBlocked(view) && this.rolloverBlockedWarnedSession !== sessionId) {
+        if (!requested && rolloverBlocked(view, handoff) && this.rolloverBlockedWarnedSession !== sessionId) {
           this.rolloverBlockedWarnedSession = sessionId
-          const fixed = view.breakdown!.system + view.breakdown!.tools
+          const fixed = view.breakdown!.system + view.breakdown!.tools - handoff
           this.options.log?.(`dsh-dot: rollover skipped for ${sessionId}: the fixed prompt (${fixed} tokens) is at least half of the rollover line (${view.rolloverAt}); trim [agreements] or pinned cognition`)
         }
         this.armKeepalive(sessionId, this.repliedInEvents(events).replied)
@@ -1459,12 +1460,17 @@ export class DotService {
       await this.refreezeIfUnreplied(id).catch(() => undefined)
     }
     const raw = await this.host.dotContext(id)
+    let visible = raw
+    if (rolloverBlocked(raw, handoffTokens(this.store.segment?.opening))) {
+      const { rolloverAt: _rolloverAt, ...rest } = raw
+      visible = rest
+    }
     const sections = this.contextSections()
     const watchdog = this.watchdogDiagnostics()
-    if (!raw.live) return { ...raw, sections, watchdog }
-    const segmentRaw = raw.usage ?? usageFromEvents(await this.host.readEvents(id).catch(() => []))
+    if (!visible.live) return { ...visible, sections, watchdog }
+    const segmentRaw = visible.usage ?? usageFromEvents(await this.host.readEvents(id).catch(() => []))
     return {
-      ...raw,
+      ...visible,
       sections,
       usage: combineUsage(segmentRaw, id, this.store.usageCarry, this.store.usageOffset),
       watchdog,
@@ -3252,8 +3258,8 @@ export class DotService {
       const before = this.store.cognitionEntries
       let after: readonly CognitionEntry[]
       try {
-        checkModelEntryLength(text)
         after = applyCognitionEdit(before, { op: 'add', text }, this.now(), () => this.store.nextKnowledgeId('c'))
+        checkModelWrites(before, after)
       } catch (error) {
         throw this.knowledgeError(error)
       }
@@ -3278,8 +3284,8 @@ export class DotService {
       if (target.pinned === true) throw new DotError('dot/pinned', `"${target.text}" is pinned by the human; only the human can change it`)
       let after: readonly CognitionEntry[]
       try {
-        checkModelEntryLength(text)
         after = applyCognitionEdit(before, { op: 'edit', id: target.id, text }, this.now(), () => this.store.nextKnowledgeId('c'))
+        checkModelWrites(before, after)
       } catch (error) {
         throw this.knowledgeError(error)
       }
@@ -3417,6 +3423,7 @@ export class DotService {
       try {
         ops = parseCognitionOps(raw)
         after = applyCognitionOps(before, ops, this.now(), () => this.store.nextKnowledgeId('c'))
+        checkModelWrites(before, after)
       } catch (error) {
         throw this.knowledgeError(error)
       }
@@ -6012,7 +6019,7 @@ export class DotService {
       seenCognition,
       capabilities: wanted.capabilities,
       frozenCapabilities: segment.capabilities,
-    }) ?? reasonAfterTurn(view)
+    }) ?? reasonAfterTurn(view, handoffTokens(this.store.segment?.opening))
   }
 
   /**

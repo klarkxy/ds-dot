@@ -27,6 +27,7 @@ import { TASK_BRANCH_PREFIX, TASK_WORKTREES_DIR, listTaskWorktrees, runGit } fro
 import { killProcessTree, libHashOf, runSelfBuild, selfUpgradeJournalPath } from './self-root.ts'
 import { canonicalPath, onDiskPath } from './work.ts'
 import { upsertRecipeOutcome } from './recipes.ts'
+import { handoffTokens } from './segments.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
@@ -853,6 +854,29 @@ describe('DotService segments', () => {
     ])
   })
 
+  it('does not count the replaceable handoff as fixed prompt when checking rollover', async () => {
+    const h = setup()
+    const first = await h.service.ensureDot()
+    h.events.set(first, [human('a', 10), reply('b', 20)])
+    h.setContext(OVER_THE_LINE)
+    await h.service.onDotIdle(first)
+    const dot = h.store.dotSessionId!
+    expect(dot).not.toBe(first)
+
+    const handoff = handoffTokens(h.store.segment?.opening)
+    expect(handoff).toBeGreaterThan(0)
+    h.events.set(dot, [human('c', 30), reply('d', 40)])
+    h.setContext({
+      ...OVER_THE_LINE,
+      breakdown: { system: 34_998 + handoff, tools: 1, messages: 45_000 },
+    })
+
+    await h.service.onDotIdle(dot)
+
+    expect(h.store.dotSessionId).not.toBe(dot)
+    expect(h.store.segment).toMatchObject({ reason: 'context-full' })
+  })
+
   it('checks the line again before a delivery when the turn-end check could not move', async () => {
     const h = setup()
     const dot = await h.service.ensureDot()
@@ -896,6 +920,20 @@ describe('DotService segments', () => {
     expect(third).not.toBe(second)
     expect(h.calls).toContain(`handoff-view ${second} ${third}`)
     expect(h.store.segment?.openCard).toBeUndefined()
+  })
+
+  it('omits the rollover line from the context view when the fixed-prompt guard blocks rollover', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 30_000, tools: 5_000, messages: 45_000 } })
+
+    const blocked = await h.service.contextView()
+
+    expect(blocked.usedTokens).toBe(80_000)
+    expect(blocked.rolloverAt).toBeUndefined()
+
+    h.setContext({ ...OVER_THE_LINE, breakdown: { system: 20_000, tools: 5_000, messages: 45_000 } })
+    expect((await h.service.contextView()).rolloverAt).toBe(70_000)
   })
 
   it('accumulates token usage across segment rollovers and supports clearing mid-segment', async () => {
@@ -1673,10 +1711,36 @@ describe('DotService knowledge', () => {
     await h.service.cognitionAdd('q'.repeat(400))
     await expect(h.service.cognitionUpdate('q'.repeat(400), 'r'.repeat(401))).rejects.toMatchObject({ code: 'dot/invalid', message: expect.stringContaining('under 400 characters') })
     await h.service.editCognition({ op: 'add', text: 'u'.repeat(1000) })
+    await expect(h.service.cognitionUpdate('u'.repeat(1000), 'u'.repeat(1000))).resolves.toContain('Updated')
 
     const texts = h.store.agreementEntries.map(entry => entry.text)
     expect(texts).toEqual(['z'.repeat(4500), 'x'.repeat(500), 'y'.repeat(4200)])
     expect(h.store.cognitionEntries.map(entry => entry.text)).toEqual(['q'.repeat(400), 'u'.repeat(1000)])
+  })
+
+  it('wakes an existing long cognition entry instead of rejecting its unchanged text', async () => {
+    const h = setup(undefined, undefined, undefined, { cognitionPromptEntries: 1 })
+    const long = 'w'.repeat(500)
+    await h.service.editCognition({ op: 'add', text: long })
+    h.advance(10)
+    await h.service.cognitionAdd('fresh short')
+
+    const dormant = (await h.service.knowledgeView()).cognition.entries.find(entry => entry.text === long)
+    expect(dormant).toMatchObject({ id: 'c1', active: false, seenAt: 1000 })
+
+    h.advance(10)
+    await h.service.cognitionAdd(long)
+    expect(h.store.cognitionEntries.find(entry => entry.id === 'c1')).toMatchObject({ text: long, seenAt: 1020 })
+
+    const applyOps = h.service as unknown as { applyCognitionOps(ops: string, baseVersion: number): Promise<void> }
+    h.advance(10)
+    await applyOps.applyCognitionOps(JSON.stringify([{ op: 'add', text: long }]), h.store.cognitionVersion)
+    expect(h.store.cognitionEntries.find(entry => entry.id === 'c1')).toMatchObject({ text: long, seenAt: 1030 })
+
+    await expect(applyOps.applyCognitionOps(JSON.stringify([{ op: 'add', text: 'x'.repeat(401) }]), h.store.cognitionVersion))
+      .rejects.toMatchObject({ code: 'dot/invalid', message: expect.stringContaining('under 400 characters') })
+    await expect(applyOps.applyCognitionOps(JSON.stringify([{ op: 'update', id: 'c2', text: 'y'.repeat(401) }]), h.store.cognitionVersion))
+      .rejects.toMatchObject({ code: 'dot/invalid', message: expect.stringContaining('under 400 characters') })
   })
 
   it('matches cognition entries by text or unique substring, dormant ones too, and refuses pinned ones', async () => {

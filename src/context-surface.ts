@@ -6,7 +6,7 @@
 import type { DotContextNode, DotContextParts, DotContextSurface } from './contracts.ts'
 import { toolResultFailed, type RawEvent } from './chat.ts'
 
-const CHARS_PER_TOKEN = 4
+export const CHARS_PER_TOKEN = 4
 const BLOCK_OVERHEAD = 4
 const ROLE_OVERHEAD = 4
 const TEXT_MAX = 4_000

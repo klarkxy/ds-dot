@@ -4458,7 +4458,7 @@ export class DotService {
       for (const change of terminal.slice(0, excess)) {
         for (const run of runs.filter(row => row.changeId === change.id)) await this.captureRunUsageFor(run.id)
       }
-      const { prunedChanges, keptArtifacts } = await this.store.pruneWorkHistory(maxKeep, async change => {
+      const { prunedChanges, keptArtifacts, sweptRows } = await this.store.pruneWorkHistory(maxKeep, async change => {
         // A leftover isolated worktree goes with its change; a branch carrying
         // commits stays (removeTaskWorktree only -d deletes, which git refuses
         // for unmerged work). A pruned change takes its links with it.
@@ -4480,10 +4480,8 @@ export class DotService {
           at: change.updatedAt,
         }))
       }, this.now())
-      if (prunedChanges.length > 0) {
-        pruneSnapshots(this.options.homeDir, keptArtifacts)
-        await this.checkRecipeRegressions()
-      }
+      if (prunedChanges.length > 0 || sweptRows > 0) pruneSnapshots(this.options.homeDir, keptArtifacts)
+      if (prunedChanges.length > 0) await this.checkRecipeRegressions()
     } catch { /* best-effort background retention cleanup */ }
   }
 

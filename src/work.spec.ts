@@ -1107,8 +1107,10 @@ describe('crash-safe prune ordering, orphan sweep, and change numbering', () => 
         list.push(call.failedRounds)
         byChange.set(call.changeId, list)
       }
+      const originalRounds: Record<string, number> = { 'c-1': 2, 'c-2': 1 }
       for (const [changeId, rounds] of byChange) {
         expect(new Set(rounds).size, `k=${k}: ${changeId} outcome failedRounds drifted across retries: ${rounds.join(',')}`).toBe(1)
+        expect(rounds[0], `k=${k}: ${changeId} outcome failedRounds lost its original value`).toBe(originalRounds[changeId])
       }
     }
   })

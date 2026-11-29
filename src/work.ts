@@ -2282,15 +2282,15 @@ export class WorkBook {
     removeDurable?: (table: 'changes' | 'inputs' | 'runs' | 'verifications', key: string) => Promise<void>,
     beforeRemove?: (change: ChangeRecord, failedRounds: number) => Promise<void>,
     at = Date.now(),
-  ): Promise<{ readonly prunedChanges: readonly string[]; readonly keptArtifacts: ReadonlySet<string> }> {
+  ): Promise<{ readonly prunedChanges: readonly string[]; readonly keptArtifacts: ReadonlySet<string>; readonly sweptRows: number }> {
     return this.exclusive(async () => {
-      if (this.recovery) return { prunedChanges: [], keptArtifacts: this.referencedArtifacts() }
-      await this.sweepOrphanRows(removeDurable)
+      if (this.recovery) return { prunedChanges: [], keptArtifacts: this.referencedArtifacts(), sweptRows: 0 }
+      const sweptRows = await this.sweepOrphanRows(removeDurable)
       const terminalChanges = [...this.changes.values()]
         .filter(change => changeIsTerminal(change, [...this.runs.values()].filter(run => run.changeId === change.id)))
         .sort((a, b) => a.updatedAt - b.updatedAt || Number(a.id.slice(2)) - Number(b.id.slice(2)))
       const excess = Math.max(0, terminalChanges.length - Math.max(1, maxKeep))
-      if (excess === 0) return { prunedChanges: [], keptArtifacts: this.referencedArtifacts() }
+      if (excess === 0) return { prunedChanges: [], keptArtifacts: this.referencedArtifacts(), sweptRows }
       const victims = terminalChanges.slice(0, excess)
       const prunedChanges: string[] = []
       for (const change of victims) {
@@ -2326,12 +2326,12 @@ export class WorkBook {
         prunedChanges.push(change.id)
       }
       if (prunedChanges.length > 0) this.currentRevision += 1
-      return { prunedChanges, keptArtifacts: this.referencedArtifacts() }
+      return { prunedChanges, keptArtifacts: this.referencedArtifacts(), sweptRows }
     })
   }
 
   /** Reap child rows whose change is gone — leftovers of a prune interrupted mid-victim. */
-  private async sweepOrphanRows(removeDurable?: (table: 'changes' | 'inputs' | 'runs' | 'verifications', key: string) => Promise<void>): Promise<void> {
+  private async sweepOrphanRows(removeDurable?: (table: 'changes' | 'inputs' | 'runs' | 'verifications', key: string) => Promise<void>): Promise<number> {
     let swept = 0
     const tables = [
       ['verifications', this.verifications],
@@ -2347,6 +2347,7 @@ export class WorkBook {
       }
     }
     if (swept > 0) this.currentRevision += 1
+    return swept
   }
 
   /**

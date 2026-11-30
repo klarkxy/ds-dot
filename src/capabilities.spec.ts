@@ -1196,10 +1196,12 @@ describe('propose_install', () => {
     const decision = service.decideProposal(proposal.id, true)
     await installStarted
     expect(service.proposalViews().find(row => row.id === proposal.id)).toMatchObject({ installing: true })
-    expect(store.cards.find(row => row.id === card.id)?.expired).toBe(true)
+    expect(store.cards.find(row => row.id === card.id)?.expired).toBe(false)
     expect(quiet()).toBe(false)
     await expect(service.serialSettings(async () => 'free')).resolves.toBe('free')
     await expect(service.decideProposal(proposal.id, true)).rejects.toThrow(/already being installed/)
+    await expect(service.answerCard(card.id, 'approval', { confirmed: true })).rejects.toThrow(/already being installed/)
+    expect(store.cards.find(row => row.id === card.id)?.answer).toBeUndefined()
     release({ changed: true, application: 'applied', bundle: 'dsh-x', version: '1.2.3' })
     await expect(decision).resolves.toContain('Installed dsh-x@1.2.3')
     expect(store.proposal(proposal.id)).toMatchObject({ status: 'approved' })

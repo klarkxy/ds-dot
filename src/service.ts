@@ -1303,7 +1303,6 @@ export class DotService {
           const pm = this.options.capabilities?.pluginManager()
           if (typeof pm?.installBundle !== 'function') return { message: await this.decideInstallProposalNow(proposal, true), changed: false }
           this.installingProposals.add(id)
-          await this.expireProposalCards(id)
           installApproval = { proposal, pm, decidedAt: this.now() }
           return { message: '', changed: false }
         } finally {

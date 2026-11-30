@@ -980,9 +980,9 @@ describe('run origin provenance', () => {
   })
 
 
-  async function roundsHarness() {
+  async function roundsHarness(maxConcurrentRuns = 1) {
     const { book } = openBook()
-    const change = await book.createChange({ title: 'Rounds', cwd: '/proj', goal: 'Test', requirements: [{ requirementRef: 'R1', text: 'Test', required: true }], at: 1 })
+    const change = await book.createChange({ title: 'Rounds', cwd: '/proj', goal: 'Test', requirements: [{ requirementRef: 'R1', text: 'Test', required: true }], maxConcurrentRuns, at: 1 })
     const startRun = async (at: number) => {
       const reserved = await book.reserveRun({ changeId: change.id, kind: 'work', cwd: '/proj', writeScope: { kind: 'paths', paths: [] }, at })
       if (!reserved.ok) throw new Error(reserved.message)
@@ -1034,6 +1034,25 @@ describe('run origin provenance', () => {
     await verify([secondFailed], 'fail', 110)
     expect(book.failedRounds(change.id)).toBe(1)
     expect(book.failedRoundsAcrossInputs(change.id)).toBe(4)
+  })
+
+  it('absorbs a failed parallel writer into the same round as its closeout verification', async () => {
+    const { book, change, startRun, finish, verify } = await roundsHarness(2)
+    const failedRun = await startRun(10)
+    const passedRun = await startRun(20)
+    await finish(failedRun, 'failed', 30)
+    await finish(passedRun, 'completed', 40)
+    await verify([failedRun, passedRun], 'fail', 50)
+    expect(book.failedRounds(change.id)).toBe(1)
+  })
+
+  it('starts a new counting round after any verification verdict', async () => {
+    const { book, change, startRun, finish, verify } = await roundsHarness()
+    const run1 = await startRun(10)
+    await finish(run1, 'failed', 20)
+    await verify([run1], 'pass', 30)
+    await verify([run1], 'fail', 40)
+    expect(book.failedRounds(change.id)).toBe(2)
   })
 
   it('counts later rework verdicts even when runIds also name an earlier failed run', async () => {

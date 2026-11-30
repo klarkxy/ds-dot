@@ -895,8 +895,10 @@ export class WorkBook {
   }
 
   /**
-   * A verification of the latest failed writer run is evidence for that same
-   * logical round, but one failed run absorbs at most one verification.
+   * A verification closes the round opened after the previous verification of
+   * any verdict. A failed writer started inside that window and named in its
+   * runIds is evidence for the same logical round; one failed run absorbs at
+   * most one verification.
    */
   private countFailedRounds(changeId: string, currentInput: boolean): number {
     const change = this.changes.get(changeId)!
@@ -904,27 +906,27 @@ export class WorkBook {
       !currentInput || (row.inputRef === change.currentInputRef && row.inputRevision === change.currentRevision)
     const failedRuns = [...this.runs.values()].filter(run =>
       run.changeId === changeId && run.kind !== 'review' && run.phase === 'failed' && sameInput(run))
-    const failedRunIds = new Set(failedRuns.map(run => run.id))
-    const writers = new Map([...this.runs.values()]
-      .filter(run => run.changeId === changeId && run.kind !== 'review')
-      .map(run => [run.id, run]))
+    const failedById = new Map(failedRuns.map(run => [run.id, run]))
     const verifications = [...this.verifications.values()]
-      .filter(row => row.changeId === changeId && sameInput(row) && (row.verdict === 'rework' || row.verdict === 'unverified'))
+      .filter(row => row.changeId === changeId && sameInput(row))
       .sort((left, right) => left.createdAt - right.createdAt || verificationOrder(left.id) - verificationOrder(right.id))
     const absorbed = new Set<string>()
     let failedVerifications = 0
+    let windowStart = Number.NEGATIVE_INFINITY
     for (const row of verifications) {
-      let latest: RunRecord | undefined
-      for (const id of row.runIds) {
-        const run = writers.get(id)
-        if (!run) continue
-        if (!latest || run.createdAt > latest.createdAt || (run.createdAt === latest.createdAt && compareRunIds(run.id, latest.id) > 0)) latest = run
+      if (row.verdict === 'rework' || row.verdict === 'unverified') {
+        const candidates = row.runIds
+          .map(id => failedById.get(id))
+          .filter((run): run is RunRecord => run !== undefined && !absorbed.has(run.id) && run.createdAt > windowStart && run.createdAt <= row.createdAt)
+          .sort((left, right) => left.createdAt - right.createdAt || compareRunIds(left.id, right.id))
+        const earliest = candidates[0]
+        if (earliest) {
+          absorbed.add(earliest.id)
+        } else {
+          failedVerifications += 1
+        }
       }
-      if (latest && failedRunIds.has(latest.id) && !absorbed.has(latest.id)) {
-        absorbed.add(latest.id)
-      } else {
-        failedVerifications += 1
-      }
+      windowStart = row.createdAt
     }
     return failedRuns.length + failedVerifications
   }

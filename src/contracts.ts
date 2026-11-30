@@ -330,6 +330,7 @@ export interface RecipeProposalView {
 
 /** A pending proposal as the panel renders it; recipe rows carry the same diff projection as the Recipes view. */
 export type ProposalView = Proposal & {
+  readonly installing?: true
   readonly recipeName?: string
   readonly recipe?: RecipeProposalView
 }

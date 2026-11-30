@@ -1191,13 +1191,20 @@ describe('propose_install', () => {
     await service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'need x' })
     const proposal = store.proposals.find(row => row.target.kind === 'install')!
     const card = store.cards.find(row => row.proposalId === proposal.id)!
+    const quiet = () => (service as unknown as { updates: { deps: { isQuiet(): boolean } } }).updates.deps.isQuiet()
+    expect(quiet()).toBe(true)
     const decision = service.decideProposal(proposal.id, true)
     await installStarted
+    expect(service.proposalViews().find(row => row.id === proposal.id)).toMatchObject({ installing: true })
+    expect(store.cards.find(row => row.id === card.id)?.expired).toBe(true)
+    expect(quiet()).toBe(false)
     await expect(service.serialSettings(async () => 'free')).resolves.toBe('free')
     await expect(service.decideProposal(proposal.id, true)).rejects.toThrow(/already being installed/)
     release({ changed: true, application: 'applied', bundle: 'dsh-x', version: '1.2.3' })
     await expect(decision).resolves.toContain('Installed dsh-x@1.2.3')
     expect(store.proposal(proposal.id)).toMatchObject({ status: 'approved' })
+    expect(service.proposalViews().some(row => row.id === proposal.id)).toBe(false)
+    expect((service as unknown as { installingProposals: ReadonlySet<string> }).installingProposals.has(proposal.id)).toBe(false)
     expect(store.cards.find(row => row.id === card.id)?.expired).toBe(true)
   })
 
@@ -1356,6 +1363,17 @@ describe('capability card ordering', () => {
     const rows = feed.snapshot()!.items.filter(item => item.kind === 'view')
     expect(rows.map(row => row.key)).toEqual(['capability:b', 'capability:a', 'capability:c'])
     expect(rows.map(row => row.at)).toEqual([100, 200, Number.MAX_SAFE_INTEGER])
+  })
+
+  it('places a proposal card row in the feed', async () => {
+    const store = new DotStore(undefined)
+    await store.addCard({ id: 'c1', number: 1, sessionId: 's1', callId: 'proposal:inst-xxx', proposalId: 'inst-xxx', title: 't', view: { type: 'stack', children: [] }, expired: false, shownAt: 100 })
+    const host = { isRunning: () => false, dotEvents: () => [], readEvents: async () => [] }
+    const feed = new ChatFeed(host as never, store)
+    feed.attach('s1')
+    const row = feed.snapshot()!.items.find(item => item.key === 'proposal:inst-xxx')
+    expect(row).toMatchObject({ kind: 'view', at: 100 })
+    expect(row?.kind === 'view' ? row.presentation?.viewId : undefined).toBe('c1')
   })
 
   it('keeps an answered segment-1 card row, with its answer, after the feed moves to segment 2', async () => {

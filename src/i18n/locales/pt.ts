@@ -444,6 +444,7 @@ const ptUi: UiText = {
   sProposalKindSetting: 'Configuração',
   sProposalKindRecipe: 'Receita',
   sProposalKindInstall: 'Instalação',
+  sProposalInstalling: 'Instalando…',
   sProposalRestoreRev: 'Restaurar para rev {n}',
   sProposalDefault: 'Padrão / vazio',
   sApprove: 'Aprovar e aplicar',

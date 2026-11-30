@@ -148,11 +148,11 @@ export class ChatFeed {
       const card = cards.get(item.presentation.viewId)
       return card ? { ...item, presentation: { ...item.presentation, dotCard: { number: card.number, expired: card.expired } } } : item
     })
-    // Approval cards raised beside tool calls (capability asks, install
-    // proposals) exist only in the card store: no tool event folds into a view
+    // Approval cards raised beside tool calls (capability asks) and proposal
+    // cards exist only in the card store: no tool event folds into a view
     // row for them, so each gets a synthetic one placed where it was shown.
     for (const card of cards.values()) {
-      if (!card.callId.startsWith('capability:') && !card.callId.startsWith('install:')) continue
+      if (!card.callId.startsWith('capability:') && !card.callId.startsWith('install:') && !card.callId.startsWith('proposal:')) continue
       // A card outlives its segment: rows synthesize for the current session
       // or any shown past segment, not only the session the feed is attached to.
       const current = card.sessionId === sessionId

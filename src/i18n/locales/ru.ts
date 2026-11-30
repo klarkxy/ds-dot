@@ -444,6 +444,7 @@ const ruUi: UiText = {
   sProposalKindSetting: 'Настройка',
   sProposalKindRecipe: 'Рецепт',
   sProposalKindInstall: 'Установка',
+  sProposalInstalling: 'Установка…',
   sProposalRestoreRev: 'Вернуть к ред. {n}',
   sProposalDefault: 'По умолчанию / пусто',
   sApprove: 'Утвердить и применить',

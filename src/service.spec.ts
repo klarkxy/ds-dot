@@ -6162,6 +6162,15 @@ describe('recipe proposals', () => {
     await h.service.dispose()
   })
 
+  it('marks an orphan proposal stale when its recipe no longer exists', async () => {
+    const h = setup()
+    const proposal = await legacyDetectorProposal(h, { id: 'rcp-missing' })
+    await expect(h.service.decideProposal(proposal.id, true)).rejects.toThrow(/no longer exists/)
+    expect(h.store.proposal(proposal.id)).toMatchObject({ status: 'stale' })
+    expect(h.store.pendingProposals.map(row => row.id)).not.toContain(proposal.id)
+    await h.service.dispose()
+  })
+
   it('a reflection revise proposal that changes nothing is refused at submit', async () => {
     const h = setup()
     await regressed(h)

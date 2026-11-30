@@ -447,6 +447,18 @@ describe('DotStore proposals', () => {
     expect(store.proposals[0]).toMatchObject({ target: { kind: 'setting', field: 'taskPermission' }, before: 'workspace-write', after: 'danger-full-access' })
   })
 
+  it('drops a unified setting proposal whose field belongs to a newer build', () => {
+    const future = {
+      id: 'setting-future', source: 'dot' as const,
+      target: { kind: 'setting' as const, field: 'futureSetting' },
+      before: null, after: 'on', reason: 'newer build', status: 'pending' as const, createdAt: 1,
+    }
+    expect(parseProposal(future)).toBeUndefined()
+    const { domain } = fakeDomain({ proposals: { 'setting-future': future } })
+    const store = new DotStore(domain)
+    expect(store.proposals).toEqual([])
+  })
+
   it('migrates legacy setting and recipe proposal rows into the unified table', async () => {
     const { domain, tables } = fakeDomain({
       proposals: {

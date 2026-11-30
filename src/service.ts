@@ -402,6 +402,7 @@ export class DotService {
           && !workBusy
           && this.quietWaits.activeSessionIds().length === 0
           && !this.reflection.running
+          && this.installingProposals.size === 0
           && this.selfDeployPending === 0
       },
       now: this.now,
@@ -1302,6 +1303,7 @@ export class DotService {
           const pm = this.options.capabilities?.pluginManager()
           if (typeof pm?.installBundle !== 'function') return { message: await this.decideInstallProposalNow(proposal, true), changed: false }
           this.installingProposals.add(id)
+          await this.expireProposalCards(id)
           installApproval = { proposal, pm, decidedAt: this.now() }
           return { message: '', changed: false }
         } finally {
@@ -2811,10 +2813,14 @@ export class DotService {
   proposalViews(): readonly ProposalView[] {
     return this.store.pendingProposals.map(proposal => {
       const target = proposal.target
-      if (target.kind !== 'recipe') return proposal
-      const recipe = this.store.recipes.find(row => row.id === target.recipeId)
-      return {
+      const row = {
         ...proposal,
+        ...(this.installingProposals.has(proposal.id) ? { installing: true as const } : {}),
+      }
+      if (target.kind !== 'recipe') return row
+      const recipe = this.store.recipes.find(item => item.id === target.recipeId)
+      return {
+        ...row,
         recipeName: recipe?.name ?? target.recipeId,
         ...(recipe ? { recipe: this.recipeProposalView(recipe) } : {}),
       }
@@ -3025,7 +3031,7 @@ export class DotService {
     // a proposal without its recipe is an orphan that survives restart.
     if (!this.store.recipes.some(row => row.id === input.recipe.id)) return undefined
     await this.store.putProposal(proposal)
-    this.holdRecipeNotice(`Recipe proposal ${proposal.id} for ${input.recipe.id} "${input.recipe.name}" (${input.kind}, ${input.origin}): ${input.reason} The human decides in the Recipes panel.`)
+    this.holdRecipeNotice(`Recipe proposal ${proposal.id} for ${input.recipe.id} "${input.recipe.name}" (${input.kind}, ${input.origin}): ${input.reason} The human decides in the Recipes panel or Settings > Proposed changes.`)
     return proposal
   }
 
@@ -3057,7 +3063,7 @@ export class DotService {
           throw new DotError('dot/invalid', `no revision ${revision ?? '?'} in ${recipe.id} history (recorded: ${recipe.history.map(row => row.revision).join(', ') || 'none'})`)
         }
         const proposal = await this.newRecipeProposal({ recipe, kind: 'restore', targetRevision: revision, reason, origin: 'reflection' })
-        return `Proposed restoring recipe ${recipe.id} "${recipe.name}" to rev ${revision} content (proposal ${proposal!.id}); the human decides in the Recipes panel.`
+        return `Proposed restoring recipe ${recipe.id} "${recipe.name}" to rev ${revision} content (proposal ${proposal!.id}); the human decides in the Recipes panel or Settings > Proposed changes.`
       }
       const body = this.recipeArgsBody(recipe, args)
       // Parse the JSON-string fields through the same validators a revise
@@ -3080,7 +3086,7 @@ export class DotService {
         throw new DotError('dot/invalid', 'revise proposal changes nothing')
       }
       const proposal = await this.newRecipeProposal({ recipe, kind: 'revise', patch, reason, origin: 'reflection' })
-      return `Proposed revising recipe ${recipe.id} "${recipe.name}" (proposal ${proposal!.id}); the human decides in the Recipes panel.`
+      return `Proposed revising recipe ${recipe.id} "${recipe.name}" (proposal ${proposal!.id}); the human decides in the Recipes panel or Settings > Proposed changes.`
     })
   }
 
@@ -3099,7 +3105,10 @@ export class DotService {
       return `Declined recipe proposal ${proposal.id}.`
     }
     const recipe = this.store.recipes.find(row => row.id === target.recipeId)
-    if (!recipe) throw new DotError('dot/invalid', `recipe ${target.recipeId} no longer exists`)
+    if (!recipe) {
+      await this.store.putProposal({ ...proposal, status: 'stale', decidedAt })
+      throw new DotError('dot/invalid', `recipe ${target.recipeId} no longer exists`)
+    }
     if (recipe.revision !== target.baseRevision) {
       await this.store.putProposal({ ...proposal, status: 'stale', decidedAt })
       throw new DotError('dot/invalid', `recipe ${recipe.id} is now rev ${recipe.revision}; proposal ${proposal.id} was made against rev ${target.baseRevision} and is stale`)

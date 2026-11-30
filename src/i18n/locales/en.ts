@@ -445,6 +445,7 @@ const enUi: UiText = {
   sProposalKindSetting: 'Setting',
   sProposalKindRecipe: 'Recipe',
   sProposalKindInstall: 'Install',
+  sProposalInstalling: 'Installing…',
   sProposalRestoreRev: 'Restore to rev {n}',
   sProposalDefault: 'Default / empty',
   sApprove: 'Approve and apply',

@@ -229,7 +229,7 @@ const legacySettingProposalSchema = z.object({
 type LegacySettingProposalRow = z.infer<typeof legacySettingProposalSchema>
 
 const proposalTargetSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('setting'), field: z.enum(SETTING_FIELDS) }),
+  z.object({ kind: z.literal('setting'), field: z.string().min(1) }),
   z.object({
     kind: z.literal('recipe'),
     recipeId: z.string().min(1),
@@ -322,7 +322,11 @@ function parseLegacySettingProposal(value: unknown): (LegacySettingProposalRow &
 /** A unified row, or a legacy setting row converted into one. Malformed rows read as absent. */
 export function parseProposal(value: unknown): Proposal | undefined {
   const unified = unifiedProposalSchema.safeParse(value)
-  if (unified.success) return unified.data as Proposal
+  if (unified.success) {
+    const target = unified.data.target
+    if (target.kind === 'setting' && !(SETTING_FIELDS as readonly string[]).includes(target.field)) return undefined
+    return unified.data as unknown as Proposal
+  }
   const legacy = parseLegacySettingProposal(value)
   if (!legacy) return undefined
   return {

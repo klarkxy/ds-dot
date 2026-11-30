@@ -444,6 +444,7 @@ const frUi: UiText = {
   sProposalKindSetting: 'Paramètre',
   sProposalKindRecipe: 'Recette',
   sProposalKindInstall: 'Installation',
+  sProposalInstalling: 'Installation en cours…',
   sProposalRestoreRev: 'Restaurer la rév. {n}',
   sProposalDefault: 'Par défaut / vide',
   sApprove: 'Approuver et appliquer',

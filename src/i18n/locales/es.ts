@@ -444,6 +444,7 @@ const esUi: UiText = {
   sProposalKindSetting: 'Ajuste',
   sProposalKindRecipe: 'Receta',
   sProposalKindInstall: 'Instalación',
+  sProposalInstalling: 'Instalando…',
   sProposalRestoreRev: 'Restaurar a rev {n}',
   sProposalDefault: 'Predeterminado / vacío',
   sApprove: 'Aprobar y aplicar',

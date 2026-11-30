@@ -444,6 +444,7 @@ const jaUi: UiText = {
   sProposalKindSetting: '設定',
   sProposalKindRecipe: 'レシピ',
   sProposalKindInstall: 'インストール',
+  sProposalInstalling: 'インストール中…',
   sProposalRestoreRev: 'rev {n} に戻す',
   sProposalDefault: 'デフォルト / 空',
   sApprove: '承認して適用',

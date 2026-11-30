@@ -444,6 +444,7 @@ const deUi: UiText = {
   sProposalKindSetting: 'Einstellung',
   sProposalKindRecipe: 'Rezept',
   sProposalKindInstall: 'Installation',
+  sProposalInstalling: 'Wird installiert…',
   sProposalRestoreRev: 'Auf Rev. {n} zurücksetzen',
   sProposalDefault: 'Standard / leer',
   sApprove: 'Genehmigen und anwenden',

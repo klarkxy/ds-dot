@@ -445,6 +445,7 @@ export const zhUi = {
   sProposalKindSetting: '设置',
   sProposalKindRecipe: '配方',
   sProposalKindInstall: '安装',
+  sProposalInstalling: '安装中…',
   sProposalRestoreRev: '恢复到 rev {n}',
   sProposalDefault: '默认 / 空',
   sApprove: '批准并应用',

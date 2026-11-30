@@ -451,6 +451,46 @@ describe('sectioned settings, switches, and help tips', () => {
     await act(async () => root.unmount())
   })
 
+  it('disables proposal decisions while an install is in flight', async () => {
+    let current: DotSettings = { ...DEFAULT_SETTINGS }
+    let finishDecision!: () => void
+    const decision = new Promise<string>(resolve => { finishDecision = () => resolve('ok') })
+    const installTarget = (suffix: string) => ({ kind: 'install' as const, name: `@x/pkg-${suffix}`, version: '1.2.3', spec: `@x/pkg-${suffix}@1.2.3` })
+    const api = {
+      models: async () => ({ groups: [] }),
+      settings: async () => current,
+      proposals: async () => [
+        { id: 'inst-server', target: installTarget('server'), before: null, after: '@x/pkg-server@1.2.3', reason: 'server install', createdAt: 1, installing: true as const },
+        { id: 'inst-local', target: installTarget('local'), before: null, after: '@x/pkg-local@1.2.3', reason: 'local install', createdAt: 2 },
+      ],
+      decideProposal: async () => decision,
+      setSettings: async (patch: Partial<DotSettings>) => { current = { ...current, ...patch } as DotSettings; return current },
+    }
+    function Harness() {
+      const [settings, setSettings] = useState<DotSettings>(current)
+      return <SettingsPanel locale="en" api={api as never} section="proposals" settings={settings} onSaved={setSettings} />
+    }
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(<Harness />))
+    await act(async () => { await Promise.resolve() })
+
+    const rows = [...document.querySelectorAll('.dsh-dot-proposal')]
+    const buttons = (row: Element) => [...row.querySelectorAll<HTMLButtonElement>('button')]
+    expect(rows[0]?.textContent).toContain('Installing…')
+    expect(buttons(rows[0]!).map(button => button.disabled)).toEqual([true, true])
+    expect(buttons(rows[1]!).map(button => button.disabled)).toEqual([false, false])
+
+    await act(async () => buttons(rows[1]!)[0]!.click())
+    const updatedRows = [...document.querySelectorAll('.dsh-dot-proposal')]
+    expect(buttons(updatedRows[1]!).map(button => button.disabled)).toEqual([true, true])
+    await act(async () => {
+      finishDecision()
+      await decision
+    })
+
+    await act(async () => root.unmount())
+  })
+
   it('marks a task-only tool with a badge and no picker, and no auto-confirm exists', async () => {
     let current: DotSettings = { ...DEFAULT_SETTINGS }
     const api = {

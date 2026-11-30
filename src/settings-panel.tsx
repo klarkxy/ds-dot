@@ -22,7 +22,7 @@ import {
 import { DESKTOP_NOTIFY_KEY } from './attention-client.ts'
 import type { UpdateResult, UpdateStatus } from './auto-update.ts'
 import { parseWatchdogModelChoice } from './settings.ts'
-import { factoryResetScope, formatWhen, t, type CopyLocale, type TextKey } from './ui-copy.ts'
+import { factoryResetScope, fillText, formatWhen, t, type CopyLocale, type TextKey } from './ui-copy.ts'
 import { ProposalDiff } from './proposal-diff.tsx'
 
 /** null on model, watchdogModel, persona, address, mcpServers or githubPoll goes back to the default. */
@@ -253,6 +253,7 @@ export interface ProposalsState {
   readonly error: string
   readonly loaded: boolean
   readonly decide: (id: string, allow: boolean) => void
+  readonly inFlight: ReadonlySet<string>
   readonly revision: number
 }
 
@@ -268,6 +269,7 @@ export function useProposals(
   const [loaded, setLoaded] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const [decidedRev, setDecidedRev] = useState(0)
+  const [inFlight, setInFlight] = useState<ReadonlySet<string>>(new Set())
   const onDecidedRef = useRef(onDecided)
   onDecidedRef.current = onDecided
   const onCountRef = useRef(onCountChange)
@@ -287,6 +289,7 @@ export function useProposals(
 
   const decide = useCallback((id: string, allow: boolean) => {
     setError('')
+    setInFlight(current => new Set(current).add(id))
     api.decideProposal(id, allow).then(() => {
       setRows(current => {
         const next = current.filter(row => row.id !== id)
@@ -296,14 +299,20 @@ export function useProposals(
       setRefresh(value => value + 1)
       if (allow) setDecidedRev(value => value + 1)
       onDecidedRef.current?.()
-    }, failure => setError(failure instanceof Error ? failure.message : String(failure)))
+    }, failure => setError(failure instanceof Error ? failure.message : String(failure))).finally(() => {
+      setInFlight(current => {
+        const next = new Set(current)
+        next.delete(id)
+        return next
+      })
+    })
   }, [api])
 
-  return { rows, error, loaded, decide, revision: decidedRev }
+  return { rows, error, loaded, decide, inFlight, revision: decidedRev }
 }
 
 function Proposals({ locale, choices, state, showTitle }: { locale: CopyLocale; choices: readonly ModelMenuChoice[]; state: ProposalsState; showTitle: boolean }) {
-  const { rows, error, decide } = state
+  const { rows, error, decide, inFlight } = state
   if (rows.length === 0 && !error) return null
   return (
     <div className="dsh-dot-pane-section">
@@ -338,7 +347,7 @@ function Proposals({ locale, choices, state, showTitle }: { locale: CopyLocale; 
             const revision = row.recipe?.targetRevision ?? (typeof row.after === 'object' && row.after !== null ? (row.after as { targetRevision?: unknown }).targetRevision : undefined)
             body = (
               <>
-                {target.action === 'restore' && typeof revision === 'number' ? <span className="dsh-ui-meta">{t(locale, 'sProposalRestoreRev').replace('{n}', String(revision))}</span> : null}
+                {target.action === 'restore' && typeof revision === 'number' ? <span className="dsh-ui-meta">{fillText(t(locale, 'sProposalRestoreRev'), { n: String(revision) })}</span> : null}
                 {target.action === 'revise' && row.recipe ? <ProposalDiff locale={locale} proposal={row.recipe} /> : null}
               </>
             )
@@ -346,6 +355,8 @@ function Proposals({ locale, choices, state, showTitle }: { locale: CopyLocale; 
             title = `${target.name}@${target.version}`
             body = target.description ? <p className="dsh-dot-proposal-reason">{target.description}</p> : null
           }
+          const installing = row.installing === true
+          const deciding = installing || inFlight.has(row.id)
           return (
             <section className="dsh-dot-proposal" key={row.id}>
               <div className="dsh-dot-proposal-head">
@@ -354,9 +365,10 @@ function Proposals({ locale, choices, state, showTitle }: { locale: CopyLocale; 
               </div>
               <p className="dsh-dot-proposal-reason">{row.reason}</p>
               {body}
+              {installing ? <span className="dsh-ui-meta">{t(locale, 'sProposalInstalling')}</span> : null}
               <div className="dsh-ui-actions">
-                <Button variant="primary" size="sm" onClick={() => decide(row.id, true)}>{t(locale, 'sApprove')}</Button>
-                <Button variant="ghost" size="sm" onClick={() => decide(row.id, false)}>{t(locale, 'sDecline')}</Button>
+                <Button variant="primary" size="sm" disabled={deciding} onClick={() => decide(row.id, true)}>{t(locale, 'sApprove')}</Button>
+                <Button variant="ghost" size="sm" disabled={deciding} onClick={() => decide(row.id, false)}>{t(locale, 'sDecline')}</Button>
               </div>
             </section>
           )

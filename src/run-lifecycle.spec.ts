@@ -407,7 +407,6 @@ describe('RunLifecycleTracker', () => {
       pendingWaitIntervals: () => [],
     })
     expect(tracker.nextFakeRunningDueAt(now)).toBe(15 * 60_000)
-
     const quiet = tracker.beginQuietWait('sess-1', 2 * 60_000)
     tracker.endQuietWait('sess-1', quiet, 7 * 60_000)
     now = 10 * 60_000
@@ -446,6 +445,29 @@ describe('RunLifecycleTracker', () => {
     now += 31_000
     expect(await tracker.fakeRunningCandidates(now)).toHaveLength(1)
     expect(lists).toBe(2)
+  })
+
+
+  it('omits already reported runs from due calculation until new activity arrives', () => {
+    let now = 0
+    const tracker = fakeRunningTracker(() => now)
+    expect(tracker.nextFakeRunningDueAt(now, new Map([['run-1', 0]]))).toBeUndefined()
+    tracker.noteRunProgress('sess-1', 60_000)
+    now = 60_000
+    expect(tracker.nextFakeRunningDueAt(now, new Map([['run-1', 0]]))).toBe(16 * 60_000)
+  })
+
+
+  it('uses a fresh active subagent probe as the next conservative fake-running recheck', async () => {
+    let now = 15 * 60_000
+    const tracker = new RunLifecycleTracker({
+      now: () => now,
+      activeRuns: () => [{ runId: 'run-1', changeId: 'chg-1', sessionId: 'sess-1', startedAt: 0 }],
+      isSessionRunning: () => true,
+      getService: () => ({ listDescendants: async () => [{ kind: 'child', id: 'child-1', activity: 'running', parentId: 'sess-1', depth: 1 }] }),
+    })
+    expect(await tracker.fakeRunningCandidates(now)).toEqual([])
+    expect(tracker.nextFakeRunningDueAt(now)).toBe(16 * 60_000)
   })
 
 })

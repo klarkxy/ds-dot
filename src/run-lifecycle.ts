@@ -48,6 +48,8 @@ interface SessionActivity {
   readonly jobs: Map<string, string>
   jobsProbedAt?: number
   jobsProbeSubscribed?: boolean
+  subagentsActive?: boolean
+  subagentsProbedAt?: number
 }
 function eventSeq(event: RawEvent): number | undefined {
   return typeof event.seq === 'number' && Number.isInteger(event.seq) && event.seq >= 0 ? event.seq : undefined
@@ -365,6 +367,8 @@ export class RunLifecycleTracker {
       if (this.hasRunningJob(activity)) return next()
 
       const finish = (activeSubagents: boolean) => {
+        activity.subagentsActive = activeSubagents
+        activity.subagentsProbedAt = now
         if (activeSubagents) return next()
         if (this.retryHealth.waitStartedAt(sessionId) !== undefined) return next()
         if (this.quietWaits.has(sessionId)) return next()
@@ -396,7 +400,7 @@ export class RunLifecycleTracker {
   }
 
   /** Earliest time at which an active run can become fake-running if nothing else happens. */
-  nextFakeRunningDueAt(now = this.now()): number | undefined {
+  nextFakeRunningDueAt(now = this.now(), reported?: ReadonlyMap<string, number>): number | undefined {
     let best: number | undefined
     for (const run of this.options.activeRuns?.() ?? []) {
       const sessionId = run.sessionId
@@ -404,6 +408,8 @@ export class RunLifecycleTracker {
       const subagents = this.options.hasActiveSubagentTree?.(sessionId)
       if (subagents === true) continue
       const activity = this.activityState(sessionId)
+      const lastActivityAt = Math.max(run.startedAt, activity.lastActivityAt ?? 0)
+      if (reported?.get(run.runId) === lastActivityAt) continue
       this.refreshJobs(sessionId, activity, now)
 
       let due: number | undefined
@@ -417,7 +423,6 @@ export class RunLifecycleTracker {
         if (this.quietWaits.has(sessionId)) continue
         if (this.options.hasOpenPending?.(sessionId) === true) continue
 
-        const lastActivityAt = Math.max(run.startedAt, activity.lastActivityAt ?? 0)
         const intervals: WaitIntervalLike[] = [
           ...this.retryHealth.waitIntervals(sessionId, now),
           ...this.quietWaits.waitIntervals(sessionId, now),
@@ -431,6 +436,9 @@ export class RunLifecycleTracker {
         for (const call of activity.openToolCalls.values()) oldestTool = oldestTool === undefined ? call.startedAt : Math.min(oldestTool, call.startedAt)
         if (oldestTool !== undefined && now - oldestTool < FAKE_RUNNING_TOOL_GRACE_MS) {
           due = Math.max(due, oldestTool + FAKE_RUNNING_TOOL_GRACE_MS)
+        }
+        if (activity.subagentsActive === true) {
+          due = Math.max(due, (activity.subagentsProbedAt ?? now) + 60_000)
         }
       }
       if (due !== undefined) best = best === undefined ? due : Math.min(best, due)

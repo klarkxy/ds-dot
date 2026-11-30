@@ -54,10 +54,12 @@ export function idleFingerprint(candidates: readonly IdleCandidate[]): string {
   return candidates.map(row => row.dedupeKey ?? `${row.id}:${row.status}:${row.reason}`).sort().join('|')
 }
 
+export type IdleCheckMode = 'all' | 'fake-running'
+
 export class IdleChecker {
   private handle: unknown
   private previous = ''
-  constructor(private readonly check: () => readonly IdleCandidate[] | Promise<readonly IdleCandidate[]>, private readonly notify: (candidates: readonly IdleCandidate[]) => void, private readonly timer: Timer = realTimer, private readonly onRepeat?: () => void) {}
+  constructor(private readonly check: (mode: IdleCheckMode) => readonly IdleCandidate[] | Promise<readonly IdleCandidate[]>, private readonly notify: (candidates: readonly IdleCandidate[]) => void, private readonly timer: Timer = realTimer, private readonly onRepeat?: () => void) {}
   cancel(): void { if (this.handle !== undefined) this.timer.clear(this.handle); this.handle = undefined }
   arm(minutes: number, elapsedMs = 0): void {
     this.cancel()
@@ -65,14 +67,28 @@ export class IdleChecker {
     this.handle = this.timer.set(() => { this.handle = undefined; this.run() }, Math.max(0, minutes * 60_000 - elapsedMs))
   }
   run(): void | Promise<void> {
-    const checked = this.check()
-    if (typeof (checked as Promise<readonly IdleCandidate[]>).then === 'function') {
-      return (checked as Promise<readonly IdleCandidate[]>).then(candidates => this.finish(candidates)).catch(() => undefined)
-    }
-    this.finish(checked as readonly IdleCandidate[])
+    return this.runMode('all')
   }
 
-  private finish(candidates: readonly IdleCandidate[]): void {
+  /** Ephemeral-only supplemental pass: never reads or updates the stable idle fingerprint. */
+  runFakeRunningOnly(): void | Promise<void> {
+    return this.runMode('fake-running')
+  }
+
+  private runMode(mode: IdleCheckMode): void | Promise<void> {
+    const checked = this.check(mode)
+    if (typeof (checked as Promise<readonly IdleCandidate[]>).then === 'function') {
+      return (checked as Promise<readonly IdleCandidate[]>).then(candidates => this.finish(candidates, mode)).catch(() => undefined)
+    }
+    this.finish(checked as readonly IdleCandidate[], mode)
+  }
+
+  private finish(candidates: readonly IdleCandidate[], mode: IdleCheckMode): void {
+    if (mode === 'fake-running') {
+      const ephemeral = candidates.filter(row => row.ephemeral === true)
+      if (ephemeral.length > 0) this.notify(ephemeral)
+      return
+    }
     const stable = idleFingerprint(candidates.filter(row => row.ephemeral !== true))
     const ephemeral = idleFingerprint(candidates.filter(row => row.ephemeral === true))
     if (!stable && !ephemeral) return

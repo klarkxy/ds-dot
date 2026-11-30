@@ -248,6 +248,8 @@ export class DotService {
   private readonly now: () => number
   private idleSince?: number
   private fakeRunningTimer: unknown
+  private fakeRunningTimerAt?: number
+  private lastFakeCheckAt?: number
   private readonly fakeRunningReports = new Map<string, number>()
   /** Changes to the agreements and cognition run one at a time, so two never start from the same text. */
   private knowledgeLane: Promise<unknown> = Promise.resolve()
@@ -379,9 +381,11 @@ export class DotService {
     })
     this.lifecycle.ensureBackgroundJobsSubscription()
     this.idleChecker = new IdleChecker(
-      () => {
+      mode => {
         if (!this.canIdleCheck()) return []
-        const ordinary = idleCandidates(this.store.list(), this.pending.list(), this.store.workIdle(), this.retryingSessionIds(), this.backgroundBusySessionIds())
+        const ordinary = mode === 'all'
+          ? idleCandidates(this.store.list(), this.pending.list(), this.store.workIdle(), this.retryingSessionIds(), this.backgroundBusySessionIds())
+          : []
         const fake = this.lifecycle.fakeRunningCandidates(this.now())
         const combine = (found: readonly FakeRunningCandidate[]) => {
           this.pruneFakeRunningReports()
@@ -412,6 +416,7 @@ export class DotService {
           const fake = row.fakeRunning
           if (fake) this.fakeRunningReports.set(fake.runId, fake.lastActivityAt)
         }
+        this.armFakeRunningTimer()
         this.emit({ event: DOT_TRACE.idleFired, message: 'Routine check fired.', data: { candidates: candidates.map(row => `${row.id}:${row.reason}`).join('; ') } })
         this.notify({ sessionId: this.store.dotSessionId!, kind: 'idle-check', text: `Routine check: ${candidates.map(row => `${row.id} "${row.title}": ${row.reason}`).join('; ')}\n  ${IDLE_SILENCE_HINT}`, at: this.now() })
       },
@@ -1774,6 +1779,7 @@ export class DotService {
       }
       this.pending.reset()
       this.fakeRunningReports.clear()
+      this.lastFakeCheckAt = undefined
       this.fileReceipts.clear()
       this.diffPriors.clear()
       this.lifecycle.clearAll(this.now())
@@ -1985,19 +1991,37 @@ export class DotService {
   private cancelFakeRunningTimer(): void {
     if (this.fakeRunningTimer !== undefined) this.timer.clear(this.fakeRunningTimer)
     this.fakeRunningTimer = undefined
+    this.fakeRunningTimerAt = undefined
   }
 
   private armFakeRunningTimer(): void {
-    this.cancelFakeRunningTimer()
     this.pruneFakeRunningReports()
-    if (!this.canIdleCheck()) return
-    const due = this.lifecycle.nextFakeRunningDueAt(this.now())
-    if (due === undefined) return
-    const delay = Math.max(60_000, due - this.now())
+    if (!this.canIdleCheck()) {
+      this.cancelFakeRunningTimer()
+      return
+    }
+    const now = this.now()
+    const due = this.lifecycle.nextFakeRunningDueAt(now, this.fakeRunningReports)
+    if (due === undefined) {
+      this.cancelFakeRunningTimer()
+      return
+    }
+    let target = due
+    if (this.lastFakeCheckAt !== undefined && now - this.lastFakeCheckAt < 60_000) {
+      target = Math.max(target, this.lastFakeCheckAt + 60_000)
+    }
+    target = Math.max(target, now)
+    if (this.fakeRunningTimer !== undefined && this.fakeRunningTimerAt !== undefined && this.fakeRunningTimerAt <= target) return
+    this.cancelFakeRunningTimer()
+    this.fakeRunningTimerAt = target
     this.fakeRunningTimer = this.timer.set(() => {
       this.fakeRunningTimer = undefined
-      if (this.canIdleCheck()) void this.idleChecker.run()
-    }, delay)
+      this.fakeRunningTimerAt = undefined
+      if (this.canIdleCheck()) {
+        this.lastFakeCheckAt = this.now()
+        void this.idleChecker.runFakeRunningOnly()
+      }
+    }, Math.max(0, target - now))
   }
 
   private pruneFakeRunningReports(): void {

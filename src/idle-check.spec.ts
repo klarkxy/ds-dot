@@ -74,4 +74,22 @@ describe('idle checks', () => {
     expect(seen).toEqual([['stable', 'fake'], ['stable', 'fake-2']])
   })
 
+  it('keeps fake-running-only passes ephemeral and leaves stable deduplication untouched', () => {
+    const stable = { id: 'stable', title: 'Stable', status: 'waiting', reason: 'open change has no active run' }
+    const fake = { id: 'fake', title: 'Fake', status: 'active', reason: 'still running', ephemeral: true as const }
+    const seen: string[][] = []
+    const modes: string[] = []
+    let rows = [stable, fake]
+    const checker = new IdleChecker(mode => {
+      modes.push(mode)
+      return rows
+    }, candidates => { seen.push(candidates.map(row => row.id)) })
+    checker.run()
+    checker.runFakeRunningOnly()
+    rows = [stable]
+    checker.run()
+    expect(modes).toEqual(['all', 'fake-running', 'all'])
+    expect(seen).toEqual([['stable', 'fake'], ['fake']])
+  })
+
 })

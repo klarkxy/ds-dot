@@ -384,15 +384,18 @@ describe('snapshot capture without git support', () => {
 
   it.skipIf(!gitAvailable)('silently falls back when git cannot be executed', () => {
     const root = initGitRepo()
+    const empty = tmp('dot-excl-nopath-')
     const saved = new Map<string, string | undefined>()
     for (const key of Object.keys(process.env)) {
       if (key.toLowerCase() === 'path') saved.set(key, process.env[key])
     }
+    if (saved.size === 0) saved.set('PATH', undefined)
     try {
       writeFileSync(join(root, '.gitignore'), 'dist/\n')
       mkdirSync(join(root, 'dist'))
       writeFileSync(join(root, 'dist', 'keep.txt'), 'keep')
-      for (const key of saved.keys()) delete process.env[key]
+      // An unset PATH falls back to the system default on POSIX; an empty directory hides git everywhere.
+      for (const key of saved.keys()) process.env[key] = empty
       const captured = captureScope(root, root, 'directory')
       expect(captured.files.map(file => file.path).sort()).toEqual(['.gitignore', 'dist/keep.txt'])
       expect(captured.gitIgnored).toEqual([])
@@ -400,6 +403,7 @@ describe('snapshot capture without git support', () => {
       for (const key of saved.keys()) delete process.env[key]
       for (const [key, value] of saved) if (value !== undefined) process.env[key] = value
       rmSync(root, { recursive: true, force: true })
+      rmSync(empty, { recursive: true, force: true })
     }
   })
 })

@@ -684,6 +684,15 @@ function rootsOverlap(left: string, right: string, platform: NodeJS.Platform): b
   return pathsOverlap(canonicalPath(left, platform), canonicalPath(right, platform), platform)
 }
 
+/** Persistent run order is the numeric id when present, then the string id for stable ties. */
+function compareRunIds(left: string, right: string): number {
+  const number = (id: string) => /^run-(\d+)$/.exec(id)?.[1]
+  const ln = number(left)
+  const rn = number(right)
+  if (ln !== undefined && rn !== undefined && ln !== rn) return Number(ln) - Number(rn)
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
 /** Persistent verification order is the numeric id, not the string. `v-10` is newer than `v-9`. */
 function verificationOrder(id: string): number {
   const match = /^v-(\d+)$/.exec(id)
@@ -876,23 +885,48 @@ export class WorkBook {
   failedRounds(changeId: string): number {
     const change = this.changes.get(changeId)
     if (!change) return 0
-    const failedRuns = [...this.runs.values()].filter(run =>
-      run.changeId === changeId && run.kind !== 'review' && run.phase === 'failed'
-      && run.inputRef === change.currentInputRef && run.inputRevision === change.currentRevision).length
-    const failedVerifications = [...this.verifications.values()].filter(row =>
-      row.changeId === changeId && row.inputRef === change.currentInputRef && row.inputRevision === change.currentRevision
-      && (row.verdict === 'rework' || row.verdict === 'unverified')).length
-    return failedRuns + failedVerifications
+    return this.countFailedRounds(changeId, true)
   }
 
   /** Failed rounds across every input revision, for whole-change outcome stats. */
   failedRoundsAcrossInputs(changeId: string): number {
     if (!this.changes.has(changeId)) return 0
+    return this.countFailedRounds(changeId, false)
+  }
+
+  /**
+   * Count failed writer runs and failed closeout verdicts, then collapse each
+   * verification that already had its failed writer in hand when recorded. The
+   * pairing never looks across an input revision; a run whose terminal update
+   * postdates the verdict stays unpaired, which can only overcount.
+   */
+  private countFailedRounds(changeId: string, currentInput: boolean): number {
+    const change = this.changes.get(changeId)!
+    const sameInput = (row: { readonly inputRef: string; readonly inputRevision: number }) =>
+      !currentInput || (row.inputRef === change.currentInputRef && row.inputRevision === change.currentRevision)
     const failedRuns = [...this.runs.values()].filter(run =>
-      run.changeId === changeId && run.kind !== 'review' && run.phase === 'failed').length
-    const failedVerifications = [...this.verifications.values()].filter(row =>
-      row.changeId === changeId && (row.verdict === 'rework' || row.verdict === 'unverified')).length
-    return failedRuns + failedVerifications
+      run.changeId === changeId && run.kind !== 'review' && run.phase === 'failed' && sameInput(run))
+    const failedById = new Map(failedRuns.map(run => [run.id, run]))
+    const verifications = [...this.verifications.values()]
+      .filter(row => row.changeId === changeId && sameInput(row) && (row.verdict === 'rework' || row.verdict === 'unverified'))
+      .sort((left, right) => left.createdAt - right.createdAt || verificationOrder(left.id) - verificationOrder(right.id))
+    const absorbed = new Set<string>()
+    let pairs = 0
+    for (const row of verifications) {
+      const candidate = row.runIds
+        .map(id => failedById.get(id))
+        .filter((run): run is RunRecord => run !== undefined
+          && !absorbed.has(run.id)
+          && run.inputRef === row.inputRef
+          && run.inputRevision === row.inputRevision
+          && run.updatedAt <= row.createdAt)
+        .sort((left, right) => right.updatedAt - left.updatedAt || compareRunIds(left.id, right.id))[0]
+      if (candidate) {
+        absorbed.add(candidate.id)
+        pairs += 1
+      }
+    }
+    return failedRuns.length + verifications.length - pairs
   }
 
   /** Read-only board projection. Done is derived from closeout plus released runs. */

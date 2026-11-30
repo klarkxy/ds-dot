@@ -979,6 +979,148 @@ describe('run origin provenance', () => {
     expect(runStoppedByUser({ phase: 'active' }, { control: 'cancelled' })).toBe(true)
   })
 
+
+  async function roundsHarness(maxConcurrentRuns = 1) {
+    const { book } = openBook()
+    const change = await book.createChange({ title: 'Rounds', cwd: '/proj', goal: 'Test', requirements: [{ requirementRef: 'R1', text: 'Test', required: true }], maxConcurrentRuns, at: 1 })
+    const reserve = async (at: number) => {
+      const reserved = await book.reserveRun({ changeId: change.id, kind: 'work', cwd: '/proj', writeScope: { kind: 'paths', paths: [] }, at })
+      if (!reserved.ok) throw new Error(reserved.message)
+      return reserved.run.id
+    }
+    const activate = async (runId: string, at: number) => {
+      const run = book.run(runId)
+      if (!run) throw new Error(`unknown run ${runId}`)
+      await book.confirmSession(runId, { sessionId: run.requestedSessionId, cwd: '/proj' }, at)
+      const sent = await book.claimPrompt(runId, 'go', at + 1)
+      if (!sent.ok) throw new Error(sent.message)
+      await book.settleDelivery(runId, sent.deliveryId, 'accepted', undefined, at + 2)
+    }
+    const startRun = async (at: number) => {
+      const runId = await reserve(at)
+      await activate(runId, at + 1)
+      return runId
+    }
+    const finish = async (runId: string, phase: 'completed' | 'failed', at: number) => {
+      expect((await book.prepareFinish(runId, phase, at)).ok).toBe(true)
+      expect((await book.finishSettled(runId, at, phase, { queueCleared: true, agentIdle: true, jobsSettled: true }, at + 1)).ok).toBe(true)
+    }
+    const verify = async (runIds: readonly string[], verdict: 'fail' | 'pass', at: number) => {
+      const current = book.change(change.id)!
+      const row = await book.recordVerification(change.id, [{ requirementRef: 'R1', applicability: 'applicable', verdict, evidenceRefs: ['run:x'] }], runIds, at, { inputRef: current.currentInputRef, inputRevision: current.currentRevision })
+      if (!('id' in row)) throw new Error(row.message)
+      return row
+    }
+    return { book, change, reserve, activate, startRun, finish, verify }
+  }
+
+  it('deduplicates failed writer runs and their rework/unverified verifications', async () => {
+    const { book, change, startRun, finish, verify } = await roundsHarness()
+    const failedRun = await startRun(10)
+    await finish(failedRun, 'failed', 20)
+    await verify([failedRun], 'fail', 30)
+    expect(book.failedRounds(change.id)).toBe(1)
+
+    const passedRun = await startRun(40)
+    await finish(passedRun, 'completed', 50)
+    await verify([passedRun], 'fail', 60)
+    expect(book.failedRounds(change.id)).toBe(2)
+
+    {
+      const current = book.change(change.id)!
+      const row = await book.recordVerification(change.id, [], [], 70, { inputRef: current.currentInputRef, inputRevision: current.currentRevision })
+      if (!('id' in row)) throw new Error(row.message)
+      expect(row.verdict).toBe('unverified')
+    }
+    expect(book.failedRounds(change.id)).toBe(3)
+
+    const revised = await book.reviseChange(change.id, { goal: 'revision two', at: 80 })
+    if (!('id' in revised)) throw new Error('expected change')
+    expect(book.failedRounds(change.id)).toBe(0)
+    expect(book.failedRoundsAcrossInputs(change.id)).toBe(3)
+    const secondFailed = await startRun(90)
+    await finish(secondFailed, 'failed', 100)
+    await verify([secondFailed], 'fail', 110)
+    expect(book.failedRounds(change.id)).toBe(1)
+    expect(book.failedRoundsAcrossInputs(change.id)).toBe(4)
+  })
+
+  it('absorbs a failed parallel writer into the same round as its closeout verification', async () => {
+    const { book, change, startRun, finish, verify } = await roundsHarness(2)
+    const failedRun = await startRun(10)
+    const passedRun = await startRun(20)
+    await finish(failedRun, 'failed', 30)
+    await finish(passedRun, 'completed', 40)
+    await verify([failedRun, passedRun], 'fail', 50)
+    expect(book.failedRounds(change.id)).toBe(1)
+  })
+
+  it('does not let a verification pair with a run that failed after it', async () => {
+    const { book, change, reserve, activate, startRun, finish, verify } = await roundsHarness()
+    const first = await startRun(10)
+    await finish(first, 'failed', 20)
+    await verify([first], 'fail', 30)
+    expect(book.failedRounds(change.id)).toBe(1)
+
+    const reserved = await reserve(35)
+    await verify([reserved], 'fail', 40)
+    expect(book.failedRounds(change.id)).toBe(2)
+    await activate(reserved, 45)
+    await finish(reserved, 'failed', 50)
+    expect(book.failedRounds(change.id)).toBe(3)
+
+    await verify([reserved], 'fail', 60)
+    expect(book.failedRounds(change.id)).toBe(3)
+  })
+
+  it('counts later rework verdicts even when runIds also name an earlier failed run', async () => {
+    const { book, change, startRun, finish, verify } = await roundsHarness()
+    const run1 = await startRun(10)
+    await finish(run1, 'failed', 20)
+    await verify([run1], 'fail', 30)
+    expect(book.failedRounds(change.id)).toBe(1)
+    const run2 = await startRun(40)
+    await finish(run2, 'completed', 50)
+    await verify([run1, run2], 'fail', 60)
+    expect(book.failedRounds(change.id)).toBe(2)
+    const run3 = await startRun(70)
+    await finish(run3, 'completed', 80)
+    await verify([run1, run2, run3], 'fail', 90)
+    expect(book.failedRounds(change.id)).toBe(3)
+  })
+
+  it('lets one failed run absorb only one verification', async () => {
+    const { book, change, startRun, finish, verify } = await roundsHarness()
+    const run1 = await startRun(10)
+    await finish(run1, 'failed', 20)
+    await verify([run1], 'fail', 30)
+    await verify([run1], 'fail', 40)
+    expect(book.failedRounds(change.id)).toBe(2)
+  })
+
+  it('does not absorb a failed run from another input revision', async () => {
+    const { book, change, startRun, finish, verify } = await roundsHarness()
+    const oldInputRun = await startRun(10)
+    await finish(oldInputRun, 'failed', 20)
+    const revised = await book.reviseChange(change.id, { goal: 'revision two', at: 30 })
+    if (!('id' in revised)) throw new Error('expected change')
+
+    const newInputRun = await startRun(40)
+    await finish(newInputRun, 'completed', 50)
+    await verify([oldInputRun, newInputRun], 'fail', 60)
+    expect(book.failedRoundsAcrossInputs(change.id)).toBe(2)
+  })
+
+  it('absorbs only one of two failed runs into a single later verification', async () => {
+    const { book, change, startRun, finish, verify } = await roundsHarness()
+    const first = await startRun(10)
+    await finish(first, 'failed', 20)
+    const second = await startRun(30)
+    await finish(second, 'failed', 40)
+    await verify([first, second], 'fail', 50)
+    expect(book.failedRounds(change.id)).toBe(2)
+  })
+
   it('settles watchdog-stopped runs with closeReason watchdog without incrementing failedRounds', async () => {
     const { book } = openBook()
     const change = await book.createChange({
@@ -1107,7 +1249,7 @@ describe('crash-safe prune ordering, orphan sweep, and change numbering', () => 
         list.push(call.failedRounds)
         byChange.set(call.changeId, list)
       }
-      const originalRounds: Record<string, number> = { 'c-1': 2, 'c-2': 1 }
+      const originalRounds: Record<string, number> = { 'c-1': 1, 'c-2': 1 }
       for (const [changeId, rounds] of byChange) {
         expect(new Set(rounds).size, `k=${k}: ${changeId} outcome failedRounds drifted across retries: ${rounds.join(',')}`).toBe(1)
         expect(rounds[0], `k=${k}: ${changeId} outcome failedRounds lost its original value`).toBe(originalRounds[changeId])

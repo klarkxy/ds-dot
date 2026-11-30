@@ -307,6 +307,9 @@ export class DotService {
   private readonly githubPoller: GithubPoller
   readonly watchdog: WatchdogRunner
   private readonly watchdogListeners = new Set<() => void>()
+  private settlingTimer?: ReturnType<typeof setInterval>
+  private readonly settlingRetries = new Map<string, { attempts: number; nextAt: number }>()
+  private settlingTickRunning = false
 
   private get getService(): ServiceGetter | undefined { return this.options.get }
 
@@ -1930,6 +1933,7 @@ export class DotService {
     if (this.closing) return
     this.reminders.start()
     this.updates.start()
+    this.startSettlingRetries()
     void this.resolveSelfUpgrade().catch(error => this.options.log?.(`dsh-dot: self-upgrade marker check failed: ${messageOf(error)}`))
     void this.reconcile().catch(error => this.options.log?.(`dsh-dot: reconciliation failed: ${messageOf(error)}`))
   }
@@ -2062,6 +2066,58 @@ export class DotService {
       if (this.keepalive === armed) this.cancelKeepalive()
     })
   }
+  /** Bounded automatic retries for closeout runs whose stop proof stayed unknown. */
+  private startSettlingRetries(): void {
+    if (this.settlingTimer !== undefined) return
+    this.settlingTimer = setInterval(() => { void this.settlingRetryTick() }, 30_000)
+    this.settlingTimer.unref?.()
+  }
+
+  private async settlingRetryTick(): Promise<void> {
+    if (this.settlingTickRunning || this.closing || this.resetting) return
+    this.settlingTickRunning = true
+    try {
+      const delays = [30_000, 60_000, 120_000, 240_000, 480_000, 600_000]
+      const now = this.now()
+      for (const run of this.store.work.occupying()) {
+        if (run.phase !== 'settling' || !run.closeIntent) continue
+        if (now - run.updatedAt < 30_000) continue
+        let retry = this.settlingRetries.get(run.id)
+        if (!retry) {
+          retry = { attempts: 0, nextAt: now }
+          this.settlingRetries.set(run.id, retry)
+        }
+        if (retry.nextAt > now) continue
+        try {
+          const res = await this.track(async () => {
+            const result = await reconcileRun(this.store.work, this.runHost(), run.id, this.now())
+            const settled = this.store.work.run(run.id)
+            if ((settled?.phase === 'completed' || settled?.phase === 'failed' || settled?.phase === 'stopped') && run.phase === 'settling') await this.captureRunReport(run.id)
+            return result
+          })
+          if (res.ok) this.watchdog.noteReconcileSuccess(run)
+          else this.watchdog.noteReconcileFailure(run, res.message)
+        } catch (error) {
+          this.options.log?.(`dsh-dot: settling run ${run.id} retry failed: ${messageOf(error)}`)
+          this.watchdog.noteReconcileFailure(run, messageOf(error))
+        }
+        const current = this.store.work.run(run.id)
+        if (!current || runIsTerminal(current)) {
+          this.settlingRetries.delete(run.id)
+        } else {
+          retry.attempts += 1
+          retry.nextAt = this.now() + delays[Math.min(retry.attempts - 1, delays.length - 1)]!
+        }
+      }
+      for (const id of [...this.settlingRetries.keys()]) {
+        const run = this.store.work.run(id)
+        if (!run || runIsTerminal(run) || run.phase !== 'settling' || !run.closeIntent) this.settlingRetries.delete(id)
+      }
+    } finally {
+      this.settlingTickRunning = false
+    }
+  }
+
   reconcile(): Promise<void> { return this.track(() => this.reconcileNow()) }
 
   private async reconcileNow(): Promise<void> {
@@ -4050,6 +4106,9 @@ export class DotService {
     this.idleChecker.cancel()
     this.cancelKeepalive()
     if (this.usageHandle !== undefined) this.timer.clear(this.usageHandle)
+    if (this.settlingTimer !== undefined) clearInterval(this.settlingTimer)
+    this.settlingTimer = undefined
+    this.settlingRetries.clear()
     this.reminders.dispose()
     this.updates.dispose()
     this.pending.dispose()

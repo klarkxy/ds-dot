@@ -11,6 +11,7 @@ import {
   type WatchdogNoticeInput,
 } from './watchdog.ts'
 import { NO_PROGRESS_MS, SILENT_STALL_MS } from './watchdog-signals.ts'
+import { RunLifecycleTracker } from './run-lifecycle.ts'
 import type { RunRecord } from './work.ts'
 
 function memoryTable(): DotTable {
@@ -82,6 +83,7 @@ function setup(opts: {
   running?: boolean
   omitIsRunning?: boolean
   stopRun?: (run: RunRecord) => Promise<boolean>
+  sessionRunLookup?: (sessionId: string) => void
 } = {}) {
   const clock = { value: 0 }
   const ft = fakeTimer(clock)
@@ -122,7 +124,10 @@ function setup(opts: {
     timer: ft.timer,
     settings: () => settings,
     runs: () => runs,
-    sessionRun: id => runs.find(r => (r.sessionId ?? r.requestedSessionId) === id),
+    sessionRun: id => {
+      opts.sessionRunLookup?.(id)
+      return runs.find(r => (r.sessionId ?? r.requestedSessionId) === id)
+    },
     change: id => ({ id, title: 'Test Change', cwd: '/w', baselineRefs: [], currentRevision: 1, currentInputRef: 'in-1', control: 'open', steps: [], maxConcurrentRuns: 1, priority: 2, createdAt: 0, updatedAt: 0 }),
     input: id => ({ id, changeId: 'chg-1', revision: 1, goal: 'Implement feature', requirements: [], steps: [], source: 'user', createdAt: 0 }),
     isQuietWaitActive: () => false,
@@ -153,6 +158,23 @@ function setup(opts: {
     runner,
   }
 }
+
+describe('watchdog restore replay', () => {
+  it('resolves the run context once for a scoped restored event replay', () => {
+    let lookups = 0
+    const h = setup({ sessionRunLookup: () => { lookups += 1 } })
+    const tracker = new RunLifecycleTracker()
+    tracker.attachWatchdog(h.runner)
+    tracker.restoreSession('sess-1', 'running', [
+      { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } },
+      { type: 'step/start', seq: 2, time: 1000, data: { turn: 1, step: 1 } },
+      { type: 'llm/retry', seq: 3, time: 1100, data: { retryId: 'r1', turn: 1, step: 1, provider: 'p', retry: 1, failure: { status: 429 } } },
+      { type: 'llm/retry-started', seq: 4, time: 2000, data: { retryId: 'r1', turn: 1, step: 1, retry: 1 } },
+      { type: 'tool/call', seq: 5, time: 2100, data: { callId: 'c1', name: 'read_file', arguments: '{}' } },
+    ] as never)
+    expect(lookups).toBe(1)
+  })
+})
 
 describe('WatchdogRunner', () => {
   it('validates judge JSON with strict zod schema', () => {

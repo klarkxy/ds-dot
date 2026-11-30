@@ -362,6 +362,7 @@ export class WatchdogRunner {
   private readonly lastHitRecordedAt = new Map<string, number>()
   /** Live agent status observed via Cordis events / backfill. */
   private readonly agentStatuses = new Map<string, 'running' | 'idle'>()
+  private readonly restoredContexts = new Map<string, RunSignalContext | undefined>()
 
   constructor(private readonly options: WatchdogRunnerOptions) {
     this.store = new WatchdogStore(options.table)
@@ -435,14 +436,36 @@ export class WatchdogRunner {
 
   onAgentCreated(sessionId: string, status: 'idle' | 'running', events: readonly WatchdogSessionEvent[]): void {
     this.agentStatuses.set(sessionId, status)
-    if (this.disposed || this.mode === 'off') return
-    const run = this.options.sessionRun(sessionId)
-    if (!run || runIsTerminal(run)) return
-    const ctx = runSignalContext(run)
-    if (!ctx) return
-    for (const event of events) {
-      this.detector.observeEvent(ctx, event, event.time ?? this.options.now())
+    this.beginRestoredEvents(sessionId)
+    try {
+      for (const event of events) this.observeRestoredEvent(sessionId, event)
+    } finally {
+      this.endRestoredEvents(sessionId)
     }
+  }
+
+  beginRestoredEvents(sessionId: string): void {
+    const run = this.options.sessionRun(sessionId)
+    this.restoredContexts.set(sessionId, run && !runIsTerminal(run) ? runSignalContext(run) : undefined)
+  }
+
+  endRestoredEvents(sessionId: string): void {
+    this.restoredContexts.delete(sessionId)
+  }
+
+  /** Replay one restored event without treating detector hits as new live hits. */
+  observeRestoredEvent(sessionId: string, event: WatchdogSessionEvent): void {
+    if (this.disposed || this.mode === 'off') return
+    let ctx: RunSignalContext | undefined
+    if (this.restoredContexts.has(sessionId)) {
+      ctx = this.restoredContexts.get(sessionId)
+    } else {
+      const run = this.options.sessionRun(sessionId)
+      if (!run || runIsTerminal(run)) return
+      ctx = runSignalContext(run)
+    }
+    if (!ctx) return
+    this.detector.observeEvent(ctx, event, event.time ?? this.options.now())
   }
 
   onSessionEvent(sessionId: string, event: WatchdogSessionEvent): void {
@@ -485,12 +508,17 @@ export class WatchdogRunner {
 
   noteRetryState(
     sessionId: string,
-    status: { readonly kind: 'budget' | 'transient'; readonly since: string } | undefined,
+    status: { readonly kind: 'budget' | 'transient'; readonly since: string; readonly waitStartedAt?: number | null } | undefined,
     at = this.options.now(),
   ): void {
-    const run = this.options.sessionRun(sessionId)
-    if (!run || runIsTerminal(run)) return
-    const ctx = runSignalContext(run)
+    let ctx: RunSignalContext | undefined
+    if (this.restoredContexts.has(sessionId)) {
+      ctx = this.restoredContexts.get(sessionId)
+    } else {
+      const run = this.options.sessionRun(sessionId)
+      if (!run || runIsTerminal(run)) return
+      ctx = runSignalContext(run)
+    }
     if (ctx) this.detector.noteRetryState(ctx, status, at)
   }
 

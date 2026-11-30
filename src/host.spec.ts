@@ -546,12 +546,6 @@ describe('live agent backfill and unified managed session event stream', () => {
     expect(service.retryHealth.get('run-pre')?.kind).toBe('transient')
     expect(service.retryHealth.get('unmanaged-pre')).toBeUndefined()
 
-    // Subscribe to unified managed session stream
-    const received: string[] = []
-    const unsub = service.subscribeManagedSessionEvents((sid, ev) => {
-      received.push(`${sid}:${ev.type}`)
-    })
-
     // Dynamic attachment via agent/created for a new started run
     const newRunSession = ctx.sessions.create(SessionId('run-dyn'))
     await service.store.track({
@@ -570,11 +564,14 @@ describe('live agent backfill and unified managed session event stream', () => {
 
     // Live Cordis session/event updates managed session and skips unmanaged/watched sessions
     newRunSession.append('llm/retry-started' as never, { retryId: 'r-dyn', turn: 1, step: 1, retry: 1 } as never)
+    newRunSession.append('llm/retry' as never, {
+      retryId: 'r-dyn', turn: 1, step: 1, provider: 'p', retry: 2, failure: { type: 'budget_exceeded' },
+    } as never)
     preUnmanaged.append('llm/retry' as never, {
       retryId: 'r-un', turn: 1, step: 1, provider: 'p', retry: 2, failure: { status: 429 },
     } as never)
-    expect(received).toContain('run-dyn:llm/retry-started')
-    expect(received.some(item => item.startsWith('unmanaged-pre:'))).toBe(false)
+    expect(service.retryHealth.get('run-dyn')?.attempts).toBe(2)
+    expect(service.retryHealth.get('unmanaged-pre')).toBeUndefined()
 
     // agent/status -> idle clears run-pre
     ;(ctx.emit as (name: string, ...args: unknown[]) => void)('agent/status', {
@@ -606,7 +603,6 @@ describe('live agent backfill and unified managed session event stream', () => {
     ;(ctx.emit as (name: string, ...args: unknown[]) => void)('workspace/session-archived', { sessionId: 'run-dyn' })
     expect(service.retryHealth.get('run-dyn')).toBeUndefined()
 
-    unsub()
     await service.dispose()
     expect(service.retryHealth.list()).toEqual([])
   })

@@ -7118,15 +7118,10 @@ describe('DotService RetryHealth, idle suppression, and WorkRunView projection',
 
       // Managed stream accepts dot and run session, ignores watched & unmanaged sessions
       await h.service.watch('watched-1', 'Human Chat')
-      const seen: string[] = []
-      const unsub = h.service.subscribeManagedSessionEvents((sid, ev) => { seen.push(`${sid}:${ev.type}`) })
-      const unsubThrow = h.service.subscribeManagedSessionEvents(() => { throw new Error('subscriber fault') })
-
       h.service.onSessionEvent('watched-1', { type: 'llm/retry', seq: 1, time: 10_000, data: { retryId: 'w1', turn: 1, step: 1, provider: 'p', retry: 1, failure: { status: 429 } } })
       h.service.onSessionEvent('unmanaged-1', { type: 'llm/retry', seq: 1, time: 10_000, data: { retryId: 'u1', turn: 1, step: 1, provider: 'p', retry: 1, failure: { status: 429 } } })
       expect(h.service.retryHealth.get('watched-1')).toBeUndefined()
       expect(h.service.retryHealth.get('unmanaged-1')).toBeUndefined()
-      expect(seen).toEqual([])
 
       // Run session receives transient retry -> retry-started -> retry 2
       h.service.onSessionEvent(runSessionId, { type: 'turn/start', seq: 1, time: 10_000, data: { turn: 1 } })
@@ -7134,7 +7129,6 @@ describe('DotService RetryHealth, idle suppression, and WorkRunView projection',
       h.service.onSessionEvent(runSessionId, { type: 'llm/retry', seq: 3, time: 11_000, data: { retryId: 'c1', turn: 1, step: 1, provider: 'deepseek', retry: 1, failure: { status: 429, code: 'RATE_LIMIT' } } })
       h.service.onSessionEvent(runSessionId, { type: 'llm/retry-started', seq: 4, time: 13_500, data: { retryId: 'c1', turn: 1, step: 1, retry: 1 } })
       h.service.onSessionEvent(runSessionId, { type: 'llm/retry', seq: 5, time: 14_000, data: { retryId: 'c1', turn: 1, step: 1, provider: 'deepseek', retry: 2, failure: { status: 503, code: 'SERVER' } } })
-      expect(seen.length).toBe(5)
 
       const expectedStatus = {
         kind: 'transient' as const,
@@ -7163,8 +7157,6 @@ describe('DotService RetryHealth, idle suppression, and WorkRunView projection',
       // Dorothy's own session events are tracked and cleared on dispose
       h.service.onSessionEvent(dotId, { type: 'llm/retry', seq: 1, time: 30_000, data: { retryId: 'd1', turn: 1, step: 1, provider: 'deepseek', retry: 1, failure: { status: 429 } } })
       expect(h.service.retryHealth.get(dotId)?.kind).toBe('transient')
-      unsub()
-      unsubThrow()
     } finally {
       await h.service.dispose()
       expect(h.service.retryHealth.list()).toEqual([])

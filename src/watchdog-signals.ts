@@ -329,15 +329,17 @@ export class WatchdogSignalDetector {
 
   noteRetryState(
     run: RunSignalContext,
-    status: { readonly kind: 'budget' | 'transient'; readonly since: string } | undefined,
+    status: { readonly kind: 'budget' | 'transient'; readonly since: string; readonly waitStartedAt?: number | null } | undefined,
     at: number,
   ): void {
     const state = this.ensureRun(run)
     if (status) {
       state.retryStatus = status
-      if (state.retryWaitOpenAt === undefined) {
-        const sinceMs = Date.parse(status.since)
-        state.retryWaitOpenAt = Number.isFinite(sinceMs) ? Math.min(at, sinceMs) : at
+      const waiting = typeof status.waitStartedAt === 'number' && Number.isFinite(status.waitStartedAt)
+      const unspecified = status.waitStartedAt === undefined
+      if (state.retryWaitOpenAt === undefined && (waiting || unspecified)) {
+        const waitStart = waiting ? status.waitStartedAt : Date.parse(status.since)
+        state.retryWaitOpenAt = Number.isFinite(waitStart) ? Math.min(at, waitStart) : at
       }
     } else {
       state.retryStatus = undefined
@@ -445,7 +447,6 @@ export class WatchdogSignalDetector {
     }
 
     if (event.type === 'llm/retry') {
-      if (state.retryWaitOpenAt === undefined) state.retryWaitOpenAt = eventTime
       return { hits, substantiveProgress, recovered }
     }
 

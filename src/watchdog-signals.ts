@@ -445,7 +445,6 @@ export class WatchdogSignalDetector {
     }
 
     if (event.type === 'llm/retry') {
-      if (state.retryWaitOpenAt === undefined) state.retryWaitOpenAt = eventTime
       return { hits, substantiveProgress, recovered }
     }
 

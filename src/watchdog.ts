@@ -435,14 +435,17 @@ export class WatchdogRunner {
 
   onAgentCreated(sessionId: string, status: 'idle' | 'running', events: readonly WatchdogSessionEvent[]): void {
     this.agentStatuses.set(sessionId, status)
+    for (const event of events) this.observeRestoredEvent(sessionId, event)
+  }
+
+  /** Replay one restored event without treating detector hits as new live hits. */
+  observeRestoredEvent(sessionId: string, event: WatchdogSessionEvent): void {
     if (this.disposed || this.mode === 'off') return
     const run = this.options.sessionRun(sessionId)
     if (!run || runIsTerminal(run)) return
     const ctx = runSignalContext(run)
     if (!ctx) return
-    for (const event of events) {
-      this.detector.observeEvent(ctx, event, event.time ?? this.options.now())
-    }
+    this.detector.observeEvent(ctx, event, event.time ?? this.options.now())
   }
 
   onSessionEvent(sessionId: string, event: WatchdogSessionEvent): void {

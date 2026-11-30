@@ -84,7 +84,7 @@ import { dotOwnedCredentialRefs, mcpCredentialRefs } from './contracts.ts'
 import { MCP_CATALOG } from './mcp-catalog.ts'
 import { sharedDotMcp } from './mcp-shared.ts'
 import type { GateVerdict } from './tool-scope.ts'
-import { RetryHealth } from './retry-health.ts'
+import { RunLifecycleTracker } from './run-lifecycle.ts'
 import type { WorkRunRetryStatus } from './contracts.ts'
 import type { WorkBoardItem } from './work-board.ts'
 import {
@@ -92,10 +92,8 @@ import {
   getAgentsService,
   hasJobsService,
   killJobs,
-  QuietWaitTracker,
   activeSubagentTree,
   runningJobs,
-  subscribeJobsEvents,
   untilQuiet,
   type BackgroundAgentLike,
   type KilledJobSummary,
@@ -292,12 +290,7 @@ export class DotService {
    * instance writes in deploySelfBuild stays until a new process starts.
    */
   private readonly startupSelfUpgrade: SelfUpgradeMarker | undefined
-  readonly retryHealth = new RetryHealth()
-  private readonly sessionEventListeners = new Set<(sessionId: string, event: RawEvent) => void>()
-  private readonly quietWaits = new QuietWaitTracker()
-  private readonly backgroundJobsListeners = new Set<() => void>()
-  private backgroundJobsUnsub?: () => void
-  private backgroundJobsSubscribedTo?: unknown
+  readonly lifecycle: RunLifecycleTracker
   private activeTurnOrigin: RunOrigin | undefined
   private readonly emittedClosures = new Set<string>()
   /** Snapshots saved but not yet referenced by a committed run or verification; snapshot GC keeps them. */
@@ -313,6 +306,15 @@ export class DotService {
 
   private get getService(): ServiceGetter | undefined { return this.options.get }
 
+  /** Read/test facade; ownership and mutation live in the lifecycle tracker. */
+  get retryHealth() {
+    return {
+      get: (sessionId: string) => this.lifecycle.retryStatus(sessionId),
+      list: () => this.lifecycle.listRetryStatus(),
+      accumulatedWaitMs: (sessionId: string, now?: number) => this.lifecycle.retryAccumulatedWaitMs(sessionId, now),
+    }
+  }
+
   constructor(private readonly options: DotServiceOptions) {
     this.currentLocale = options.locale ?? options.store.uiLocale
     this.startupCoreSettings = coreSettingsSnapshot(options.store.settings)
@@ -324,6 +326,16 @@ export class DotService {
     this.cards = new DotCards(options.store, options.log, () => this.now())
     this.now = options.now ?? Date.now
     this.timer = options.timer ?? realTimer
+    this.lifecycle = new RunLifecycleTracker({
+      getService: options.get,
+      isClosing: () => this.closing,
+      shouldHandleJobOwner: owner => {
+        const run = this.store.work.sessionRun(owner)
+        return run !== undefined && !runIsTerminal(run)
+      },
+      onJobsActivity: () => this.armIdleCheck(),
+      now: () => this.now(),
+    })
     this.pending = new PendingHub(this.now)
     this.pending.onChange(() => { void this.pruneApprovalDetails() })
     this.selfSettings = new SelfSettings(this)
@@ -347,11 +359,10 @@ export class DotService {
       this.armIdleCheck()
       void this.store.syncPending(this.pending.list())
     })
-    this.retryHealth.onChange(() => {
+    this.lifecycle.onRetryChange(() => {
       this.armIdleCheck()
-      this.syncRetryToWatchdog()
     })
-    this.ensureBackgroundJobsSubscription()
+    this.lifecycle.ensureBackgroundJobsSubscription()
     this.idleChecker = new IdleChecker(
       () => this.canIdleCheck()
         ? idleCandidates(this.store.list(), this.pending.list(), this.store.workIdle(), this.retryingSessionIds(), this.backgroundBusySessionIds())
@@ -403,7 +414,7 @@ export class DotService {
           && this.batcher.pendingNonQuiet === 0
           && this.pending.list().length === 0
           && !workBusy
-          && this.quietWaits.activeSessionIds().length === 0
+          && this.lifecycle.activeQuietWaitSessionIds().length === 0
           && !this.reflection.running
           && this.installingProposals.size === 0
           && this.selfDeployPending === 0
@@ -457,11 +468,11 @@ export class DotService {
       sessionRun: sessionId => this.store.work.sessionRun(sessionId),
       change: changeId => this.store.work.change(changeId),
       input: inputRef => this.store.work.input(inputRef),
-      isQuietWaitActive: sessionId => this.quietWaits.has(sessionId),
+      isQuietWaitActive: sessionId => this.lifecycle.hasQuietWait(sessionId),
       pendingWaitIntervals: (sessionId, now) => this.pending.waitIntervals(sessionId, now),
       hasOpenPending: sessionId => this.pending.forSession(sessionId).length > 0,
       retryStatus: sessionId => {
-        const status = this.retryHealth.get(sessionId)
+        const status = this.lifecycle.retryStatus(sessionId)
         return status ? { kind: status.kind, since: status.since, accumulatedMs: status.accumulatedMs } : undefined
       },
       stopRun: async run => {
@@ -508,9 +519,7 @@ export class DotService {
         }
       },
     })
-    this.subscribeManagedSessionEvents((sessionId, event) => {
-      this.watchdog.onSessionEvent(sessionId, event)
-    })
+    this.lifecycle.attachWatchdog(this.watchdog)
   }
 
   get store(): DotStore { return this.options.store }
@@ -583,59 +592,34 @@ export class DotService {
   }
 
   onRetryChange(listener: () => void): () => void {
-    return this.retryHealth.onChange(listener)
+    return this.lifecycle.onRetryChange(listener)
   }
 
   hasActiveQuietWait(sessionId: string): boolean {
-    return this.quietWaits.has(sessionId)
+    return this.lifecycle.hasQuietWait(sessionId)
   }
 
   quietWaitMs(sessionId: string, now = this.now()): number {
-    return this.quietWaits.quietWaitMs(sessionId, now)
+    return this.lifecycle.quietWaitMs(sessionId, now)
   }
 
   onBackgroundJobsChange(listener: () => void): () => void {
-    this.backgroundJobsListeners.add(listener)
-    this.ensureBackgroundJobsSubscription()
-    return () => { this.backgroundJobsListeners.delete(listener) }
+    return this.lifecycle.onBackgroundJobsChange(listener)
   }
 
   private ensureBackgroundJobsSubscription(): void {
-    if (this.closing) return
-    let jobsObj: unknown
-    try { jobsObj = this.getService?.('jobs') } catch { jobsObj = undefined }
-    if (jobsObj === this.backgroundJobsSubscribedTo && this.backgroundJobsUnsub !== undefined) return
-    if (jobsObj === undefined && this.backgroundJobsSubscribedTo === undefined) return
-    try { this.backgroundJobsUnsub?.() } catch { /* best effort */ }
-    this.backgroundJobsUnsub = undefined
-    this.backgroundJobsSubscribedTo = jobsObj
-    if (!jobsObj || typeof jobsObj !== 'object') return
-    this.backgroundJobsUnsub = subscribeJobsEvents(this.getService, { owners: 'all' }, event => {
-      if (this.closing) return
-      if (!event || (event.type !== 'registered' && event.type !== 'settled' && event.type !== 'removed')) return
-      const owner = event.job?.owner
-      const run = typeof owner === 'string' ? this.store.work.sessionRun(owner) : undefined
-      if (!run || runIsTerminal(run)) return
-      this.armIdleCheck()
-      for (const listener of [...this.backgroundJobsListeners]) {
-        try { listener() } catch { /* observer only */ }
-      }
-    })
+    this.lifecycle.ensureBackgroundJobsSubscription()
   }
 
   private abortQuietWait(sessionId: string | undefined, reason: string, clearAbandoned = true): void {
     if (!sessionId) return
-    const now = this.now()
-    const aborted = this.quietWaits.abort(sessionId, now, reason)
-    if (clearAbandoned) this.quietWaits.clearAbandoned(sessionId)
-    if (aborted) {
-      this.watchdog.noteQuietWait(sessionId, false, now)
+    if (this.lifecycle.abortQuietWait(sessionId, this.now(), reason, clearAbandoned)) {
       this.armIdleCheck()
     }
   }
 
   private backgroundBusySessionIds(): ReadonlySet<string> {
-    const busy = new Set<string>(this.quietWaits.activeSessionIds())
+    const busy = new Set<string>(this.lifecycle.activeQuietWaitSessionIds())
     for (const item of this.store.workIdle()) {
       for (const sessionId of item.sessionIds) {
         if (!busy.has(sessionId) && runningJobs(this.getService, sessionId).length > 0) busy.add(sessionId)
@@ -648,30 +632,18 @@ export class DotService {
     return busy
   }
 
-  /** Shared active managed session event stream subscriber (used by PR-2, PR-3, PR-6). */
-  subscribeManagedSessionEvents(listener: (sessionId: string, event: RawEvent) => void): () => void {
-    this.sessionEventListeners.add(listener)
-    return () => { this.sessionEventListeners.delete(listener) }
-  }
-
   onSessionEvent(sessionId: string, event: RawEvent): void {
     if (this.closing || !sessionId || !this.isManagedSession(sessionId)) return
     if (event.type === 'user/message') {
       const sourceKind = (event.data as { source?: { kind?: unknown } } | undefined)?.source?.kind
-      if (sourceKind !== 'tool-jobs') this.quietWaits.clearAbandoned(sessionId)
+      if (sourceKind !== 'tool-jobs') this.lifecycle.clearQuietWaitAbandoned(sessionId)
     }
-    this.retryHealth.observe(sessionId, event)
-    for (const listener of [...this.sessionEventListeners]) {
-      try { listener(sessionId, event) } catch { /* observer only */ }
-    }
+    this.lifecycle.observeSessionEvent(sessionId, event)
   }
 
   onAgentCreated(sessionId: string, status: 'idle' | 'running', events: readonly RawEvent[]): void {
     if (this.closing || !sessionId || !this.isManagedSession(sessionId)) return
-    this.retryHealth.restore(sessionId, events)
-    if (status === 'idle') this.retryHealth.clear(sessionId)
-    this.watchdog.onAgentCreated(sessionId, status, events)
-    this.watchdog.noteRetryState(sessionId, this.retryHealth.get(sessionId))
+    this.lifecycle.restoreSession(sessionId, status, events)
   }
 
   backfillManagedRetryHealth(): void {
@@ -687,32 +659,17 @@ export class DotService {
     }
     for (const agent of live) {
       if (!agent?.sessionId || !this.isManagedSession(agent.sessionId)) continue
-      this.retryHealth.restore(agent.sessionId, agent.events)
-      if (agent.status === 'idle') this.retryHealth.clear(agent.sessionId)
-      this.watchdog.onAgentCreated(agent.sessionId, agent.status, agent.events)
-      this.watchdog.noteRetryState(agent.sessionId, this.retryHealth.get(agent.sessionId))
+      this.lifecycle.restoreSession(agent.sessionId, agent.status, agent.events)
     }
   }
 
   noteAgentDisposed(sessionId: string): void {
-    const now = this.now()
-    this.retryHealth.remove(sessionId)
-    this.quietWaits.remove(sessionId, now)
-    this.watchdog.noteQuietWait(sessionId, false, now)
-    this.watchdog.noteRetryState(sessionId, undefined, now)
-    this.watchdog.noteSessionDisposed(sessionId)
+    this.lifecycle.removeSession(sessionId, this.now())
     this.armIdleCheck()
   }
 
-  private syncRetryToWatchdog(): void {
-    for (const run of this.store.work.occupying()) {
-      const sessionId = run.sessionId ?? run.requestedSessionId
-      if (sessionId) this.watchdog.noteRetryState(sessionId, this.retryHealth.get(sessionId))
-    }
-  }
-
   private retryingSessionIds(): ReadonlySet<string> {
-    return new Set(this.retryHealth.list().map(row => row.sessionId))
+    return this.lifecycle.retryingSessionIds()
   }
 
   private withRetryStatus(item: WorkBoardItem): WorkBoardItem {
@@ -720,7 +677,7 @@ export class DotService {
     const jobsAvailable = hasJobsService(this.getService)
     let changed = false
     const runs = item.runs.map(run => {
-      const status = run.sessionId ? this.retryHealth.get(run.sessionId) : undefined
+      const status = run.sessionId ? this.lifecycle.retryStatus(run.sessionId) : undefined
       const liveRun = run.phase !== 'completed' && run.phase !== 'failed' && run.phase !== 'stopped'
       const backgroundJobCount = jobsAvailable && liveRun && run.sessionId
         ? runningJobs(this.getService, run.sessionId).length
@@ -1670,7 +1627,7 @@ export class DotService {
   /** Drain independent background channels whose writes must not cross the artifact wipe. */
   private async drainFactoryResetWork(): Promise<void> {
     this.selfDeployAbort.abort()
-    this.quietWaits.abortAll(this.now(), 'factory-reset')
+    this.lifecycle.abortAllQuietWaits(this.now(), 'factory-reset')
     if (this.usageHandle !== undefined) { this.timer.clear(this.usageHandle); this.usageHandle = undefined }
     this.reminders.cancel()
     this.updates.interrupt()
@@ -1772,8 +1729,7 @@ export class DotService {
       this.pending.reset()
       this.fileReceipts.clear()
       this.diffPriors.clear()
-      this.retryHealth.clearAll()
-      this.quietWaits.clearAll(this.now())
+      this.lifecycle.clearAll(this.now())
       this.batcher.take()
       // A reset starts a new Dorothy conversation with factory settings; a
       // pre-reset values block must not surface there as if it were current.
@@ -1969,7 +1925,7 @@ export class DotService {
   private canIdleCheck(): boolean {
     const dot = this.store.dotSessionId
     // Only waking notices gate the patrol; held items ride its delivery.
-    return !this.closing && this.store.settings.idleCheckMinutes > 0 && !!dot && !this.host.isRunning(dot) && !this.retryHealth.get(dot) && this.batcher.waking === 0
+    return !this.closing && this.store.settings.idleCheckMinutes > 0 && !!dot && !this.host.isRunning(dot) && !this.lifecycle.retryStatus(dot) && this.batcher.waking === 0
   }
   private armIdleCheck(): void {
     if (this.canIdleCheck()) {
@@ -1984,7 +1940,7 @@ export class DotService {
    * finished turn re-arms from scratch; each tick re-checks the conditions.
    */
   private hasLiveRunningTask(): boolean {
-    if (this.quietWaits.activeSessionIds().length > 0) return true
+    if (this.lifecycle.activeQuietWaitSessionIds().length > 0) return true
     if (this.store.work.occupying().some(run => run.phase === 'active')) return true
     return this.store.list().some(task => task.status === 'running' && this.host.isRunning(task.sessionId))
   }
@@ -2515,11 +2471,7 @@ export class DotService {
   /** The host archived this session. A watched row stops looking idle; the host session is not archived again. */
   noteSessionArchived(sessionId: string): Promise<void> {
     const now = this.now()
-    this.retryHealth.remove(sessionId)
-    this.quietWaits.remove(sessionId, now)
-    this.watchdog.noteQuietWait(sessionId, false, now)
-    this.watchdog.noteRetryState(sessionId, undefined, now)
-    this.watchdog.noteSessionDisposed(sessionId)
+    this.lifecycle.removeSession(sessionId, now)
     this.armIdleCheck()
     return this.retireWatch(sessionId)
   }
@@ -2530,11 +2482,7 @@ export class DotService {
    */
   noteSessionRemoved(sessionId: string): Promise<void> {
     const now = this.now()
-    this.retryHealth.remove(sessionId)
-    this.quietWaits.remove(sessionId, now)
-    this.watchdog.noteQuietWait(sessionId, false, now)
-    this.watchdog.noteRetryState(sessionId, undefined, now)
-    this.watchdog.noteSessionDisposed(sessionId)
+    this.lifecycle.removeSession(sessionId, now)
     this.armIdleCheck()
     const task = this.store.task(sessionId)
     if (!task || task.origin !== 'watched' || task.status === 'archived') return Promise.resolve()
@@ -3682,7 +3630,7 @@ export class DotService {
 
   onStatus(sessionId: string, status: 'running' | 'idle'): void {
     if (this.closing) return
-    if (status === 'idle') this.retryHealth.clear(sessionId)
+    if (status === 'idle') this.lifecycle.clearRetry(sessionId)
     this.watchdog.onAgentStatus(sessionId, status)
     if (this.isDot(sessionId)) {
       if (status === 'running') { this.idleSince = undefined; this.idleChecker.cancel() }
@@ -3716,7 +3664,7 @@ export class DotService {
     if (this.closing) return
     this.ensureBackgroundJobsSubscription()
     const owned = this.store.work.sessionRun(sessionId)
-    if (owned && this.quietWaits.isAbandoned(sessionId)) return
+    if (owned && this.lifecycle.isQuietWaitAbandoned(sessionId)) return
 
     const isOpenOwned = owned !== undefined && owned.phase !== 'completed' && owned.phase !== 'failed' && owned.phase !== 'stopped'
     if (isOpenOwned) {
@@ -3735,8 +3683,7 @@ export class DotService {
       if (agentStatus !== 'idle') return
       if (liveJobs.length > 0 || hasSubagents) {
         const waitStartedAt = this.now()
-        const waitController = this.quietWaits.begin(sessionId, waitStartedAt)
-        this.watchdog.noteQuietWait(sessionId, true, waitStartedAt)
+        const waitController = this.lifecycle.beginQuietWait(sessionId, waitStartedAt)
         const limitController = new AbortController()
         const limitMs = this.options.backgroundLimitMs ?? BACKGROUND_LIMIT_MS
         const limitHandle = this.timer.set(() => {
@@ -3755,13 +3702,12 @@ export class DotService {
         } finally {
           const waitEndedAt = this.now()
           this.timer.clear(limitHandle)
-          this.quietWaits.end(sessionId, waitController, waitEndedAt)
-          this.watchdog.noteQuietWait(sessionId, false, waitEndedAt)
+          this.lifecycle.endQuietWait(sessionId, waitController, waitEndedAt)
           this.armIdleCheck()
         }
         if (this.closing || waitController.signal.aborted) return
         if (limitController.signal.aborted) {
-          this.quietWaits.markAbandoned(sessionId)
+          this.lifecycle.markQuietWaitAbandoned(sessionId)
           const preKill = runningJobs(this.getService, sessionId)
           let killed: KilledJobSummary[] = []
           try {
@@ -4093,13 +4039,8 @@ export class DotService {
     if (this.disposal) return this.disposal
     this.closing = true
     this.githubPoller.dispose()
-    this.quietWaits.abortAll(this.now(), 'dispose')
-    try { this.backgroundJobsUnsub?.() } catch { /* best effort */ }
-    this.backgroundJobsUnsub = undefined
-    this.backgroundJobsSubscribedTo = undefined
-    this.backgroundJobsListeners.clear()
-    this.retryHealth.clearAll()
-    this.sessionEventListeners.clear()
+    this.lifecycle.abortAllQuietWaits(this.now(), 'dispose')
+    this.lifecycle.dispose()
     this.ensureDotFailure = undefined
     this.selfDeployAbort.abort()
     this.batcher.dispose()

@@ -1,0 +1,184 @@
+import { describe, expect, it, vi } from 'vitest'
+import { RunLifecycleTracker, type LifecycleWatchdogObserver } from './run-lifecycle.ts'
+import { SILENT_STALL_MS, WatchdogSignalDetector, type RunSignalContext } from './watchdog-signals.ts'
+import type { RawEvent } from './chat.ts'
+
+function ctx(overrides: Partial<RunSignalContext> = {}): RunSignalContext {
+  return {
+    runId: 'run-1', changeId: 'chg-1', inputRef: 'in-1', inputRevision: 1,
+    sessionId: 'sess-1', phase: 'active', startedAt: 0,
+    ...overrides,
+  }
+}
+
+function ev(type: string, seq: number, time: number, data: unknown): RawEvent {
+  return { type, seq, time, data } as RawEvent
+}
+
+function observerFor(detector: WatchdogSignalDetector, run: RunSignalContext, log: string[] = []): LifecycleWatchdogObserver {
+  return {
+    onSessionEvent(sessionId, event) {
+      log.push(`event:${event.type}`)
+      detector.observeEvent(run, event, event.time ?? 0)
+    },
+    onAgentStatus() {},
+    observeRestoredEvent(sessionId, event) {
+      log.push('restore')
+      detector.observeEvent(run, event, event.time ?? 0)
+    },
+    noteRetryState(sessionId, status, at = 0) {
+      log.push(`retry:${status?.kind ?? 'off'}`)
+      detector.noteRetryState(run, status, at)
+    },
+    noteQuietWait(sessionId, active, at = 0) { detector.noteQuietWait(run, active, at) },
+    noteSessionDisposed() {},
+  }
+}
+
+function retrySequence(failure: unknown): RawEvent[] {
+  return [
+    ev('turn/start', 1, 1000, { turn: 1 }),
+    ev('step/start', 2, 1000, { turn: 1, step: 1 }),
+    ev('llm/retry', 3, 1100, { retryId: 'r1', turn: 1, step: 1, provider: 'p', retry: 1, failure }),
+  ]
+}
+
+describe('RunLifecycleTracker', () => {
+  it('feeds RetryHealth before the watchdog observer for the same event', () => {
+    const detector = new WatchdogSignalDetector()
+    const run = ctx()
+    const log: string[] = []
+    const tracker = new RunLifecycleTracker()
+    tracker.attachWatchdog(observerFor(detector, run, log))
+
+    for (const event of retrySequence({ status: 429 })) tracker.observeSessionEvent(run.sessionId, event)
+    expect(log).toEqual([
+      'event:turn/start',
+      'event:step/start',
+      'retry:transient',
+      'event:llm/retry',
+    ])
+    expect(detector.getState(run.runId, run.inputRevision)?.retryWaitOpenAt).toBeDefined()
+
+    tracker.observeSessionEvent(run.sessionId, ev('llm/retry-started', 4, 2000, { retryId: 'r1', turn: 1, step: 1, retry: 1 }))
+    expect(log.at(-2)).toBe('retry:transient')
+    expect(log.at(-1)).toBe('event:llm/retry-started')
+    expect(detector.getState(run.runId, run.inputRevision)?.retryWaitOpenAt).toBeUndefined()
+  })
+
+  it('keeps session event ingestion alive when the watchdog observer throws', () => {
+    const detector = new WatchdogSignalDetector()
+    const run = ctx()
+    const observer = observerFor(detector, run)
+    observer.onSessionEvent = () => { throw new Error('observer fault') }
+    const tracker = new RunLifecycleTracker()
+    tracker.attachWatchdog(observer)
+    for (const event of retrySequence({ status: 429 })) {
+      expect(() => tracker.observeSessionEvent(run.sessionId, event)).not.toThrow()
+    }
+    expect(tracker.retryStatus(run.sessionId)?.kind).toBe('transient')
+  })
+
+  it('restores the same stream idempotently without doubling detector counts or retry state', () => {
+    const detector = new WatchdogSignalDetector()
+    const run = ctx()
+    const tracker = new RunLifecycleTracker()
+    tracker.attachWatchdog(observerFor(detector, run))
+    const events = [
+      ...retrySequence({ status: 429 }),
+      ev('tool/call', 4, 1200, { callId: 'c1', name: 'read_file', arguments: '{}' }),
+    ]
+
+    tracker.restoreSession(run.sessionId, 'running', events)
+    const firstRetry = tracker.retryStatus(run.sessionId)
+    const firstCount = detector.getState(run.runId, run.inputRevision)?.repeatToolCallCount
+    tracker.restoreSession(run.sessionId, 'running', events)
+
+    expect(tracker.retryStatus(run.sessionId)).toEqual(firstRetry)
+    expect(detector.getState(run.runId, run.inputRevision)?.repeatToolCallCount).toBe(firstCount)
+    expect(detector.getState(run.runId, run.inputRevision)?.repeatToolCallCount).toBe(1)
+  })
+
+  it('does not reopen a closed restored retry wait when the same stream is restored twice', () => {
+    const detector = new WatchdogSignalDetector()
+    const run = ctx()
+    const tracker = new RunLifecycleTracker()
+    tracker.attachWatchdog(observerFor(detector, run))
+    const events = [
+      ...retrySequence({ status: 429 }),
+      ev('llm/retry-started', 4, 2000, { retryId: 'r1', turn: 1, step: 1, retry: 1 }),
+    ]
+
+    tracker.restoreSession(run.sessionId, 'running', events)
+    const first = detector.getState(run.runId, run.inputRevision)
+    expect(first?.retryWaitOpenAt).toBeUndefined()
+    expect(first?.retryWaitIntervals).toHaveLength(1)
+    tracker.restoreSession(run.sessionId, 'running', events)
+    const second = detector.getState(run.runId, run.inputRevision)
+    expect(second?.retryWaitOpenAt).toBeUndefined()
+    expect(second?.retryWaitIntervals).toHaveLength(1)
+  })
+
+  it('keeps one global jobs events subscription and forwards only lifecycle job events', () => {
+    let subscribes = 0
+    let listener: ((event: { type: string; job?: { owner?: string } }) => void) | undefined
+    const jobs = {
+      events: {
+        subscribe(_filter: unknown, next: typeof listener) {
+          subscribes += 1
+          listener = next
+          return () => {}
+        },
+      },
+    }
+    const activity = vi.fn()
+    const seen = vi.fn()
+    const tracker = new RunLifecycleTracker({
+      getService: name => name === 'jobs' ? jobs : undefined,
+      shouldHandleJobOwner: owner => owner === 'sess-1',
+      onJobsActivity: activity,
+    })
+    tracker.onBackgroundJobsChange(seen)
+    tracker.ensureBackgroundJobsSubscription()
+    expect(subscribes).toBe(1)
+
+    listener?.({ type: 'output', job: { owner: 'sess-1' } })
+    listener?.({ type: 'registered', job: { owner: 'other' } })
+    expect(activity).not.toHaveBeenCalled()
+    expect(seen).not.toHaveBeenCalled()
+    for (const type of ['registered', 'settled', 'removed']) listener?.({ type, job: { owner: 'sess-1' } })
+    expect(activity).toHaveBeenCalledTimes(3)
+    expect(seen).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not open a retry wait for a non-retryable first failure, so silent-stall can still fire', () => {
+    const detector = new WatchdogSignalDetector()
+    const run = ctx()
+    const tracker = new RunLifecycleTracker()
+    tracker.attachWatchdog(observerFor(detector, run))
+    for (const event of retrySequence({ status: 401, code: 'AUTH' })) tracker.observeSessionEvent(run.sessionId, event)
+
+    const state = detector.getState(run.runId, run.inputRevision)
+    expect(tracker.retryStatus(run.sessionId)).toBeUndefined()
+    expect(state?.retryWaitOpenAt).toBeUndefined()
+    const hits = detector.evaluatePatrol({ run, agentStatus: 'running', now: 1100 + SILENT_STALL_MS })
+    expect(hits.some(hit => hit.signal === 'silent-stall')).toBe(true)
+  })
+
+  it('opens structured transient retry waits and closes them on retry-started, assistant message, or turn end', () => {
+    for (const close of [
+      ev('llm/retry-started', 4, 2000, { retryId: 'r1', turn: 1, step: 1, retry: 1 }),
+      ev('assistant/message', 4, 2000, { turn: 1, step: 1, message: { source: { kind: 'model', provider: 'p' } } }),
+      ev('turn/end', 4, 2000, { turn: 1 }),
+    ]) {
+      const detector = new WatchdogSignalDetector()
+      const run = ctx()
+      const tracker = new RunLifecycleTracker()
+      tracker.attachWatchdog(observerFor(detector, run))
+      for (const event of retrySequence({ status: 429 })) tracker.observeSessionEvent(run.sessionId, event)
+      expect(detector.getState(run.runId, run.inputRevision)?.retryWaitOpenAt).toBeDefined()
+      tracker.observeSessionEvent(run.sessionId, close)
+      expect(detector.getState(run.runId, run.inputRevision)?.retryWaitOpenAt).toBeUndefined()
+    }
+  })
+})

@@ -176,6 +176,11 @@ export class RetryHealth {
     return status ? { ...status } : undefined
   }
 
+  /** Highest ordered event sequence already consumed for this session. */
+  lastSeq(sessionId: string): number {
+    return this.sessions.get(sessionId)?.seq ?? -1
+  }
+
   list(): RetryStatus[] {
     const out: RetryStatus[] = []
     for (const state of this.sessions.values()) {

@@ -106,8 +106,9 @@ function documentModelFor(model: ArenaCatalogModel, document: ArenaDocument, byI
   const original = model.model.trim()
   const afterSlash = original.slice(original.lastIndexOf('/') + 1)
   const beforeColon = afterSlash.replace(ROUTE_MODIFIER, '')
-  const withoutLatest = beforeColon.replace(/-latest$/i, '')
-  for (const candidate of [original, afterSlash, beforeColon, withoutLatest]) {
+  // An unknown colon suffix may pin a revision, so it also blocks the -latest fallback.
+  const withoutLatest = beforeColon.includes(':') ? beforeColon : beforeColon.replace(/-latest$/i, '')
+  for (const candidate of new Set([original, afterSlash, beforeColon, withoutLatest])) {
     const found = lookupDocumentModel(candidate, document, byId)
     if (found) return found
   }

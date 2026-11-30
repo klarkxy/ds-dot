@@ -56,6 +56,7 @@ describe('Arena model identity', () => {
     expect(rankArenaModels([{ provider: 'p', model: 'gateway/not-a-real-model:free', name: 'unknown' }], { tags: 'coding' }, bundled)).toHaveLength(0)
     // A colon suffix that may pin a revision is not stripped, so an unlisted version can't borrow the base score.
     expect(rankArenaModels([{ provider: 'p', model: 'claude-fable-5.2:2027-01', name: 'pinned' }], { tags: 'coding' }, bundled)).toHaveLength(0)
+    expect(rankArenaModels([{ provider: 'p', model: 'claude-fable:5.2-latest', name: 'pinned latest' }], { tags: 'coding' }, bundled)).toHaveLength(0)
   })
 })
 

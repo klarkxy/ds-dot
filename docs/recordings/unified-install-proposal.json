@@ -12,6 +12,6 @@
   "desc": {
     "zh": "聊天里的安装卡片和「待确认」行指向同一提案；从卡片批准后，抽屉行显示「安装中…」，两个按钮都禁用，安装结束后提案消失。",
     "en": "The chat card and the Proposals row are the same proposal; approving from the card makes the drawer row show “Installing…” with both actions disabled until the install finishes.",
-    "ja": "チャットのカードと「変更提案」の行は同じ提案です。カードで承認すると、ドロワーの行が「インストール中…」になり、完了まで両方の操作が無効になります。"
+    "ja": "チャットのカードと「変更提案」の行は同じ提案で、カードで承認するとドロワーの行が「インストール中…」になり、完了まで両方の操作が無効になります。"
   }
 }

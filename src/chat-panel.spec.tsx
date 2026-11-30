@@ -114,11 +114,11 @@ describe('ChatPanel activity and notice cards', () => {
     await act(async () => root.unmount())
   })
 
-  it.each(['expired', 'answered', 'busy', 'detailFailed'] as const)('refreshes a rejected card answer: %s', async state => {
+  it.each(['expired', 'answered', 'busy', 'installing', 'detailFailed'] as const)('refreshes a rejected card answer: %s', async state => {
     const view = { type: 'confirm', id: 'ok' }
     let reads = 0
     const call = vi.fn(async (endpoint: string) => {
-      if (endpoint === 'card.answer') throw new Error(state === 'busy' ? 'This card is already being answered' : 'rejected')
+      if (endpoint === 'card.answer') throw new Error(state === 'busy' ? 'This card is already being answered' : state === 'installing' ? 'proposal inst-1 is already being installed' : 'rejected')
       if (reads++ === 0) return { id: 'card', expired: false }
       if (state === 'detailFailed') throw new Error('offline')
       return { id: 'card', expired: state === 'expired', ...(state === 'answered' ? { answer: { id: 'card', action: 'ok', values: { confirmed: true } } } : {}) }
@@ -129,7 +129,7 @@ describe('ChatPanel activity and notice cards', () => {
     const confirm = [...document.querySelectorAll<HTMLButtonElement>('.dvui-root button')].find(button => button.textContent === 'Confirm')!
     await act(async () => { confirm.click() })
     expect(call.mock.calls.filter(([endpoint]) => endpoint === 'card.detail')).toHaveLength(2)
-    const expected = { expired: 'This card has expired', answered: 'already been answered', busy: 'being processed', detailFailed: 'Could not load card status' }[state]
+    const expected = { expired: 'This card has expired', answered: 'already been answered', busy: 'being processed', installing: 'being processed', detailFailed: 'Could not load card status' }[state]
     expect(document.body.textContent).toContain(expected)
     const button = [...document.querySelectorAll<HTMLButtonElement>('.dvui-root button')].find(item => item.textContent === 'Confirm')
     expect(!button || button.disabled).toBe(true)

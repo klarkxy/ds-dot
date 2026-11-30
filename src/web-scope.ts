@@ -6,9 +6,9 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { applyWebFetchTool, applyWebSearchTool } from '@deepseek-ai/dsh-tool-web'
-import { WebRuntime, type WebFetchProvider, type WebSearchProvider } from '@deepseek-ai/dsh-web'
+import { WebError, WebRuntime, type WebFetchProvider, type WebSearchProvider } from '@deepseek-ai/dsh-web'
 import {
-  duckDuckGoSearch, fetchReady, fetchWithFallback, gitHubApiFetch, isolatedProviderId, jinaFetch, searchReady, searchWithFallback,
+  duckDuckGoSearch, fetchReady, fetchWithFallback, gitHubApiFetch, isolatedProviderId, isGitHubApiUrl, jinaFetch, searchReady, searchWithFallback,
   type LookupFetch, type ParentWeb,
 } from './web-lookup.ts'
 
@@ -61,10 +61,17 @@ export function dotFetchProvider(parent: ParentWeb | undefined, fetch: LookupFet
     available: () => true,
     ready: llmProvider => fetchReady(parent, llmProvider),
     fetch: async (request, signal) => {
-      if (!pinned && now() >= githubCooldownUntil) {
-        const direct = await gitHubApiFetch(request.url, { fetch, signal, maxChars: FETCH_MAX_CHARS })
-        if (direct?.ok) return direct.result
-        if (direct && !direct.ok && direct.cooldown) githubCooldownUntil = now() + GITHUB_COOLDOWN_MS
+      if (!pinned && isGitHubApiUrl(request.url)) {
+        let directError: WebError
+        if (now() < githubCooldownUntil) {
+          directError = new WebError('GitHub API requests are cooling down after a forbidden or rate-limited response', 'WEB_PROVIDER_ERROR')
+        } else {
+          const direct = await gitHubApiFetch(request.url, { fetch, signal, maxChars: FETCH_MAX_CHARS })
+          if (direct?.ok) return direct.result
+          if (direct?.cooldown) githubCooldownUntil = now() + GITHUB_COOLDOWN_MS
+          directError = new WebError(direct?.message ?? 'GitHub API URL must not carry credentials', 'WEB_PROVIDER_ERROR')
+        }
+        return fetchWithFallback(parent, request, signal, () => { throw directError }, pinned)
       }
       return fetchWithFallback(parent, request, signal, () => jinaFetch(request.url, {
         fetch, signal, timeoutMs: FETCH_TIMEOUT_MS, maxChars: FETCH_MAX_CHARS,

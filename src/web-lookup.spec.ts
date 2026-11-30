@@ -456,27 +456,27 @@ describe('dot web lookup', () => {
       },
       cancel() { cancelled = true },
     }))
-    expect(await gitHubApiFetch('https://api.github.com/repos/o/r/pulls', { fetch: oversized, maxChars: 200_000 })).toEqual({ ok: false, cooldown: false })
+    expect(await gitHubApiFetch('https://api.github.com/repos/o/r/pulls', { fetch: oversized, maxChars: 200_000 })).toMatchObject({ ok: false, cooldown: false })
     expect(cancelled).toBe(true)
   })
 
   it('marks rate limits and network failures as cooldown-worthy, other misses as one-off', async () => {
     const status = (code: number): LookupFetch => async () => jsonResponse('no', code)
-    expect(await gitHubApiFetch('https://api.github.com/rate_limit', { fetch: status(403) })).toEqual({ ok: false, cooldown: true })
-    expect(await gitHubApiFetch('https://api.github.com/rate_limit', { fetch: status(429) })).toEqual({ ok: false, cooldown: true })
-    expect(await gitHubApiFetch('https://api.github.com/missing', { fetch: status(404) })).toEqual({ ok: false, cooldown: false })
-    expect(await gitHubApiFetch('https://api.github.com/broken', { fetch: status(500) })).toEqual({ ok: false, cooldown: false })
+    expect(await gitHubApiFetch('https://api.github.com/rate_limit', { fetch: status(403) })).toMatchObject({ ok: false, cooldown: true })
+    expect(await gitHubApiFetch('https://api.github.com/rate_limit', { fetch: status(429) })).toMatchObject({ ok: false, cooldown: true })
+    expect(await gitHubApiFetch('https://api.github.com/missing', { fetch: status(404) })).toMatchObject({ ok: false, cooldown: false })
+    expect(await gitHubApiFetch('https://api.github.com/broken', { fetch: status(500) })).toMatchObject({ ok: false, cooldown: false })
     const network: LookupFetch = async () => { throw new TypeError('connect reset') }
-    expect(await gitHubApiFetch('https://api.github.com/', { fetch: network })).toEqual({ ok: false, cooldown: true })
+    expect(await gitHubApiFetch('https://api.github.com/', { fetch: network })).toMatchObject({ ok: false, cooldown: true })
     const notJson: LookupFetch = async () => jsonResponse('<html>no</html>', 200)
-    expect(await gitHubApiFetch('https://api.github.com/', { fetch: notJson })).toEqual({ ok: false, cooldown: false })
+    expect(await gitHubApiFetch('https://api.github.com/', { fetch: notJson })).toMatchObject({ ok: false, cooldown: false })
   })
 
   it('times the direct attempt out on its own short budget', async () => {
     const hanging: LookupFetch = (_input, init) => new Promise((_resolve, reject) => {
       init.signal?.addEventListener('abort', () => reject(Object.assign(new Error('timed out'), { name: 'TimeoutError' })))
     })
-    expect(await gitHubApiFetch('https://api.github.com/slow', { fetch: hanging, timeoutMs: 20 })).toEqual({ ok: false, cooldown: true })
+    expect(await gitHubApiFetch('https://api.github.com/slow', { fetch: hanging, timeoutMs: 20 })).toMatchObject({ ok: false, cooldown: true })
   })
 
   it('propagates a caller abort instead of falling back or cooling down', async () => {

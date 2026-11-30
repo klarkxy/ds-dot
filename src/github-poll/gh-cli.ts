@@ -37,6 +37,14 @@ export class CliError extends Error {
   }
 }
 
+/** True for failures that mean the cached gh login can no longer be trusted. */
+export function isGhAuthenticationError(error: unknown): boolean {
+  if (!(error instanceof CliError)) return false
+  if (error.code === 401) return true
+  const message = error.message.toLowerCase()
+  return /\bhttp\s+401\b/.test(message) || message.includes('gh auth login') || message.includes('authentication')
+}
+
 export interface ExecFileOptions {
   readonly windowsHide: boolean
   readonly timeout: number
@@ -255,6 +263,7 @@ export interface GhCliOptions {
   readonly exec?: ExecFileRunner
   readonly platform?: NodeJS.Platform
   readonly fileExists?: (path: string) => boolean
+  readonly onError?: (error: unknown) => void
 }
 
 export class GhCli {
@@ -264,6 +273,7 @@ export class GhCli {
   private readonly runner: ExecFileRunner
   private readonly platform: NodeJS.Platform
   private readonly fileExists: (path: string) => boolean
+  private readonly onError?: (error: unknown) => void
   private resolvedBin?: string
 
   constructor(options: GhCliOptions = {}) {
@@ -273,6 +283,13 @@ export class GhCli {
     this.runner = options.exec ?? defaultExecFile
     this.platform = options.platform ?? process.platform
     this.fileExists = options.fileExists ?? existsSync
+    this.onError = options.onError
+  }
+
+  private convertedError(error: unknown, program: string): Error {
+    const converted = commandError(error, program)
+    this.onError?.(converted)
+    return converted
   }
 
   private buildEnv(): NodeJS.ProcessEnv {
@@ -312,10 +329,10 @@ export class GhCli {
         lastError = error
         const code = (error as { code?: unknown } | undefined)?.code
         if (code === 'ENOENT') continue
-        throw commandError(error, bin)
+        throw this.convertedError(error, bin)
       }
     }
-    throw commandError(lastError, candidates[0] ?? this.ghPath)
+    throw this.convertedError(lastError, candidates[0] ?? this.ghPath)
   }
 
   private apiArgs(path: string, extraArgs: readonly string[]): string[] {
@@ -388,8 +405,9 @@ export class GhCli {
   }
 
   /**
-   * Repository-scoped fetch with `--include` headers on page 1 and automatic
-   * `--paginate --slurp` follow-up (without `--include`) when `Link: rel="next"` is present.
+   * Repository-scoped fetch with `--include` headers on page 1. When the Link
+   * header says another page exists, page 1 is reused and `--paginate --slurp`
+   * starts at page=2, so the first page is never requested twice.
    */
   async repoPagesWithHeaders<T>(
     schema: z.ZodType<T>,
@@ -402,10 +420,6 @@ export class GhCli {
     const path = repoPath(repo, subPath)
     const first = await this.apiWithHeaders(path, extraArgs, signal)
     if (first.notModified) return { notModified: true, headers: first.headers }
-    if (first.headers.hasNext) {
-      const items = await this.pages(schema, path, tally, signal)
-      return { notModified: false, headers: first.headers, items }
-    }
     let parsed: unknown
     try {
       parsed = first.body.trim() ? JSON.parse(first.body) : []
@@ -415,7 +429,12 @@ export class GhCli {
     if (!Array.isArray(parsed)) {
       throw new CliError('Expected JSON array from gh api list endpoint')
     }
-    return { notModified: false, headers: first.headers, items: validItems(schema, parsed, tally) }
+    const firstItems = validItems(schema, parsed, tally)
+    if (first.headers.hasNext) {
+      const rest = await this.pages(schema, pathWithPage(path, 2), tally, signal)
+      return { notModified: false, headers: first.headers, items: [...firstItems, ...rest] }
+    }
+    return { notModified: false, headers: first.headers, items: firstItems }
   }
 
   async repoApi<T>(schema: z.ZodType<T>, repo: string, subPath = '', extraArgs: readonly string[] = [], signal?: AbortSignal): Promise<T> {
@@ -425,6 +444,12 @@ export class GhCli {
   async repoPages<T>(schema: z.ZodType<T>, repo: string, subPath: string, tally?: { skipped: number }, signal?: AbortSignal): Promise<T[]> {
     return this.pages(schema, repoPath(repo, subPath), tally, signal)
   }
+}
+
+function pathWithPage(path: string, page: number): string {
+  const pageRe = /(^|[?&])page=[^&]*/
+  if (pageRe.test(path)) return path.replace(pageRe, `$1page=${page}`)
+  return `${path}${path.includes('?') ? '&' : '?'}page=${page}`
 }
 
 const authHostsSchema = z.object({
@@ -464,6 +489,8 @@ export async function testGhAvailability(options: {
   readonly exec?: ExecFileRunner
   readonly platform?: NodeJS.Platform
   readonly fileExists?: (path: string) => boolean
+  readonly rateLimitRemaining?: number
+  readonly rateLimitLimit?: number
 } = {}): Promise<GithubPollTestResult> {
   const cli = new GhCli(options)
   const host = cli.hostname ?? 'github.com'
@@ -543,25 +570,30 @@ export async function testGhAvailability(options: {
 
   let rateLimitRemaining: number | undefined
   let rateLimitLimit: number | undefined
-  try {
-    const rl = await cli.api(rateLimitSchema, 'rate_limit', [], options.signal)
-    const core = rl.resources?.core ?? rl.rate
-    if (core) {
-      rateLimitRemaining = core.remaining
-      rateLimitLimit = core.limit
-    }
-  } catch (error) {
-    if (isAbortError(error, options.signal)) throw abortErrorOf(error)
-    const message = redactGithubTokens(error instanceof Error ? error.message : String(error))
-    return {
-      ok: false,
-      ghFound: true,
-      ...(resolvedPath ? { resolvedPath } : {}),
-      ...(version ? { version } : {}),
-      authenticated: true,
-      ...(login ? { login } : {}),
-      host,
-      error: message,
+  if (options.rateLimitRemaining !== undefined) {
+    rateLimitRemaining = options.rateLimitRemaining
+    rateLimitLimit = options.rateLimitLimit
+  } else {
+    try {
+      const rl = await cli.api(rateLimitSchema, 'rate_limit', [], options.signal)
+      const core = rl.resources?.core ?? rl.rate
+      if (core) {
+        rateLimitRemaining = core.remaining
+        rateLimitLimit = core.limit
+      }
+    } catch (error) {
+      if (isAbortError(error, options.signal)) throw abortErrorOf(error)
+      const message = redactGithubTokens(error instanceof Error ? error.message : String(error))
+      return {
+        ok: false,
+        ghFound: true,
+        ...(resolvedPath ? { resolvedPath } : {}),
+        ...(version ? { version } : {}),
+        authenticated: true,
+        ...(login ? { login } : {}),
+        host,
+        error: message,
+      }
     }
   }
 

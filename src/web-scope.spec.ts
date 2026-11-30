@@ -198,7 +198,7 @@ describe('dot web scope', () => {
     })
   })
 
-  it('falls back to Jina when the GitHub API refuses and leaves other hosts untouched', async () => {
+  it('does not fall back to Jina when the GitHub API refuses and leaves other hosts untouched', async () => {
     await withPins(undefined, undefined, async () => {
       const calls: string[] = []
       const original = globalThis.fetch
@@ -209,15 +209,25 @@ describe('dot web scope', () => {
         return new Response('Title: Page\n\nMarkdown Content:\nbody', { status: 200, headers: { 'content-type': 'text/plain' } })
       }) as typeof fetch
       try {
+        const parentResult = async (request: { url: string }) => ({ url: request.url, statusCode: 200, body: { kind: 'text' as const, content: 'from-parent' }, truncated: false })
+        const delegated = scopeFixture({
+          selectFetchProvider: () => ({ id: 'parent-fetch' }),
+          fetch: parentResult,
+        })
+        installDotWeb(delegated.ctx as never)
+        const viaParent = await delegated.runtime().fetch({ url: 'https://api.github.com/rate_limit' })
+        expect(viaParent.body).toEqual({ kind: 'text', content: 'from-parent' })
+        expect(calls).toEqual(['https://api.github.com/rate_limit'])
+
+        calls.length = 0
         const unavailable = () => { throw Object.assign(new Error('none'), { code: 'WEB_PROVIDER_UNAVAILABLE' }) }
         const { ctx, runtime } = scopeFixture({
           selectFetchProvider: unavailable,
           fetch: async () => { throw new Error('should not run') },
         })
         installDotWeb(ctx as never)
-        const refused = await runtime().fetch({ url: 'https://api.github.com/rate_limit' })
-        expect(refused.body).toEqual({ kind: 'text', content: 'Title: Page\n\nMarkdown Content:\nbody' })
-        expect(calls).toEqual(['https://api.github.com/rate_limit', 'https://r.jina.ai/https://api.github.com/rate_limit'])
+        await expect(runtime().fetch({ url: 'https://api.github.com/rate_limit' })).rejects.toMatchObject({ code: 'WEB_PROVIDER_ERROR' })
+        expect(calls).toEqual(['https://api.github.com/rate_limit'])
         calls.length = 0
         const other = await runtime().fetch({ url: 'https://example.com/page' })
         expect(other.body).toEqual({ kind: 'text', content: 'Title: Page\n\nMarkdown Content:\nbody' })
@@ -237,15 +247,25 @@ describe('dot web scope', () => {
         if (input.startsWith('https://api.github.com/')) return new Response('forbidden', { status: 403 })
         return new Response('Title: Page\n\nMarkdown Content:\nbody', { status: 200, headers: { 'content-type': 'text/plain' } })
       }
-      const provider = dotFetchProvider(undefined, fetch, () => time)!
+      const parentCalls: string[] = []
+      const parent = {
+        selectFetchProvider: () => ({ id: 'parent-fetch' }),
+        fetch: async (request: { url: string }) => {
+          parentCalls.push(request.url)
+          return { url: request.url, statusCode: 200, body: { kind: 'text' as const, content: 'from-parent' }, truncated: false }
+        },
+      }
+      const provider = dotFetchProvider(parent, fetch, () => time)!
       const first = await provider.fetch({ url: 'https://api.github.com/rate_limit' }, undefined)
-      expect(first.body).toEqual({ kind: 'text', content: 'Title: Page\n\nMarkdown Content:\nbody' })
-      expect(calls).toEqual(['https://api.github.com/rate_limit', 'https://r.jina.ai/https://api.github.com/rate_limit'])
+      expect(first.body).toEqual({ kind: 'text', content: 'from-parent' })
+      expect(calls).toEqual(['https://api.github.com/rate_limit'])
+      expect(parentCalls).toEqual(['https://api.github.com/rate_limit'])
 
       calls.length = 0
       const second = await provider.fetch({ url: 'https://api.github.com/cooled' }, undefined)
-      expect(second.body).toEqual({ kind: 'text', content: 'Title: Page\n\nMarkdown Content:\nbody' })
-      expect(calls).toEqual(['https://r.jina.ai/https://api.github.com/cooled'])
+      expect(second.body).toEqual({ kind: 'text', content: 'from-parent' })
+      expect(calls).toEqual([])
+      expect(parentCalls).toEqual(['https://api.github.com/rate_limit', 'https://api.github.com/cooled'])
 
       time += 10 * 60_000 + 1
       calls.length = 0
@@ -254,7 +274,7 @@ describe('dot web scope', () => {
     })
   })
 
-  it('tries the direct GitHub attempt again after a one-off miss like a 404', async () => {
+  it('tries the direct GitHub attempt again after a one-off miss like a 404 without using Jina', async () => {
     await withPins(undefined, undefined, async () => {
       const calls: string[] = []
       const fetch: LookupFetch = async input => {
@@ -263,10 +283,10 @@ describe('dot web scope', () => {
         return new Response('Title: Page\n\nMarkdown Content:\nbody', { status: 200 })
       }
       const provider = dotFetchProvider(undefined, fetch, () => 0)!
-      await provider.fetch({ url: 'https://api.github.com/missing' }, undefined)
+      await expect(provider.fetch({ url: 'https://api.github.com/missing' }, undefined)).rejects.toMatchObject({ code: 'WEB_PROVIDER_ERROR' })
       calls.length = 0
-      await provider.fetch({ url: 'https://api.github.com/also-missing' }, undefined)
-      expect(calls).toEqual(['https://api.github.com/also-missing', 'https://r.jina.ai/https://api.github.com/also-missing'])
+      await expect(provider.fetch({ url: 'https://api.github.com/also-missing' }, undefined)).rejects.toMatchObject({ code: 'WEB_PROVIDER_ERROR' })
+      expect(calls).toEqual(['https://api.github.com/also-missing'])
     })
   })
 

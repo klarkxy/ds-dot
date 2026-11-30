@@ -309,7 +309,13 @@ const GITHUB_DIRECT_TIMEOUT_MS = 8_000
  * rate-limiting us — so the caller can skip direct attempts for a while.
  * Other non-2xx responses and non-JSON bodies are one-call misses.
  */
-export type GitHubDirectAttempt = { ok: true; result: WebFetchResult } | { ok: false; cooldown: boolean }
+export type GitHubDirectAttempt = { ok: true; result: WebFetchResult } | { ok: false; cooldown: boolean; message: string }
+
+export function isGitHubApiUrl(rawUrl: string): boolean {
+  let target: URL
+  try { target = new URL(rawUrl) } catch { return false }
+  return (target.protocol === 'http:' || target.protocol === 'https:') && target.hostname === GITHUB_API_HOST
+}
 
 /**
  * Fetch the GitHub API directly — Jina renders the JSON as a wall of text —
@@ -324,7 +330,7 @@ export async function gitHubApiFetch(rawUrl: string, options: {
 }): Promise<GitHubDirectAttempt | undefined> {
   let target: URL
   try { target = new URL(rawUrl) } catch { return undefined }
-  if ((target.protocol !== 'http:' && target.protocol !== 'https:') || target.hostname !== GITHUB_API_HOST) return undefined
+  if (!isGitHubApiUrl(rawUrl)) return undefined
   if (target.username || target.password) return undefined
   if (target.protocol === 'http:') target.protocol = 'https:'
   if (options.signal?.aborted) {
@@ -347,15 +353,15 @@ export async function gitHubApiFetch(rawUrl: string, options: {
   } catch (error) {
     // A caller abort is a cancellation, not a GitHub failure: propagate it.
     if (options.signal?.aborted) throw asWebError(error, 'the lookup was cancelled', options.signal)
-    return { ok: false, cooldown: true }
+    return { ok: false, cooldown: true, message: 'GitHub API request failed' }
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {})
     // Forbidden or rate-limited keeps failing; a 404 or other miss does not.
-    return { ok: false, cooldown: response.status === 403 || response.status === 429 }
+    return { ok: false, cooldown: response.status === 403 || response.status === 429, message: `GitHub API request failed with HTTP ${response.status}` }
   }
   let parsed: unknown
-  try { parsed = JSON.parse(body!.content) } catch { return { ok: false, cooldown: false } }
+  try { parsed = JSON.parse(body!.content) } catch { return { ok: false, cooldown: false, message: 'GitHub API returned invalid JSON' } }
   const compacted = JSON.stringify(compactGitHubJson(parsed), null, 1)
   const truncated = compacted.length > maxChars
   return {

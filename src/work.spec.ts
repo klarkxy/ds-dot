@@ -1063,13 +1063,14 @@ describe('run origin provenance', () => {
     expect(book.failedRounds(change.id)).toBe(1)
 
     const reserved = await reserve(35)
-    await verify([reserved], 'pass', 40)
+    await verify([reserved], 'fail', 40)
+    expect(book.failedRounds(change.id)).toBe(2)
     await activate(reserved, 45)
     await finish(reserved, 'failed', 50)
-    expect(book.failedRounds(change.id)).toBe(2)
+    expect(book.failedRounds(change.id)).toBe(3)
 
     await verify([reserved], 'fail', 60)
-    expect(book.failedRounds(change.id)).toBe(2)
+    expect(book.failedRounds(change.id)).toBe(3)
   })
 
   it('counts later rework verdicts even when runIds also name an earlier failed run', async () => {

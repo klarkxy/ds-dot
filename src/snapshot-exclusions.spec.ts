@@ -44,16 +44,16 @@ function lookAt(artifacts: string, liveExtra: readonly string[] = []): SubjectLo
     read(ref) {
       try {
         const manifest = readSnapshot(join(artifacts, ref)).manifest
-        return { root: manifest.root, saved: manifest.saved, deleted: manifest.deleted, exclusions: manifest.exclusions, gitIgnored: manifest.gitIgnored }
+        return { root: manifest.root, saved: manifest.saved, deleted: manifest.deleted, exclusions: manifest.exclusions, gitIgnored: manifest.gitIgnored, gitProtected: manifest.gitProtected }
       } catch { return undefined }
     },
-    live(root, _writeScope, gitIgnored) {
+    live(root, _writeScope, gitIgnored, gitProtected) {
       try {
-        return [...scanScope(root, root, 'directory', process.platform, gitIgnored).files, ...liveExtra]
+        return [...scanScope(root, root, 'directory', process.platform, gitIgnored, gitProtected).files, ...liveExtra]
       } catch { return undefined }
     },
-    boundaries(root, _writeScope, gitIgnored) {
-      try { return [...scanScope(root, root, 'directory', process.platform, gitIgnored).exclusions] } catch { return undefined }
+    boundaries(root, _writeScope, gitIgnored, gitProtected) {
+      try { return [...scanScope(root, root, 'directory', process.platform, gitIgnored, gitProtected).exclusions] } catch { return undefined }
     },
     body(root, path) {
       try { return new Uint8Array(readFileSync(join(root, ...path.split('/')))) } catch { return undefined }
@@ -312,7 +312,8 @@ describe.skipIf(!gitAvailable)('gitignore snapshot capture', () => {
       expect(subject.changes.some(item => item.path === 'keep.txt')).toBe(false)
       expect(subject.protectedDirty).toContain('keep.txt')
       const manifest = readSnapshot(join(h.home, 'artifacts', subject.artifactRef)).manifest
-      expect(manifest.gitIgnored).toEqual(['dist'])
+      expect(manifest.gitIgnored).toEqual(['dist', 'keep.txt'])
+      expect(manifest.gitProtected).toEqual(['.gitignore', 'keep.txt'])
       expect(manifest.saved.map(item => item.path)).toContain('keep.txt')
 
       const look = lookAt(join(h.home, 'artifacts'))
@@ -325,30 +326,71 @@ describe.skipIf(!gitAvailable)('gitignore snapshot capture', () => {
     }
   })
 
+  it('ignores a large build artifact already present before the baseline', async () => {
+    const h = workHarness()
+    const root = initGitRepo()
+    try {
+      writeFileSync(join(root, '.gitignore'), 'dist/\n')
+      mkdirSync(join(root, 'dist'))
+      writeFileSync(join(root, 'dist', 'keep.txt'), 'keep')
+      sparseFile(join(root, 'dist', 'app.bundle'), SNAPSHOT_MAX_FILE_BYTES + 1)
+      const change = await h.service.createWorkChange({
+        title: 'Preexisting build', cwd: root, goal: 'avoid build output', at: 1,
+        requirements: [{ requirementRef: 'r1', text: 'accepted', required: true }],
+      })
+      const reserved = await h.service.reserveWorkRun({
+        changeId: change.id, cwd: root, root: { workspaceRoot: root },
+        writeScope: { kind: 'paths', paths: [
+          { path: root, type: 'directory' },
+          { path: join(root, 'dist', 'keep.txt'), type: 'file' },
+        ] }, at: 2,
+      })
+      if (!reserved.ok) throw new Error(reserved.message)
+      expect(await h.service.captureWorkBaseline(reserved.run.id)).toMatchObject({ applied: true })
+      const baselineRef = h.store.work.run(reserved.run.id)!.baselineRefs[0]!.artifactRef
+      const baseline = readSnapshot(join(h.home, 'artifacts', baselineRef)).manifest
+      expect(baseline.gitIgnored).toEqual(['dist'])
+      expect(baseline.gitProtected).toEqual(['dist/keep.txt'])
+      expect(baseline.saved.map(item => item.path)).toContain('dist/keep.txt')
+      expect(baseline.saved.some(item => item.path === 'dist/app.bundle')).toBe(false)
+      expect(baseline.exclusions).toContainEqual({ path: 'dist/app.bundle', reason: 'ignored file' })
+      expect(baseline.exclusions).not.toContainEqual({ path: 'dist', reason: 'ignored directory' })
+    } finally {
+      h.cleanup()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('ignores a large build artifact created after a clean baseline', async () => {
     const h = workHarness()
     const root = initGitRepo()
     try {
       writeFileSync(join(root, '.gitignore'), 'dist/\n')
+      mkdirSync(join(root, 'dist'))
+      writeFileSync(join(root, 'dist', 'keep.txt'), 'keep')
       const change = await h.service.createWorkChange({
         title: 'Clean build', cwd: root, goal: 'build output', at: 1,
         requirements: [{ requirementRef: 'r1', text: 'accepted', required: true }],
       })
       const reserved = await h.service.reserveWorkRun({
         changeId: change.id, cwd: root, root: { workspaceRoot: root },
-        writeScope: { kind: 'workspace-exclusive' }, at: 2,
+        writeScope: { kind: 'paths', paths: [
+          { path: root, type: 'directory' },
+          { path: join(root, 'dist', 'keep.txt'), type: 'file' },
+        ] }, at: 2,
       })
       if (!reserved.ok) throw new Error(reserved.message)
       expect(await h.service.captureWorkBaseline(reserved.run.id)).toMatchObject({ applied: true })
 
-      mkdirSync(join(root, 'dist'))
       sparseFile(join(root, 'dist', 'app.bundle'), SNAPSHOT_MAX_FILE_BYTES + 1)
       const subject = await h.service.captureWorkSubject(change.id)
       expect(subject.changes).toEqual([])
       const manifest = readSnapshot(join(h.home, 'artifacts', subject.artifactRef)).manifest
       expect(manifest.gitIgnored).toEqual(['dist'])
-      expect(manifest.saved.some(item => item.path.startsWith('dist/'))).toBe(false)
-      expect(manifest.exclusions).toContainEqual({ path: 'dist', reason: 'ignored directory' })
+      expect(manifest.saved.some(item => item.path === 'dist/app.bundle')).toBe(false)
+      expect(manifest.saved.map(item => item.path)).toContain('dist/keep.txt')
+      expect(manifest.exclusions).toContainEqual({ path: 'dist/app.bundle', reason: 'ignored file' })
+      expect(manifest.exclusions).not.toContainEqual({ path: 'dist', reason: 'ignored directory' })
 
       const look = lookAt(join(h.home, 'artifacts'))
       const current = h.store.work.change(change.id)!
@@ -378,7 +420,8 @@ describe.skipIf(!gitAvailable)('gitignore snapshot capture', () => {
       const firstRun = h.store.work.run(first.run.id)!
       expect((await h.store.work.releaseUnsent(first.run.id, firstRun.updatedAt, 3)).ok).toBe(true)
 
-      writeFileSync(join(root, '.gitignore'), 'local.json\n')
+      writeFileSync(join(root, 'other.json'), '{}')
+      writeFileSync(join(root, '.gitignore'), 'local.json\nother.json\n')
       const second = await h.service.reserveWorkRun({
         changeId: change.id, cwd: root, root: { workspaceRoot: root },
         writeScope: { kind: 'workspace-exclusive' }, at: 4,
@@ -387,15 +430,18 @@ describe.skipIf(!gitAvailable)('gitignore snapshot capture', () => {
       expect(await h.service.captureWorkBaseline(second.run.id)).toMatchObject({ applied: true })
       const secondRef = h.store.work.run(second.run.id)!.baselineRefs[0]!.artifactRef
       const secondBaseline = readSnapshot(join(h.home, 'artifacts', secondRef)).manifest
-      expect(secondBaseline.gitIgnored).toEqual(['local.json'])
+      expect(secondBaseline.gitIgnored).toEqual(['local.json', 'other.json'])
       expect(secondBaseline.saved.some(item => item.path === 'local.json')).toBe(false)
 
       const subject = await h.service.captureWorkSubject(change.id)
       expect(subject.changes.some(item => item.path === 'local.json')).toBe(false)
       expect(subject.protectedDirty).toContain('local.json')
       const manifest = readSnapshot(join(h.home, 'artifacts', subject.artifactRef)).manifest
-      expect(manifest.gitIgnored).toEqual([])
+      expect(manifest.gitIgnored).toEqual(['local.json', 'other.json'])
+      expect(manifest.gitProtected).toEqual(['.gitignore', 'local.json'])
       expect(manifest.saved.some(item => item.path === 'local.json')).toBe(true)
+      expect(manifest.saved.some(item => item.path === 'other.json')).toBe(false)
+      expect(manifest.exclusions).toContainEqual({ path: 'other.json', reason: 'ignored file' })
 
       const look = lookAt(join(h.home, 'artifacts'))
       const current = h.store.work.change(change.id)!
@@ -430,14 +476,19 @@ describe.skipIf(!gitAvailable)('gitignore snapshot capture', () => {
       expect(await h.service.captureWorkBaseline(reserved.run.id)).toMatchObject({ applied: true })
       const baselineRef = h.store.work.run(reserved.run.id)!.baselineRefs[0]!.artifactRef
       const baseline = readSnapshot(join(h.home, 'artifacts', baselineRef)).manifest
-      expect(baseline.saved.map(item => item.path)).toEqual(expect.arrayContaining(['dist/keep.txt', 'dist/other.txt']))
+      expect(baseline.saved.map(item => item.path)).toContain('dist/keep.txt')
+      expect(baseline.saved.map(item => item.path)).not.toContain('dist/other.txt')
+      expect(baseline.gitIgnored).toEqual(['dist'])
+      expect(baseline.gitProtected).toEqual(['dist/keep.txt'])
+      expect(baseline.exclusions).toContainEqual({ path: 'dist/other.txt', reason: 'ignored file' })
 
       rmSync(join(root, 'dist', 'keep.txt'))
       const subject = await h.service.captureWorkSubject(change.id)
       expect(subject.changes).toContainEqual({ path: 'dist/keep.txt', kind: 'deleted' })
       const manifest = readSnapshot(join(h.home, 'artifacts', subject.artifactRef)).manifest
       expect(manifest.deleted).toContain('dist/keep.txt')
-      expect(manifest.saved.map(item => item.path)).toContain('dist/other.txt')
+      expect(manifest.saved.map(item => item.path)).not.toContain('dist/other.txt')
+      expect(manifest.exclusions).toContainEqual({ path: 'dist/other.txt', reason: 'ignored file' })
 
       const look = lookAt(join(h.home, 'artifacts'))
       const current = h.store.work.change(change.id)!

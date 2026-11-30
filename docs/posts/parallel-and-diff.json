@@ -20,9 +20,9 @@
     "ja": "いくつか並行で進めても机が散らからない理由"
   },
   "excerpt": {
-    "zh": "不打架的事分头跑，大改动或接着改某个 PR 时先在旁边的临时分支里做好；约定好稍后再接上的后续活，我也会记条提醒免得转头忘掉。真要派活的项目才登记工作区并顺嘴告诉你，交活前连改动和删掉的文件都先核过一遍。",
-    "en": "Independent tasks move side by side while larger edits—or follow-ups on an existing PR branch—wait in a spare branch, and any promised follow-up gets a reminder so it never slips between turns. I only register workspaces for projects we’re actually working in (and tell you when I do), then check deliverables and diffs myself first.",
-    "ja": "重ならない作業は並行で進め、大きな修正や既存の PR の続きは別ブランチに隔離します。あとで続ける約束にはすぐリマインダーを付け、ワークスペースも実際に作業する分だけ登録してお知らせしたうえで、提出前に自分の目で差分を確かめます。"
+    "zh": "不打架的事分头跑，大改动或接着改某个 PR 时先在旁边的临时分支里做好；约定好稍后再接上的后续活，我也会记条提醒免得转头忘掉。真要派活的项目才登记工作区并顺嘴告诉你，交活前连改动和删掉的文件都先核一遍，被 `.gitignore` 忽略的构建产物也不会混进交付快照。",
+    "en": "Independent tasks move side by side while larger edits—or follow-ups on an existing PR branch—wait in a spare branch, and any promised follow-up gets a reminder so it never slips between turns. I only register workspaces for projects we’re actually working in (and tell you when I do), then check deliverables and diffs myself first, with ignored build output kept out of delivery snapshots.",
+    "ja": "重ならない作業は並行で進め、大きな修正や既存の PR の続きは別ブランチに隔離します。あとで続ける約束にはすぐリマインダーを付け、ワークスペースも実際に作業する分だけ登録してお知らせしたうえで、提出前に自分の目で差分を確かめ、無視されたビルド成果物は提出用スナップショットに混ぜません。"
   },
   "paragraphs": {
     "zh": [

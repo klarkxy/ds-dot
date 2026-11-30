@@ -68,6 +68,7 @@ export interface SnapshotManifest {
    */
   readonly exclusions?: readonly SnapshotExclusion[]
   readonly gitIgnored?: readonly string[]
+  readonly gitProtected?: readonly string[]
 }
 
 export interface SnapshotSource {
@@ -81,6 +82,7 @@ export interface SnapshotCapture {
   readonly empty?: boolean
   readonly exclusions?: readonly SnapshotExclusion[]
   readonly gitIgnored?: readonly string[]
+  readonly gitProtected?: readonly string[]
 }
 
 export interface ScopeCapture {
@@ -88,6 +90,7 @@ export interface ScopeCapture {
   readonly empty: boolean
   readonly exclusions: readonly SnapshotExclusion[]
   readonly gitIgnored?: readonly string[]
+  readonly gitProtected?: readonly string[]
 }
 
 export class SnapshotError extends Error {
@@ -129,6 +132,7 @@ export function saveSnapshot(dir: string, files: readonly SnapshotSource[], fail
     deleted,
     exclusions: capture?.exclusions ?? [],
     gitIgnored: capture?.gitIgnored,
+    gitProtected: capture?.gitProtected,
   }
   writeFileSync(manifestPath, JSON.stringify(manifest))
   return manifest
@@ -166,8 +170,8 @@ function resolveBlobPath(dir: string, hash: string): string {
 }
 
 /** Read the live scope into snapshot sources. The caller saves them with {@link saveSnapshot}. */
-export function captureScope(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, maxFileBytes = SNAPSHOT_MAX_FILE_BYTES, ignored?: readonly string[]): ScopeCapture {
-  const scanned = scanScope(root, scope, type, platform, ignored)
+export function captureScope(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, maxFileBytes = SNAPSHOT_MAX_FILE_BYTES, ignored?: readonly string[], protectedPaths?: readonly string[]): ScopeCapture {
+  const scanned = scanScope(root, scope, type, platform, ignored, protectedPaths)
   const files: SnapshotSource[] = scanned.files.map(rel => {
     const full = join(root, ...rel.split('/'))
     const size = statSync(full).size
@@ -176,12 +180,12 @@ export function captureScope(root: string, scope: string, type: 'file' | 'direct
     }
     return { path: rel, body: new Uint8Array(readFileSync(full)) }
   })
-  return { files, empty: scanned.files.length === 0, exclusions: scanned.exclusions, gitIgnored: scanned.gitIgnored }
+  return { files, empty: scanned.files.length === 0, exclusions: scanned.exclusions, gitIgnored: scanned.gitIgnored, gitProtected: scanned.gitProtected }
 }
 
 /** Non-blocking async equivalent of {@link captureScope} with bounded file-read concurrency. */
-export async function captureScopeAsync(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, maxFileBytes = SNAPSHOT_MAX_FILE_BYTES, ignored?: readonly string[]): Promise<ScopeCapture> {
-  const scanned = await scanScopeAsync(root, scope, type, platform, ignored)
+export async function captureScopeAsync(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, maxFileBytes = SNAPSHOT_MAX_FILE_BYTES, ignored?: readonly string[], protectedPaths?: readonly string[]): Promise<ScopeCapture> {
+  const scanned = await scanScopeAsync(root, scope, type, platform, ignored, protectedPaths)
   const files = new Array<SnapshotSource>(scanned.files.length)
   let cursor = 0
   // One failed worker stops the others at their next iteration, so a rejected
@@ -206,7 +210,7 @@ export async function captureScopeAsync(root: string, scope: string, type: 'file
     stop = true
     throw error
   }
-  return { files, empty: scanned.files.length === 0, exclusions: scanned.exclusions, gitIgnored: scanned.gitIgnored }
+  return { files, empty: scanned.files.length === 0, exclusions: scanned.exclusions, gitIgnored: scanned.gitIgnored, gitProtected: scanned.gitProtected }
 }
 
 /**
@@ -272,7 +276,7 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
     if (!pathIsInside(expected, canonicalPath(absolute, platform), platform)) return { ok: false, reason: `scope ${scope.path} is outside ${run.workspaceRoot}` }
     let live: readonly string[]
     try {
-      live = scanScope(manifest.root, absolute, scope.type, platform, manifest.gitIgnored ?? []).files
+      live = scanScope(manifest.root, absolute, scope.type, platform, manifest.gitIgnored ?? [], manifest.gitProtected ?? []).files
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : 'scope could not be read' }
     }
@@ -451,20 +455,30 @@ function addPathAndAncestors(paths: Set<string>, rel: string, platform: NodeJS.P
   }
 }
 
-/**
- * Drop ignore entries that cover any protected relative path. Coverage is exact
- * or ancestral, so removing one directory entry can make the rest of that tree
- * visible too; callers accept that scan cost to keep protected paths visible.
- */
-export function withoutIgnoredCovering(ignored: readonly string[], covered: readonly string[], platform: NodeJS.Platform = process.platform): readonly string[] {
-  if (ignored.length === 0 || covered.length === 0) return ignored
-  const coveredPrefixes = new Set<string>()
-  for (const rel of covered) addPathAndAncestors(coveredPrefixes, rel, platform)
-  if (coveredPrefixes.size === 0) return ignored
-  return ignored.filter(item => {
-    const key = foldedIgnorePath(item, platform)
-    return key === '' || !coveredPrefixes.has(key)
-  })
+interface ProtectedScanPaths {
+  readonly exact: ReadonlySet<string>
+  readonly branches: ReadonlySet<string>
+}
+
+function protectedScanPaths(paths: readonly string[] | undefined, platform: NodeJS.Platform): ProtectedScanPaths | undefined {
+  if (!paths || paths.length === 0) return undefined
+  const exact = new Set<string>()
+  const branches = new Set<string>()
+  for (const rel of paths) {
+    const folded = foldedIgnorePath(rel, platform)
+    if (!folded) continue
+    exact.add(folded)
+    addPathAndAncestors(branches, folded, platform)
+  }
+  return branches.size === 0 ? undefined : { exact, branches }
+}
+
+function protectedBranchAt(paths: ProtectedScanPaths | undefined, rel: string, platform: NodeJS.Platform): boolean {
+  return paths?.branches.has(foldRel(rel, platform)) === true
+}
+
+function protectedFileAt(paths: ProtectedScanPaths | undefined, rel: string, platform: NodeJS.Platform): boolean {
+  return paths?.exact.has(foldRel(rel, platform)) === true
 }
 
 function scanIgnored(root: string, scope: string, ignored: readonly string[] | undefined, platform: NodeJS.Platform): ReadonlySet<string> | undefined {
@@ -478,6 +492,7 @@ export interface ScopeScan {
   readonly files: readonly string[]
   readonly exclusions: readonly SnapshotExclusion[]
   readonly gitIgnored?: readonly string[]
+  readonly gitProtected?: readonly string[]
 }
 
 /**
@@ -488,7 +503,7 @@ export interface ScopeScan {
  * current git-ignore set once; passing a list, including an empty one, uses it
  * verbatim so manifest-controlled rescans cannot drift.
  */
-export function scanScope(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, ignored?: readonly string[]): ScopeScan {
+export function scanScope(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, ignored?: readonly string[], protectedPaths?: readonly string[]): ScopeScan {
   if (!existsSync(scope)) return { files: [], exclusions: [] }
   if (isLink(scope, platform)) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   if (type === 'file') {
@@ -497,6 +512,7 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
   }
   const sourceIgnored = ignored ?? gitIgnoredPaths(root)
   const activeIgnored = scanIgnored(root, scope, sourceIgnored, platform)
+  const activeProtected = protectedScanPaths(protectedPaths, platform)
   const files: string[] = []
   const exclusions: SnapshotExclusion[] = []
   const walk = (dir: string) => {
@@ -512,13 +528,17 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
         continue
       }
       if (entry.isDirectory()) {
+        if (protectedBranchAt(activeProtected, rel, platform)) {
+          walk(full)
+          continue
+        }
         if (ignoredDirName(entry.name, platform) || gitIgnoredAt(activeIgnored, rel, platform)) {
           exclusions.push({ path: rel, reason: 'ignored directory' })
           continue
         }
         walk(full)
       } else if (entry.isFile()) {
-        if (ignoredFileName(entry.name, platform) || gitIgnoredAt(activeIgnored, rel, platform)) {
+        if (!protectedFileAt(activeProtected, rel, platform) && (ignoredFileName(entry.name, platform) || gitIgnoredAt(activeIgnored, rel, platform))) {
           exclusions.push({ path: rel, reason: 'ignored file' })
           continue
         }
@@ -531,7 +551,7 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
     }
   }
   walk(scope)
-  return { files, exclusions, gitIgnored: sourceIgnored }
+  return { files, exclusions, gitIgnored: sourceIgnored, gitProtected: protectedPaths }
 }
 
 async function isLinkAsync(target: string, platform: NodeJS.Platform = process.platform): Promise<boolean> {
@@ -558,7 +578,7 @@ async function linkReasonAsync(target: string): Promise<string> {
 }
 
 /** Non-blocking async directory walk matching {@link scanScope} semantics. */
-export async function scanScopeAsync(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, ignored?: readonly string[]): Promise<ScopeScan> {
+export async function scanScopeAsync(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, ignored?: readonly string[], protectedPaths?: readonly string[]): Promise<ScopeScan> {
   let scopeStat: Awaited<ReturnType<typeof lstatAsync>> | undefined
   try { scopeStat = await lstatAsync(scope) } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { files: [], exclusions: [] }
@@ -571,6 +591,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   }
   const sourceIgnored = ignored ?? await gitIgnoredPathsAsync(root)
   const activeIgnored = scanIgnored(root, scope, sourceIgnored, platform)
+  const activeProtected = protectedScanPaths(protectedPaths, platform)
   const files: string[] = []
   const exclusions: SnapshotExclusion[] = []
   const walk = async (dir: string): Promise<void> => {
@@ -587,13 +608,17 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
         continue
       }
       if (entry.isDirectory()) {
+        if (protectedBranchAt(activeProtected, rel, platform)) {
+          await walk(full)
+          continue
+        }
         if (ignoredDirName(entry.name, platform) || gitIgnoredAt(activeIgnored, rel, platform)) {
           exclusions.push({ path: rel, reason: 'ignored directory' })
           continue
         }
         await walk(full)
       } else if (entry.isFile()) {
-        if (ignoredFileName(entry.name, platform) || gitIgnoredAt(activeIgnored, rel, platform)) {
+        if (!protectedFileAt(activeProtected, rel, platform) && (ignoredFileName(entry.name, platform) || gitIgnoredAt(activeIgnored, rel, platform))) {
           exclusions.push({ path: rel, reason: 'ignored file' })
           continue
         }
@@ -606,7 +631,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
     }
   }
   await walk(scope)
-  return { files, exclusions, gitIgnored: sourceIgnored }
+  return { files, exclusions, gitIgnored: sourceIgnored, gitProtected: protectedPaths }
 }
 
 function absoluteScope(root: string, scope: string, platform: NodeJS.Platform): string {
@@ -633,7 +658,7 @@ function scopeMentions(scope: string, root: string, entry: string, platform: Nod
 
 function parseManifest(value: unknown): SnapshotManifest {
   if (!value || typeof value !== 'object') throw new SnapshotError('invalid manifest')
-  const record = value as { root?: unknown; empty?: unknown; saved?: unknown; deleted?: unknown; exclusions?: unknown; gitIgnored?: unknown }
+  const record = value as { root?: unknown; empty?: unknown; saved?: unknown; deleted?: unknown; exclusions?: unknown; gitIgnored?: unknown; gitProtected?: unknown }
   if (!Array.isArray(record.saved) || !Array.isArray(record.deleted)) throw new SnapshotError('invalid manifest')
   const saved = record.saved.map(entry => {
     if (!entry || typeof entry !== 'object') throw new SnapshotError('invalid manifest')
@@ -645,6 +670,7 @@ function parseManifest(value: unknown): SnapshotManifest {
   if (record.root !== undefined && typeof record.root !== 'string') throw new SnapshotError('invalid manifest')
   if (record.empty !== undefined && typeof record.empty !== 'boolean') throw new SnapshotError('invalid manifest')
   if (record.gitIgnored !== undefined && (!Array.isArray(record.gitIgnored) || !record.gitIgnored.every(item => typeof item === 'string'))) throw new SnapshotError('invalid manifest')
+  if (record.gitProtected !== undefined && (!Array.isArray(record.gitProtected) || !record.gitProtected.every(item => typeof item === 'string'))) throw new SnapshotError('invalid manifest')
   const exclusions = parseExclusions(record.exclusions)
   return {
     root: typeof record.root === 'string' ? record.root : '',
@@ -653,6 +679,7 @@ function parseManifest(value: unknown): SnapshotManifest {
     deleted: record.deleted,
     ...(exclusions ? { exclusions } : {}),
     ...(Array.isArray(record.gitIgnored) ? { gitIgnored: record.gitIgnored } : {}),
+    ...(Array.isArray(record.gitProtected) ? { gitProtected: record.gitProtected } : {}),
   }
 }
 

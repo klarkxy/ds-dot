@@ -19,6 +19,9 @@ export interface IdleCandidate {
   readonly status: string
   readonly reason: string
   readonly dedupeKey?: string
+  /** Transient alerts are pre-filtered by the caller; their disappearance does not reset the stable fingerprint. */
+  readonly ephemeral?: boolean
+  readonly fakeRunning?: { readonly runId: string; readonly lastActivityAt: number }
 }
 
 export function idleCandidates(
@@ -70,12 +73,14 @@ export class IdleChecker {
   }
 
   private finish(candidates: readonly IdleCandidate[]): void {
-    const fingerprint = idleFingerprint(candidates)
-    if (!fingerprint || fingerprint === this.previous) {
-      if (fingerprint && fingerprint === this.previous) this.onRepeat?.()
+    const stable = idleFingerprint(candidates.filter(row => row.ephemeral !== true))
+    const ephemeral = idleFingerprint(candidates.filter(row => row.ephemeral === true))
+    if (!stable && !ephemeral) return
+    if (!ephemeral && stable === this.previous) {
+      if (stable) this.onRepeat?.()
       return
     }
-    this.previous = fingerprint
+    this.previous = stable
     this.notify(candidates)
   }
 }

@@ -2471,6 +2471,88 @@ describe('idle delivery and reconciliation', () => {
   })
 
 
+  it('schedules a follow-up check exactly when a run crosses the fake-running threshold', async () => {
+    const h = setup({ idleCheckMinutes: 10 })
+    try {
+      const dot = await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Due fake run', cwd: '/due-fake-run', goal: 'g', at: 1 })
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'go' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      const sid = h.store.work.run(runId)!.sessionId!
+      h.running.add(sid)
+      h.service.onStatus(dot, 'idle')
+      await h.service.flushNotices()
+
+      h.advance(10 * 60_000)
+      h.fire(600_000)
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      expect(h.relayed.filter(item => item.text.includes('still marked running'))).toEqual([])
+      expect(h.delays()).toContain(300_000)
+
+      h.advance(5 * 60_000)
+      h.fire(300_000)
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      const found = h.relayed.filter(item => item.text.includes('still marked running'))
+      expect(found).toHaveLength(1)
+      expect(found[0]?.text).toContain('Due fake run')
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('reports each fake-running run once per silent segment', async () => {
+    const h = setup({ idleCheckMinutes: 10 })
+    try {
+      await h.service.ensureDot()
+      const firstChange = await h.service.createWorkChange({ title: 'First stuck', cwd: '/first-stuck', goal: 'g', at: 1 })
+      const firstDispatch = await h.service.manageTask({ action: 'dispatch', task_id: firstChange.id, access: 'read', instruction: 'go' })
+      const firstRunId = /started (run-\d+)/.exec(firstDispatch)![1]!
+      const firstSid = h.store.work.run(firstRunId)!.sessionId!
+      h.running.add(firstSid)
+
+      h.advance(5 * 60_000)
+      const secondChange = await h.service.createWorkChange({ title: 'Second stuck', cwd: '/second-stuck', goal: 'g', at: 1 })
+      const secondDispatch = await h.service.manageTask({ action: 'dispatch', task_id: secondChange.id, access: 'read', instruction: 'go' })
+      const secondRunId = /started (run-\d+)/.exec(secondDispatch)![1]!
+      const secondSid = h.store.work.run(secondRunId)!.sessionId!
+      h.running.add(secondSid)
+      await h.service.flushNotices()
+
+      h.advance(10 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      let reports = h.relayed.filter(item => item.text.includes('still marked running'))
+      expect(reports).toHaveLength(1)
+      expect(reports[0]?.text).toContain('First stuck')
+      expect(reports[0]?.text).not.toContain('Second stuck')
+
+      h.advance(5 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      reports = h.relayed.filter(item => item.text.includes('still marked running'))
+      expect(reports).toHaveLength(2)
+      expect(reports[1]?.text).toContain('Second stuck')
+      expect(reports[1]?.text).not.toContain('First stuck')
+
+      h.service.onSessionEvent(firstSid, { type: 'assistant/message', seq: 1, time: 1_201_000, data: { turn: 1, step: 1 } } as never)
+      h.advance(15 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      reports = h.relayed.filter(item => item.text.includes('still marked running'))
+      expect(reports).toHaveLength(3)
+      expect(reports[2]?.text).toContain('First stuck')
+      expect(reports[2]?.text).not.toContain('Second stuck')
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+
   it('tells a routine check to stay silent when the human has nothing to see', async () => {
     const h = setup({ idleCheckMinutes: 10 })
     const dot = await h.service.ensureDot()

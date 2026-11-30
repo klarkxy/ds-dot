@@ -17,6 +17,7 @@ export interface LifecycleWatchdogObserver {
 
 export const FAKE_RUNNING_MS = 15 * 60_000
 export const FAKE_RUNNING_TOOL_GRACE_MS = 60 * 60_000
+export const FAKE_RUNNING_JOB_CACHE_MS = 60_000
 export interface FakeRunningRunInput {
   readonly runId: string
   readonly changeId: string
@@ -45,7 +46,8 @@ interface SessionActivity {
   lastActivityAt?: number
   readonly openToolCalls: Map<string, { readonly startedAt: number }>
   readonly jobs: Map<string, string>
-  jobsProbed: boolean
+  jobsProbedAt?: number
+  jobsProbeSubscribed?: boolean
 }
 function eventSeq(event: RawEvent): number | undefined {
   return typeof event.seq === 'number' && Number.isInteger(event.seq) && event.seq >= 0 ? event.seq : undefined
@@ -359,17 +361,8 @@ export class RunLifecycleTracker {
       const timedOutTool = oldestTool !== undefined && now - oldestTool >= FAKE_RUNNING_TOOL_GRACE_MS
       if (oldestTool !== undefined && !timedOutTool) return next()
 
-      let hasRunningJob = false
-      for (const status of activity.jobs.values()) {
-        if (status === 'running' || status === 'stopping') { hasRunningJob = true; break }
-      }
-      if (!hasRunningJob && !activity.jobsProbed) {
-        const live = runningJobs(this.options.getService, sessionId)
-        activity.jobsProbed = true
-        for (const job of live) activity.jobs.set(job.id, 'running')
-        if (live.length > 0) hasRunningJob = true
-      }
-      if (hasRunningJob) return next()
+      this.refreshJobs(sessionId, activity, now)
+      if (this.hasRunningJob(activity)) return next()
 
       const finish = (activeSubagents: boolean) => {
         if (activeSubagents) return next()
@@ -402,6 +395,49 @@ export class RunLifecycleTracker {
     return scan(0)
   }
 
+  /** Earliest time at which an active run can become fake-running if nothing else happens. */
+  nextFakeRunningDueAt(now = this.now()): number | undefined {
+    let best: number | undefined
+    for (const run of this.options.activeRuns?.() ?? []) {
+      const sessionId = run.sessionId
+      if (this.options.isSessionRunning?.(sessionId) !== true) continue
+      const subagents = this.options.hasActiveSubagentTree?.(sessionId)
+      if (subagents === true) continue
+      const activity = this.activityState(sessionId)
+      this.refreshJobs(sessionId, activity, now)
+
+      let due: number | undefined
+      if (this.hasRunningJob(activity)) {
+        // Subscription-owned job state changes through events. A fallback list
+        // snapshot expires, so that path gets one conservative re-check instead.
+        if (this.backgroundJobsUnsub !== undefined && activity.jobsProbeSubscribed === true) continue
+        due = (activity.jobsProbedAt ?? now) + FAKE_RUNNING_JOB_CACHE_MS
+      } else {
+        if (this.retryHealth.waitStartedAt(sessionId) !== undefined) continue
+        if (this.quietWaits.has(sessionId)) continue
+        if (this.options.hasOpenPending?.(sessionId) === true) continue
+
+        const lastActivityAt = Math.max(run.startedAt, activity.lastActivityAt ?? 0)
+        const intervals: WaitIntervalLike[] = [
+          ...this.retryHealth.waitIntervals(sessionId, now),
+          ...this.quietWaits.waitIntervals(sessionId, now),
+          ...(this.options.pendingWaitIntervals?.(sessionId, now) ?? []),
+        ]
+        const deductedWaitMs = unionMs(intervals, lastActivityAt, now)
+        const silentMs = Math.max(0, now - lastActivityAt - deductedWaitMs)
+        due = now + Math.max(0, FAKE_RUNNING_MS - silentMs)
+
+        let oldestTool: number | undefined
+        for (const call of activity.openToolCalls.values()) oldestTool = oldestTool === undefined ? call.startedAt : Math.min(oldestTool, call.startedAt)
+        if (oldestTool !== undefined && now - oldestTool < FAKE_RUNNING_TOOL_GRACE_MS) {
+          due = Math.max(due, oldestTool + FAKE_RUNNING_TOOL_GRACE_MS)
+        }
+      }
+      if (due !== undefined) best = best === undefined ? due : Math.min(best, due)
+    }
+    return best
+  }
+
   dispose(now = this.now()): void {
     this.retryHealth.clearAll()
     this.quietWaits.clearAll(now)
@@ -416,7 +452,7 @@ export class RunLifecycleTracker {
   private activityState(sessionId: string): SessionActivity {
     let state = this.activity.get(sessionId)
     if (!state) {
-      state = { seq: -1, openToolCalls: new Map(), jobs: new Map(), jobsProbed: false }
+      state = { seq: -1, openToolCalls: new Map(), jobs: new Map() }
       this.activity.set(sessionId, state)
     }
     return state
@@ -450,9 +486,31 @@ export class RunLifecycleTracker {
     }
   }
 
+  private refreshJobs(sessionId: string, state: SessionActivity, now: number): void {
+    const subscribed = this.backgroundJobsUnsub !== undefined
+    if (subscribed) {
+      if (state.jobsProbeSubscribed === true) return
+    } else if (state.jobsProbedAt !== undefined && now - state.jobsProbedAt < FAKE_RUNNING_JOB_CACHE_MS) {
+      return
+    }
+    const live = runningJobs(this.options.getService, sessionId)
+    state.jobs.clear()
+    for (const job of live) state.jobs.set(job.id, 'running')
+    state.jobsProbedAt = now
+    state.jobsProbeSubscribed = subscribed
+  }
+
+  private hasRunningJob(state: SessionActivity): boolean {
+    for (const status of state.jobs.values()) {
+      if (status === 'running' || status === 'stopping') return true
+    }
+    return false
+  }
+
   private observeJobActivity(owner: string, event: { readonly type: string; readonly job?: { readonly id?: string; readonly status?: string }; readonly id?: string }): void {
     const state = this.activityState(owner)
-    state.jobsProbed = true
+    state.jobsProbedAt = this.now()
+    state.jobsProbeSubscribed = true
     state.lastActivityAt = Math.max(state.lastActivityAt ?? 0, this.now())
     const id = event.job?.id ?? event.id
     if (!id) return

@@ -20,9 +20,9 @@
     "ja": "設定をすっきり整理、ロックした項目は触りません"
   },
   "excerpt": {
-    "zh": "设置抽屉重新分了类：常用的就那几页，不常碰的旋钮收进高级；锁设置也集中到一张清单里了。我提的修改建议，不管是设置、配方还是装插件，也都排进了「待确认」一页。",
-    "en": "The settings drawer has fewer, plainer pages now, with rarely touched knobs under Advanced and every lock in one checklist. Every proposal I make—settings, recipes, or plugin installs—now waits on one Proposals page.",
-    "ja": "設定の引き出しは少ない分かりやすいページに整理され、めったに触らない項目は詳細設定へ、ロックも一枚のリストに集まりました。設定・レシピ・プラグインのインストールの提案も、「変更提案」ページにまとめて並びます。"
+    "zh": "设置抽屉重新分了类：常用的就那几页，不常碰的旋钮收进高级；锁设置也集中到一张清单里了。现在任务要是挂着 running 却一直没动静，例行检查也会叫我去看一眼；我提的设置、配方和插件修改建议，则都排在「待确认」一页。",
+    "en": "The settings drawer has fewer, plainer pages now, with rarely touched knobs under Advanced and every lock in one checklist. If a task stays marked running without making any noise, the routine check now wakes me to take a look, while every proposal I make—settings, recipes, or plugin installs—waits on one Proposals page.",
+    "ja": "設定の引き出しは少ない分かりやすいページに整理され、めったに触らない項目は詳細設定へ、ロックも一枚のリストに集まりました。running のまま動きのないタスクは定期確認で見に行き、設定・レシピ・プラグインのインストールの提案は「変更提案」ページにまとめて並びます。"
   },
   "paragraphs": {
     "zh": [

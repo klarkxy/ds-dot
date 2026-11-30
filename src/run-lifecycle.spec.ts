@@ -376,7 +376,7 @@ describe('RunLifecycleTracker', () => {
   })
 
 
-  it('treats an active subagent tree as legitimate work and probes stored jobs only once', async () => {
+  it('treats an active subagent tree as legitimate work and reuses a fresh fallback job probe', async () => {
     let now = 15 * 60_000
     let lists = 0
     const jobs = { list: () => { lists += 1; return [] } }
@@ -387,10 +387,65 @@ describe('RunLifecycleTracker', () => {
       isSessionRunning: () => true,
       hasActiveSubagentTree: () => true,
     })
+    expect(tracker.nextFakeRunningDueAt(now)).toBeUndefined()
     expect(await tracker.fakeRunningCandidates(now)).toEqual([])
     expect(lists).toBe(1)
     expect(await tracker.fakeRunningCandidates(now)).toEqual([])
     expect(lists).toBe(1)
+  })
+
+
+  it('computes the next fake-running due time from silence, closed waits, and tool grace', () => {
+    let now = 0
+    let pending = false
+    const tracker = new RunLifecycleTracker({
+      now: () => now,
+      activeRuns: () => [{ runId: 'run-1', changeId: 'chg-1', sessionId: 'sess-1', startedAt: 0 }],
+      isSessionRunning: () => true,
+      hasActiveSubagentTree: () => false,
+      hasOpenPending: () => pending,
+      pendingWaitIntervals: () => [],
+    })
+    expect(tracker.nextFakeRunningDueAt(now)).toBe(15 * 60_000)
+
+    const quiet = tracker.beginQuietWait('sess-1', 2 * 60_000)
+    tracker.endQuietWait('sess-1', quiet, 7 * 60_000)
+    now = 10 * 60_000
+    expect(tracker.nextFakeRunningDueAt(now)).toBe(20 * 60_000)
+
+    pending = true
+    expect(tracker.nextFakeRunningDueAt(now)).toBeUndefined()
+    pending = false
+
+    tracker.observeSessionEvent('sess-1', ev('tool/call', 1, 10 * 60_000, { callId: 'c1', name: 'write_file', arguments: '{}' }))
+    expect(tracker.nextFakeRunningDueAt(now)).toBe(70 * 60_000)
+  })
+
+  it('expires fallback job probes after sixty seconds when the jobs subscription is unavailable', async () => {
+    let now = 15 * 60_000
+    let live = true
+    let lists = 0
+    const jobs = { list: () => { lists += 1; return live ? [{ id: 'j1', owner: 'sess-1', status: 'running' }] : [] } }
+    const tracker = new RunLifecycleTracker({
+      now: () => now,
+      getService: name => name === 'jobs' ? jobs : undefined,
+      activeRuns: () => [{ runId: 'run-1', changeId: 'chg-1', sessionId: 'sess-1', startedAt: 0 }],
+      isSessionRunning: () => true,
+      hasActiveSubagentTree: () => false,
+    })
+    expect(await tracker.fakeRunningCandidates(now)).toEqual([])
+    expect(lists).toBe(1)
+    expect(tracker.nextFakeRunningDueAt(now)).toBe(now + 60_000)
+    expect(lists).toBe(1)
+
+    live = false
+    now += 30_000
+    expect(await tracker.fakeRunningCandidates(now)).toEqual([])
+    expect(lists).toBe(1)
+
+    now += 31_000
+    expect(await tracker.fakeRunningCandidates(now)).toHaveLength(1)
+    expect(lists).toBe(2)
   })
 
 })

@@ -58,4 +58,20 @@ describe('idle checks', () => {
     expect(idleCandidates(tasks, [], changes, undefined, backgroundBusy).map(row => row.id)).toEqual(['idle-ready'])
     expect(idleCandidates(tasks, [], changes, undefined, new Set()).map(row => row.id)).toEqual(['quiet-wait', 'idle-ready'])
   })
+  it('does not reset stable deduplication when an ephemeral alert disappears', () => {
+    const stable = { id: 'stable', title: 'Stable', status: 'waiting', reason: 'open change has no active run' }
+    const ephemeral = { id: 'fake', title: 'Fake', status: 'active', reason: 'still running', ephemeral: true as const }
+    let rows = [stable, ephemeral]
+    const seen: string[][] = []
+    const checker = new IdleChecker(() => rows, candidates => { seen.push(candidates.map(row => row.id)) })
+    checker.run()
+    rows = [stable]
+    checker.run()
+    checker.run()
+    expect(seen).toEqual([['stable', 'fake']])
+    rows = [stable, { ...ephemeral, id: 'fake-2' }]
+    checker.run()
+    expect(seen).toEqual([['stable', 'fake'], ['stable', 'fake-2']])
+  })
+
 })

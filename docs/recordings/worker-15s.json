@@ -1,0 +1,17 @@
+{
+  "id": "worker-15s",
+  "pr": 139,
+  "date": "2026.11.30",
+  "post": "notes-and-quiet",
+  "file": "dot-111-worker-15s.gif",
+  "title": {
+    "zh": "任务预设提示写成 15 秒了",
+    "en": "The task preset tip now says 15 seconds",
+    "ja": "タスクプリセットの説明が 15 秒表示に"
+  },
+  "desc": {
+    "zh": "打开设置里的任务预设说明，轻量档的命令超过 15 秒就会自动转后台。",
+    "en": "Open the task preset guidance in Settings; lightweight commands over 15 seconds move to the background automatically.",
+    "ja": "設定でタスクプリセットの説明を開くと、軽量プリセットでは 15 秒を超えるコマンドが自動でバックグラウンドに移ります。"
+  }
+}

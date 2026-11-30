@@ -1,0 +1,17 @@
+{
+  "id": "unified-proposals",
+  "pr": 135,
+  "date": "2026.11.29",
+  "post": "notes-and-quiet",
+  "file": "dot-134-unified-proposals.gif",
+  "title": {
+    "zh": "改设置、改配方、装插件，都在「待确认」里拍板",
+    "en": "Settings, recipes, and installs on one Proposals page",
+    "ja": "設定・レシピ・インストールを「変更提案」でまとめて判断"
+  },
+  "desc": {
+    "zh": "三种建议排在同一页，批一张、拒一张，角标跟着往下减。",
+    "en": "Three kinds of proposals on one page; approve one, decline another, and the badge counts down.",
+    "ja": "三種類の提案が一ページに並び、承認や却下に合わせてバッジの数も減っていきます。"
+  }
+}

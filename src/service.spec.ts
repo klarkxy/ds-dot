@@ -3945,6 +3945,42 @@ describe('factory reset', () => {
     await h.service.dispose()
   })
 
+  it('waits for an in-flight install decision before wiping proposal storage', async () => {
+    const memory = memoryDomain()
+    const store = new DotStore(memory.domain)
+    let release!: (result: { changed: boolean; application: 'applied'; bundle: string; version: string }) => void
+    let started!: () => void
+    const gate = new Promise<{ changed: boolean; application: 'applied'; bundle: string; version: string }>(resolve => { release = resolve })
+    const installStarted = new Promise<void>(resolve => { started = resolve })
+    const manager = {
+      listBundles: async () => [],
+      inspect: async () => ({ status: 'accepted', name: 'dsh-x', version: '1.2.3', description: 'X plugin', bundle: true }),
+      installBundle: async () => { started(); return gate },
+    }
+    const h = setup(undefined, undefined, join(tmpdir(), 'dsh-dot-spec'), { store, capabilities: { pluginManager: () => manager, appliedSignature: () => undefined, signature: () => undefined } })
+    await h.service.ensureDot()
+    await h.service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'need x' })
+    const proposal = store.proposals.find(row => row.target.kind === 'install')!
+    const decision = h.service.decideProposal(proposal.id, true)
+    await installStarted
+
+    let resetDone = false
+    const reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token).then(result => { resetDone = true; return result })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(resetDone).toBe(false)
+
+    release({ changed: true, application: 'applied', bundle: 'dsh-x', version: '1.2.3' })
+    await expect(decision).resolves.toContain('Installed dsh-x@1.2.3')
+    await expect(reset).resolves.toMatchObject({ archiveFailed: [] })
+    expect(resetDone).toBe(true)
+    expect(store.proposal(proposal.id)).toBeUndefined()
+    expect(store.proposals.filter(row => row.id === proposal.id)).toHaveLength(0)
+    const reopened = new DotStore(memory.domain)
+    expect(reopened.proposal(proposal.id)).toBeUndefined()
+    expect(memory.tables.proposals!.has(proposal.id)).toBe(false)
+    await h.service.dispose()
+  })
+
   it('resets released Dorothy segments and reflections without resuming their agents', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dsh-dot-reset-cold-'))
     const h = setup(undefined, undefined, home)
@@ -6010,12 +6046,14 @@ describe('recipe proposals', () => {
 
   /** A pending restore proposal as an older release's regression detector stored it. */
   const legacyDetectorProposal = async (h: ReturnType<typeof setup>, recipe: { readonly id: string }) => {
-    await h.store.putRecipeProposal({
-      id: 'rpp-old', recipeId: recipe.id, baseRevision: 2, kind: 'restore', targetRevision: 1,
+    await h.store.putProposal({
+      id: 'rpp-old', source: 'detector',
+      target: { kind: 'recipe', recipeId: recipe.id, baseRevision: 2, action: 'restore', regression: 'acceptance' },
+      before: null, after: { targetRevision: 1 },
       reason: 'rev 2: 1/4 accepted, 0.0 failed rounds avg; rev 1: 4/5 accepted, 0.0 failed rounds avg',
-      origin: 'detector', regression: 'acceptance', status: 'pending', createdAt: 1,
+      status: 'pending', createdAt: 1,
     })
-    return h.store.recipeProposal('rpp-old')!
+    return h.store.proposal('rpp-old')!
   }
 
   it('raises no automatic proposal for a regressed recipe on the periodic tick', async () => {
@@ -6025,7 +6063,7 @@ describe('recipe proposals', () => {
     await (h.service as unknown as { reminders: { tick(): Promise<void> } }).reminders.tick()
     // Let any fire-and-forget periodic work settle before asserting nothing was filed.
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(h.store.recipeProposals).toHaveLength(0)
+    expect(h.store.proposals.filter(row => row.target.kind === 'recipe')).toHaveLength(0)
     await h.service.dispose()
   })
 
@@ -6039,7 +6077,7 @@ describe('recipe proposals', () => {
     }
     await (h.service as unknown as { pruneWorkArtifactsIfNeeded(maxKeep?: number): Promise<void> }).pruneWorkArtifactsIfNeeded(1)
     expect(h.store.work.listChanges().map(change => change.title)).toEqual(['new'])
-    expect(h.store.recipeProposals).toHaveLength(0)
+    expect(h.store.proposals.filter(row => row.target.kind === 'recipe')).toHaveLength(0)
     await h.service.dispose()
   })
 
@@ -6070,28 +6108,28 @@ describe('recipe proposals', () => {
     await h.service.ensureDot()
     const recipe = await regressed(h)
     const proposal = await legacyDetectorProposal(h, recipe)
-    expect(proposal).toMatchObject({ origin: 'detector', regression: 'acceptance', status: 'pending' })
+    expect(proposal).toMatchObject({ source: 'detector', target: { regression: 'acceptance' }, status: 'pending' })
     // Board row, dot's read view and the attention projection all still see it.
     expect(h.service.recipeBoard()[0]!.proposal).toMatchObject({ id: proposal.id, kind: 'restore', origin: 'detector' })
     const read = JSON.parse(await h.service.manageRecipe({ action: 'read', recipe: 'weekly' })) as { pendingProposal?: { id: string; kind: string } }
-    expect(read.pendingProposal).toMatchObject({ id: proposal.id, kind: 'restore' })
-    expect(h.service.attention().items.map(item => item.id)).toContain(`recipe:${proposal.id}`)
-    const text = await h.service.decideRecipeProposal({ id: proposal.id, allow: true })
+    expect(read.pendingProposal).toMatchObject({ id: proposal.id, target: { action: 'restore' } })
+    expect(h.service.attention().items.map(item => item.id)).toContain(`proposal:${proposal.id}`)
+    const text = await h.service.decideProposal(proposal.id, true)
     expect(text).toContain(`Restored recipe ${recipe.id} "weekly" to rev 1 content as rev 3`)
     const stored = h.store.recipes[0]!
     expect(stored.goal).toBe('weekly report')
     expect(stored.revision).toBe(3)
     expect(stored.reason).toBe(`Approved proposal ${proposal.id}: ${proposal.reason}`)
-    expect(h.store.recipeProposal(proposal.id)).toMatchObject({ status: 'approved' })
-    await expect(h.service.decideRecipeProposal({ id: proposal.id, allow: false })).rejects.toThrow(/already approved/)
+    expect(h.store.proposal(proposal.id)).toMatchObject({ status: 'approved' })
+    await expect(h.service.decideProposal(proposal.id, false)).rejects.toThrow(/already approved/)
     await h.service.dispose()
   })
 
   it('dismisses an older detector proposal', async () => {
     const h = setup()
     const proposal = await legacyDetectorProposal(h, await regressed(h))
-    expect(await h.service.decideRecipeProposal({ id: proposal.id, allow: false })).toContain('Dismissed')
-    expect(h.store.recipeProposal(proposal.id)).toMatchObject({ status: 'dismissed' })
+    expect(await h.service.decideProposal(proposal.id, false)).toContain('Declined')
+    expect(h.store.proposal(proposal.id)).toMatchObject({ status: 'declined' })
     await h.service.dispose()
   })
   it('approves a revise proposal through the revise path', async () => {
@@ -6103,9 +6141,9 @@ describe('recipe proposals', () => {
       notes: 'shorter', reason: 'cadence changed',
     })
     expect(message).toContain('proposal')
-    const proposal = h.store.recipeProposals[0]!
-    expect(proposal).toMatchObject({ kind: 'revise', origin: 'reflection', baseRevision: 2 })
-    const text = await h.service.decideRecipeProposal({ id: proposal.id, allow: true })
+    const proposal = h.store.proposals.filter(row => row.target.kind === 'recipe')[0]!
+    expect(proposal).toMatchObject({ source: 'reflection', target: { action: 'revise', baseRevision: 2 } })
+    const text = await h.service.decideProposal(proposal.id, true)
     expect(text).toContain(`Revised recipe ${recipe.id}`)
     const stored = h.store.recipes[0]!
     expect(stored.goal).toBe('monthly report')
@@ -6118,9 +6156,18 @@ describe('recipe proposals', () => {
     const h = setup()
     const proposal = await legacyDetectorProposal(h, await regressed(h))
     await h.service.manageRecipe({ action: 'revise', recipe: 'weekly', goal: 'v3 goal', reason: 'meanwhile' })
-    await expect(h.service.decideRecipeProposal({ id: proposal.id, allow: true })).rejects.toThrow(/stale/)
-    expect(h.store.recipeProposal(proposal.id)).toMatchObject({ status: 'stale' })
+    await expect(h.service.decideProposal(proposal.id, true)).rejects.toThrow(/stale/)
+    expect(h.store.proposal(proposal.id)).toMatchObject({ status: 'stale' })
     expect(h.store.recipes[0]!.goal).toBe('v3 goal')
+    await h.service.dispose()
+  })
+
+  it('marks an orphan proposal stale when its recipe no longer exists', async () => {
+    const h = setup()
+    const proposal = await legacyDetectorProposal(h, { id: 'rcp-missing' })
+    await expect(h.service.decideProposal(proposal.id, true)).rejects.toThrow(/no longer exists/)
+    expect(h.store.proposal(proposal.id)).toMatchObject({ status: 'stale' })
+    expect(h.store.pendingProposals.map(row => row.id)).not.toContain(proposal.id)
     await h.service.dispose()
   })
 
@@ -6130,18 +6177,18 @@ describe('recipe proposals', () => {
     await expect(h.service.reflectionRecipePropose({
       recipe: 'weekly', action: 'revise', goal: 'weekly report v2', reason: 'same body',
     })).rejects.toThrow(/changes nothing/)
-    expect(h.store.recipeProposals).toHaveLength(0)
+    expect(h.store.proposals.filter(row => row.target.kind === 'recipe')).toHaveLength(0)
     await h.service.dispose()
   })
 
   it('deleting a recipe deletes its proposals; factory reset counts and wipes them', async () => {
     const h = setup()
     await legacyDetectorProposal(h, await regressed(h))
-    expect(h.store.recipeProposals).toHaveLength(1)
+    expect(h.store.proposals.filter(row => row.target.kind === 'recipe')).toHaveLength(1)
     const preview = h.service.previewFactoryReset()
     expect(preview.recipeProposals).toBe(1)
     await h.service.manageRecipe({ action: 'remove', recipe: 'weekly' })
-    expect(h.store.recipeProposals).toHaveLength(0)
+    expect(h.store.proposals.filter(row => row.target.kind === 'recipe')).toHaveLength(0)
     await h.service.dispose()
   })
 
@@ -6162,19 +6209,21 @@ describe('recipe proposals', () => {
   it('persists proposals across a restart', async () => {
     const { domain, tables } = memoryDomain()
     const store = new DotStore(domain)
-    await store.putRecipeProposal({
-      id: 'rpp-1', recipeId: 'rcp-1', baseRevision: 2, kind: 'restore', targetRevision: 1,
-      reason: 'rev 2 regressed', origin: 'detector', status: 'pending', createdAt: 3,
+    await store.putProposal({
+      id: 'rpp-1', source: 'detector',
+      target: { kind: 'recipe', recipeId: 'rcp-1', baseRevision: 2, action: 'restore' },
+      before: null, after: { targetRevision: 1 },
+      reason: 'rev 2 regressed', status: 'pending', createdAt: 3,
     })
-    expect(tables['recipe_proposals']!.has('rpp-1')).toBe(true)
+    expect(tables['proposals']!.has('rpp-1')).toBe(true)
     const seed: Record<string, Record<string, unknown>> = {}
     for (const [name, table] of Object.entries(tables)) {
       seed[name] = {}
       for (const [key, value] of table) seed[name]![key] = structuredClone(value)
     }
     const reopened = new DotStore(memoryDomain(seed).domain)
-    expect(reopened.recipeProposals).toHaveLength(1)
-    expect(reopened.recipeProposals[0]).toMatchObject({ id: 'rpp-1', kind: 'restore', targetRevision: 1, status: 'pending' })
+    expect(reopened.proposals.filter(row => row.target.kind === 'recipe')).toHaveLength(1)
+    expect(reopened.proposals.filter(row => row.target.kind === 'recipe')[0]).toMatchObject({ id: 'rpp-1', target: { action: 'restore' }, after: { targetRevision: 1 }, status: 'pending' })
   })
 })
 

@@ -3,7 +3,7 @@
  * the durable copy follows the in-memory order; reads never wait on disk.
  */
 import { APPROVAL_DETAIL_LIMIT } from './approval-risk.ts'
-import { COGNITION_HISTORY_MAX, type AgreementEntry, type BoardView, type CognitionEntry, type CognitionVersion, type DotContextUsage, type DotSettings, type DotUsageOffset, type PendingView, type RecipeProposal, type RecipeRecord, type ReflectionRun, type ScheduleRecord, type SettingProposal, type TaskLink, type TaskRecord } from './contracts.ts'
+import { COGNITION_HISTORY_MAX, type AgreementEntry, type BoardView, type CognitionEntry, type CognitionVersion, type DotContextUsage, type DotSettings, type DotUsageOffset, type PendingView, type Proposal, type RecipeRecord, type ReflectionRun, type ScheduleRecord, type TaskLink, type TaskRecord } from './contracts.ts'
 import { ZERO_USAGE, addUsage } from './context.ts'
 import { applyEvent, createTask, ledgerSummary, markSeen, sortTasks, withPending, type LedgerEvent, type NewTask } from './ledger.ts'
 import { MAX_PAST_SEGMENTS, type PastSegment, type Segment } from './segments.ts'
@@ -11,7 +11,7 @@ import { parseSettings } from './settings.ts'
 import type { DotCoreSettingsSnapshot } from './core-settings.ts'
 import { isCopyLocale, type CopyLocale } from './i18n/index.ts'
 import { maxEntrySuffix, sameCognitionContent, sameEntries } from './memory.ts'
-import { STATE_KEY, parseCardRecord, parseCognitionRow, parseCognitionVersion, parsePastSegment, parseRecipeProposal, parseRecipeRecord, parseScheduleRecord, parseSettingProposal, parseState, parseTask, parseTaskLink, type DotState, type StoredState } from './storage.ts'
+import { STATE_KEY, parseCardRecord, parseCognitionRow, parseCognitionVersion, parsePastSegment, parseLegacyRecipeProposal, parseProposal, parseRecipeRecord, parseScheduleRecord, parseState, parseTask, parseTaskLink, type DotState, type StoredState } from './storage.ts'
 import { ownedSessionIds, sessionIsOwned } from './peer.ts'
 import { WorkBook, isUnknownState, type ChangeRecord, type WorkPersist } from './work.ts'
 import { projectWorkIdle, projectWorkLedger } from './work-actions.ts'
@@ -48,6 +48,17 @@ export const MAX_REFLECTION_RUNS = 30
 /** Interactive cards retained in the cards table; older settled/expired cards are evicted. */
 export const MAX_STORED_CARDS = 100
 
+/** Decided proposals retained for audit; every pending row is kept regardless of age. */
+export const DECIDED_PROPOSAL_LIMIT = 50
+
+/** Newest decided rows first; pending rows are never eviction candidates. */
+function evictedDecidedProposals(rows: Iterable<Proposal>): readonly Proposal[] {
+  const decided = [...rows]
+    .filter(row => row.status !== 'pending')
+    .sort((a, b) => (b.decidedAt ?? 0) - (a.decidedAt ?? 0) || b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+  return decided.slice(DECIDED_PROPOSAL_LIMIT)
+}
+
 export class DotStore {
   private state: DotState
   private cardRows: import('./card-state.ts').DotCardRecord[] = []
@@ -61,8 +72,7 @@ export class DotStore {
   private readonly reminders = new Map<string, ScheduleRecord>()
   private readonly recipeRows = new Map<string, RecipeRecord>()
   private readonly linkRows = new Map<string, TaskLink>()
-  private readonly recipeProposalRows = new Map<string, RecipeProposal>()
-  private readonly proposals = new Map<string, SettingProposal>()
+  private readonly proposalRows = new Map<string, Proposal>()
   private tail: Promise<unknown> = Promise.resolve()
   private cognitionRevision = 0
   get cognitionVersion(): number { return this.cognitionRevision }
@@ -78,6 +88,7 @@ export class DotStore {
     this.localePref = isCopyLocale(savedLocale) ? savedLocale : undefined
 
     let split = false
+    let proposalMigration: SplitLoad = { migrated: false, puts: [], deletes: [] }
     const migrationPuts: CommitStep[] = []
     const migrationDeletes: CommitStep[] = []
     if (domain) {
@@ -92,6 +103,9 @@ export class DotStore {
         migrationPuts.push(...part.puts)
         migrationDeletes.push(...part.deletes)
       }
+      proposalMigration = this.loadProposalRows()
+      migrationPuts.push(...proposalMigration.puts)
+      migrationDeletes.push(...proposalMigration.deletes)
     }
 
     // Crash-window guards only repair memory: a row written just before the
@@ -102,16 +116,20 @@ export class DotStore {
     const knowledgeSeq = this.state.knowledgeIdSeq ?? { a: 0, c: 0 }
     if (cognitionSeq > knowledgeSeq.c) this.state = { ...this.state, knowledgeIdSeq: { ...knowledgeSeq, c: cognitionSeq } }
 
-    if (split) {
-      // Until the copy and the final stripped write both land, every state
-      // write keeps the v12 shape so the legacy row remains authoritative.
-      this.splitPending = true
-      const finishSplit: CommitStep = async handle => {
-        this.splitPending = false
-        await handle.table('state').put(STATE_KEY, this.stateRow())
+    if (split || proposalMigration.migrated) {
+      // Proposal rewrites/copies precede every legacy-table delete, so a crash
+      // or failed put leaves readable legacy rows and the next open retries.
+      this.splitPending = split
+      const steps: CommitStep[] = [...migrationPuts, ...migrationDeletes]
+      if (split) {
+        steps.push(async handle => {
+          this.splitPending = false
+          await handle.table('state').put(STATE_KEY, this.stateRow())
+        })
       }
-      void this.commit([...migrationPuts, ...migrationDeletes, finishSplit]).catch(() => undefined)
-    } else if (parsed.migrated) {
+      void this.commit(steps).catch(() => undefined)
+    }
+    if (!split && parsed.migrated) {
       // A legacy row carried only pre-entry knowledge: persist the migrated shape at once.
       void this.write('state', STATE_KEY, this.state).catch(() => undefined)
     }
@@ -126,10 +144,6 @@ export class DotStore {
         const record = parseScheduleRecord(value)
         if (record && record.id === key) this.reminders.set(record.id, record)
       }
-      for (const [key, value] of domain.table('proposals').entries()) {
-        const proposal = parseSettingProposal(value)
-        if (proposal && proposal.id === key) this.proposals.set(proposal.id, proposal)
-      }
       for (const [key, value] of domain.table('recipes').entries()) {
         const recipe = parseRecipeRecord(value)
         if (recipe && recipe.id === key) this.recipeRows.set(recipe.id, recipe)
@@ -137,10 +151,6 @@ export class DotStore {
       for (const [key, value] of domain.table('links').entries()) {
         const link = parseTaskLink(value)
         if (link && link.id === key) this.linkRows.set(link.id, link)
-      }
-      for (const [key, value] of domain.table('recipe_proposals').entries()) {
-        const proposal = parseRecipeProposal(value)
-        if (proposal && proposal.id === key) this.recipeProposalRows.set(proposal.id, proposal)
       }
     }
     this.work = WorkBook.restore({
@@ -247,6 +257,52 @@ export class DotStore {
     }
     this.cognitionHistoryList = rows.sort(newestFirst)
     return { migrated: false, puts: [], deletes: [] }
+  }
+
+  /** Load unified proposals and collect the idempotent v14 rewrite/copy/delete migration steps. */
+  private loadProposalRows(): SplitLoad {
+    const table = this.domain!.table('proposals')
+    const proposalKeys = new Set([...table.entries()].map(([key]) => String(key)))
+    const legacyTable = this.domain!.table('recipe_proposals')
+    const puts: CommitStep[] = []
+    const deletes: CommitStep[] = []
+    let migrated = false
+    for (const [key, value] of table.entries()) {
+      const proposal = parseProposal(value)
+      if (!proposal || proposal.id !== String(key)) continue
+      this.proposalRows.set(proposal.id, proposal)
+      const legacySettingRow = typeof value === 'object' && value !== null && 'field' in value && !('target' in value)
+      if (legacySettingRow) {
+        migrated = true
+        puts.push(this.putStep('proposals', proposal.id, proposal))
+      }
+    }
+    const recipeOnlyPuts = new Map<string, CommitStep>()
+    for (const [key, value] of legacyTable.entries()) {
+      const proposal = parseLegacyRecipeProposal(value)
+      if (!proposal || proposal.id !== String(key)) continue
+      migrated = true
+      // Crash-window rule: when both tables carry the id, the row already in
+      // `proposals` is authoritative; the leftover legacy copy is only deleted.
+      if (!this.proposalRows.has(proposal.id)) {
+        this.proposalRows.set(proposal.id, proposal)
+        recipeOnlyPuts.set(proposal.id, this.putStep('proposals', proposal.id, proposal))
+      }
+      deletes.push(this.deleteStep('recipe_proposals', proposal.id))
+    }
+    const evicted = evictedDecidedProposals(this.proposalRows.values())
+    if (evicted.length > 0) {
+      migrated = true
+      const evictedIds = new Set(evicted.map(row => row.id))
+      for (const row of evicted) this.proposalRows.delete(row.id)
+      deletes.push(...evicted.filter(row => proposalKeys.has(row.id)).map(row => this.deleteStep('proposals', row.id)))
+      for (const [id, put] of recipeOnlyPuts) {
+        if (!evictedIds.has(id)) puts.push(put)
+      }
+    } else {
+      puts.push(...recipeOnlyPuts.values())
+    }
+    return { migrated, puts, deletes }
   }
 
   /** `null` is an unreadable table. An empty array is a table that really has no rows. */
@@ -681,8 +737,7 @@ export class DotStore {
       this.reminders.clear()
       this.recipeRows.clear()
       this.linkRows.clear()
-      this.recipeProposalRows.clear()
-      this.proposals.clear()
+      this.proposalRows.clear()
       this.work.clear()
       this.cardRows = []
       this.pastRows = []
@@ -794,26 +849,30 @@ export class DotStore {
     return [...this.reminders.values()].sort((a, b) => a.nextAt - b.nextAt || a.createdAt - b.createdAt)
   }
 
-  get settingProposals(): readonly SettingProposal[] {
-    return [...this.proposals.values()].sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+  /** All proposals, newest first. */
+  get proposals(): readonly Proposal[] {
+    return [...this.proposalRows.values()].sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
   }
 
-  settingProposal(id: string): SettingProposal | undefined { return this.proposals.get(id) }
-
-  putSettingProposal(record: SettingProposal): Promise<void> {
-    this.proposals.set(record.id, record)
-    this.changed()
-    return this.write('proposals', record.id, record)
+  get pendingProposals(): readonly Proposal[] {
+    return this.proposals.filter(row => row.status === 'pending')
   }
 
-  deleteSettingProposal(id: string): Promise<boolean> {
-    if (!this.proposals.delete(id)) return Promise.resolve(false)
+  proposal(id: string): Proposal | undefined { return this.proposalRows.get(id) }
+
+  pendingProposalWhere(pred: (row: Proposal) => boolean): Proposal | undefined {
+    return this.pendingProposals.find(pred)
+  }
+
+  putProposal(record: Proposal): Promise<void> {
+    this.proposalRows.set(record.id, record)
+    const evicted = evictedDecidedProposals(this.proposalRows.values())
+    for (const row of evicted) this.proposalRows.delete(row.id)
     this.changed()
-    const domain = this.domain
-    if (!domain) return Promise.resolve(true)
-    const op = this.tail.then(() => this.durable(() => domain.table('proposals').delete(id)))
-    this.tail = op.catch(() => undefined)
-    return op.then(() => true)
+    return this.commit([
+      this.putStep('proposals', record.id, record),
+      ...evicted.map(row => this.deleteStep('proposals', row.id)),
+    ])
   }
 
   schedule(id: string): ScheduleRecord | undefined { return this.reminders.get(id) }
@@ -901,35 +960,14 @@ export class DotStore {
     const domain = this.domain
     const op = this.tail.then(async () => {
       if (domain) await this.durable(() => domain.table('recipes').delete(id))
-      for (const proposal of this.recipeProposalRows.values()) {
-        if (proposal.recipeId !== id) continue
-        this.recipeProposalRows.delete(proposal.id)
-        if (domain) await this.durable(() => domain.table('recipe_proposals').delete(proposal.id))
+      for (const proposal of this.proposalRows.values()) {
+        if (proposal.target.kind !== 'recipe' || proposal.target.recipeId !== id) continue
+        this.proposalRows.delete(proposal.id)
+        if (domain) await this.durable(() => domain.table('proposals').delete(proposal.id))
       }
     })
     this.tail = op.catch(() => undefined)
     return op.then(() => true)
-  }
-
-  get recipeProposals(): readonly RecipeProposal[] {
-    return [...this.recipeProposalRows.values()].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
-  }
-
-  recipeProposalsFor(recipeId: string): readonly RecipeProposal[] {
-    return this.recipeProposals.filter(row => row.recipeId === recipeId)
-  }
-
-  /** At most one pending proposal per recipe: the human decides one at a time. */
-  pendingRecipeProposal(recipeId: string): RecipeProposal | undefined {
-    return this.recipeProposals.find(row => row.recipeId === recipeId && row.status === 'pending')
-  }
-
-  recipeProposal(id: string): RecipeProposal | undefined { return this.recipeProposalRows.get(id) }
-
-  putRecipeProposal(record: RecipeProposal): Promise<void> {
-    this.recipeProposalRows.set(record.id, record)
-    this.changed()
-    return this.write('recipe_proposals', record.id, record)
   }
 
   workLedger() { return projectWorkLedger(this.work) }
@@ -956,12 +994,6 @@ export class DotStore {
         const recipe = row.recipe ? this.recipe(row.recipe) : undefined
         return recipe ? { ...row, recipeName: recipe.name } : row
       }),
-      ...(this.recipeProposalRows.size > 0 ? {
-        recipeProposals: this.recipeProposals.filter(row => row.status === 'pending').map(row => ({
-          id: row.id, recipeId: row.recipeId, recipeName: this.recipeRows.get(row.recipeId)?.name ?? row.recipeId,
-          kind: row.kind, createdAt: row.createdAt,
-        })),
-      } : {}),
     }
   }
 

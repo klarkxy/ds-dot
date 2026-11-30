@@ -206,8 +206,8 @@ function panelHarness(apiOverrides: Record<string, unknown>, settings: DotSettin
   const api = {
     models: async () => ({ groups: [] }),
     settings: async () => settings,
-    settingProposals: async () => [],
-    decideSetting: async () => 'ok',
+    proposals: async () => [],
+    decideProposal: async () => 'ok',
     setSettings: async (patch: Partial<DotSettings>) => { saves.push(patch); return { ...settings, ...patch } as DotSettings },
     ...apiOverrides,
   }
@@ -253,8 +253,8 @@ describe('task permission options in the settings view', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => DEFAULT_SETTINGS,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async () => DEFAULT_SETTINGS,
       taskPermissionOptions: async () => { reads += 1; return { options: [...options] } },
     }
@@ -283,8 +283,8 @@ describe('task model picker', () => {
   const api = (saves: unknown[], settings: DotSettings) => ({
     models: async () => ({ groups: [{ id: 'p1', name: 'P1', models: [{ id: 'm1', name: 'm1' }, { id: 'm2', name: 'm2' }] }, { id: 'p2', name: 'P2', models: [{ id: 'n1', name: 'n1' }] }] }),
     settings: async () => settings,
-    settingProposals: async () => [],
-    decideSetting: async () => 'ok',
+    proposals: async () => [],
+    decideProposal: async () => 'ok',
     setSettings: async (patch: Partial<DotSettings>) => { saves.push(patch); return { ...settings, ...patch } as DotSettings },
   })
 
@@ -336,8 +336,8 @@ describe('capabilities page', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => DEFAULT_SETTINGS,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async () => DEFAULT_SETTINGS,
       capabilities: async () => catalog,
     }
@@ -363,8 +363,8 @@ describe('capabilities page', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => DEFAULT_SETTINGS,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async () => DEFAULT_SETTINGS,
       capabilities: () => new Promise<typeof catalog>(resolve => { resolveView = resolve }),
     }
@@ -422,8 +422,8 @@ describe('capabilities page', () => {
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => DEFAULT_SETTINGS,
-      settingProposals: async () => [],
-      decideSetting: async () => 'ok',
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
       setSettings: async () => DEFAULT_SETTINGS,
       capabilities: async () => withUnknown,
     }

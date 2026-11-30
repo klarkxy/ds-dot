@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type CapabilityGroupView, type DotSettings } from './contracts.ts'
 import { parseSettings, patchSettings, CAPABILITY_GRANTS_MAX } from './settings.ts'
-import { buildCatalog, capabilitiesSignature, DotCapabilities, hostScheduleTargetsDot, installToolAttribution, isTaskOnlySelector, mcpServerOf, resolveGrants, SCOPED_COPY, TASK_ONLY_TOOLS, type CapabilityPluginManager, type CapabilityTools, type CapabilityToolDef } from './capabilities.ts'
+import { buildCatalog, capabilitiesSignature, DotCapabilities, hostScheduleTargetsDot, installToolAttribution, isTaskOnlySelector, mcpServerOf, resolveGrants, SCOPED_COPY, TASK_ONLY_TOOLS, type CapabilityInstallResult, type CapabilityPluginManager, type CapabilityTools, type CapabilityToolDef } from './capabilities.ts'
 import { sharedAttribution } from './attribution.ts'
 import { reasonBeforeDelivery } from './segments.ts'
 import { gateToolExecution } from './tool-scope.ts'
@@ -967,12 +967,12 @@ describe('service-level capability gate', () => {
     await expect(service.proposeCapability({ selector: 'tool:web_search', grant: 'auto', reason: 'why' })).rejects.toThrow(/locked/)
     const prefixMessage = await service.proposeCapability({ selector: 'prefix:team', grant: 'ask', reason: 'cluster' })
     expect(prefixMessage).toContain('Proposal')
-    await service.selfSettings.decide(store.settingProposals.at(-1)!.id, true)
+    await service.decideProposal(store.pendingProposals[0]!.id, true)
     const message = await service.proposeCapability({ selector: 'tool:extra_tool', grant: 'ask', reason: 'I need it' })
     expect(message).toContain('Proposal')
-    const proposal = store.settingProposals.at(-1)
-    expect(proposal?.field).toBe('capabilities')
-    const decided = await service.selfSettings.decide(proposal!.id, true)
+    const proposal = store.pendingProposals[0]
+    expect(proposal?.target).toMatchObject({ kind: 'setting', field: 'capabilities' })
+    const decided = await service.decideProposal(proposal!.id, true)
     expect(decided).toContain('Approved')
     expect(store.settings.capabilities.grants).toEqual({ 'prefix:team': 'ask', 'tool:extra_tool': 'ask' })
     // Approving runs the real settingsChanged(): an untouched segment re-applies
@@ -999,13 +999,13 @@ describe('service-level capability gate', () => {
     await apply()
     const text = await service.listCapabilities()
     expect(text).toContain('task-only')
-    const before = store.settingProposals.length
+    const before = store.proposals.length
     await expect(service.proposeCapability({ selector: 'tool:bash', grant: 'auto', reason: 'run shell' }))
       .rejects.toMatchObject({ code: 'dot/invalid', message: expect.stringContaining('task runs') })
-    expect(store.settingProposals).toHaveLength(before)
+    expect(store.proposals).toHaveLength(before)
     // An ordinary selector still queues the proposal unchanged.
     await service.proposeCapability({ selector: 'prefix:team', grant: 'auto', reason: 'cluster' })
-    expect(store.settingProposals.at(-1)?.reason).toBe('cluster')
+    expect(store.proposals.at(-1)?.reason).toBe('cluster')
   })
 
   it('lists a task-only tool as grant=off even when a parent group grant is auto', async () => {
@@ -1027,12 +1027,12 @@ describe('service-level capability gate', () => {
     caps.owners.set('plugin_manager', { entryId: 'e1' })
     await store0(service)
     await apply()
-    const before = store.settingProposals.length
+    const before = store.proposals.length
     await expect(service.proposeCapability({ selector: 'builtin:plugin-manager', grant: 'auto', reason: 'manage plugins' }))
       .rejects.toMatchObject({ code: 'dot/invalid', message: expect.stringContaining('task runs') })
     await expect(service.proposeCapability({ selector: 'plugin:p', grant: 'ask', reason: 'bundle' }))
       .rejects.toMatchObject({ code: 'dot/invalid', message: expect.stringContaining('task runs') })
-    expect(store.settingProposals).toHaveLength(before)
+    expect(store.proposals).toHaveLength(before)
   })
 
   it('keeps task-only tools out of the applied set under tool/prefix/builtin/plugin grants', async () => {
@@ -1146,51 +1146,95 @@ describe('propose_install', () => {
     const { store, service, notes } = harness(pm({ installBundle: async (spec, options) => { installs.push({ spec, options }); return { changed: true, application: 'applied', bundle: 'dsh-x', version: '1.2.3' } } }))
     await store.beginSegment({ sessionId: 'dot-1', startedAt: 1, persona: '' })
     const message = await service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'I need x' })
-    expect(message).toContain('waiting')
-    const request = service.pending.list().find(row => row.kind === 'approval')
-    expect(request?.humanRequired).toBe(true)
-    expect(request?.subject).toBe('dsh-x@1.2.3')
-    const card = store.cards.find(row => row.approvalId === request!.id)
-    expect(card?.callId).toBe(`install:${request!.id}`)
-    expect(() => service.answer(request!.id, { kind: 'approval', allow: true })).toThrow(/human/)
+    expect(message).toContain('waits')
+    const proposal = store.proposals.find(row => row.target.kind === 'install')!
+    expect(proposal.status).toBe('pending')
+    expect(service.pending.list().filter(row => row.kind === 'approval')).toHaveLength(0)
+    const card = store.cards.find(row => row.proposalId === proposal.id)
+    expect(card?.callId).toBe(`proposal:${proposal.id}`)
     await service.answerCard(card!.id, 'approval', { confirmed: true })
     await tick()
     expect(installs).toHaveLength(1)
     expect(installs[0]!.spec).toBe('dsh-x@1.2.3')
     expect(installs[0]!.options?.expected).toEqual({ name: 'dsh-x', version: '1.2.3' })
-    expect(installs[0]!.options?.requestId).toBe(request!.id)
+    expect(installs[0]!.options?.requestId).toBe(proposal.id)
     expect(installs[0]!.options?.enabled).toBe(true)
     expect(notes.some(text => text.includes('Installed dsh-x@1.2.3'))).toBe(true)
   })
 
-  it('keeps two parallel install proposals answerable until each settles', async () => {
-    const { store, service, notes } = harness(pm())
+  it('keeps every install proposal card live until its own proposal is decided', async () => {
+    const { store, service, notes } = harness(pm({ installBundle: async () => ({ changed: true, application: 'applied' as const, bundle: 'dsh-y', version: '2.0.0' }) }))
     await store.beginSegment({ sessionId: 'dot-1', startedAt: 1, persona: '' })
     await service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'need x' })
     await service.proposeInstall({ spec: 'dsh-y', version: '2.0.0', reason: 'need y' })
-    const cards = store.cards.filter(row => row.callId.startsWith('install:'))
+    await service.presentCard({ title: 'ordinary', interactive: true, view: { type: 'confirm', id: 'ok' } }, 'ordinary:1')
+    const cards = store.cards.filter(row => row.proposalId !== undefined)
     expect(cards).toHaveLength(2)
-    // The second proposal's card must not expire the first one.
-    expect(cards.every(card => card.keepAlive === true && !card.expired)).toBe(true)
+    expect(cards.map(row => row.expired)).toEqual([false, false])
+    const first = store.proposals.find(row => row.target.kind === 'install' && row.target.name === 'dsh-x')!
+    await service.decideProposal(first.id, false)
+    expect(notes.some(text => text.includes('declined installing dsh-x@1.2.3'))).toBe(true)
+    expect(store.cards.find(row => row.id === cards[0]!.id)?.expired).toBe(true)
+    expect(store.cards.find(row => row.id === cards[1]!.id)?.expired).toBe(false)
+    await service.answerCard(cards[1]!.id, 'approval', { confirmed: true })
+    await tick()
+    expect(notes.some(text => text.includes('Installed dsh-y@2.0.0'))).toBe(true)
+  })
 
-    await service.answerCard(cards[1]!.id, 'approval', { confirmed: false })
-    await tick()
-    expect(notes.some(text => text.includes('declined'))).toBe(true)
-    expect(store.cards.find(row => row.id === cards[0]!.id)?.expired).toBe(false)
-    await service.answerCard(cards[0]!.id, 'approval', { confirmed: true })
-    await tick()
-    expect(notes.some(text => text.includes('Installed dsh-x@1.2.3'))).toBe(true)
+  it('runs installBundle outside the serial lane and rejects a concurrent decision', async () => {
+    let release!: (result: CapabilityInstallResult) => void
+    let started!: () => void
+    const gate = new Promise<CapabilityInstallResult>(resolve => { release = resolve })
+    const installStarted = new Promise<void>(resolve => { started = resolve })
+    const { store, service } = harness(pm({ installBundle: async () => { started(); return gate } }))
+    await store.beginSegment({ sessionId: 'dot-1', startedAt: 1, persona: '' })
+    await service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'need x' })
+    const proposal = store.proposals.find(row => row.target.kind === 'install')!
+    const card = store.cards.find(row => row.proposalId === proposal.id)!
+    const quiet = () => (service as unknown as { updates: { deps: { isQuiet(): boolean } } }).updates.deps.isQuiet()
+    expect(quiet()).toBe(true)
+    const decision = service.decideProposal(proposal.id, true)
+    await installStarted
+    expect(service.proposalViews().find(row => row.id === proposal.id)).toMatchObject({ installing: true })
+    expect(store.cards.find(row => row.id === card.id)?.expired).toBe(false)
+    expect(quiet()).toBe(false)
+    await expect(service.serialSettings(async () => 'free')).resolves.toBe('free')
+    await expect(service.decideProposal(proposal.id, true)).rejects.toThrow(/already being installed/)
+    await expect(service.answerCard(card.id, 'approval', { confirmed: true })).rejects.toThrow(/already being installed/)
+    expect(store.cards.find(row => row.id === card.id)?.answer).toBeUndefined()
+    release({ changed: true, application: 'applied', bundle: 'dsh-x', version: '1.2.3' })
+    await expect(decision).resolves.toContain('Installed dsh-x@1.2.3')
+    expect(store.proposal(proposal.id)).toMatchObject({ status: 'approved' })
+    expect(service.proposalViews().some(row => row.id === proposal.id)).toBe(false)
+    expect((service as unknown as { installingProposals: ReadonlySet<string> }).installingProposals.has(proposal.id)).toBe(false)
+    expect(store.cards.find(row => row.id === card.id)?.expired).toBe(true)
+  })
+
+  it('keeps a pending proposal card across reconcile while expiring a decided one', async () => {
+    const { store, service } = harness(pm())
+    await store.beginSegment({ sessionId: 'dot-1', startedAt: 1, persona: '' })
+    await service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'need x' })
+    await service.proposeInstall({ spec: 'dsh-y', version: '2.0.0', reason: 'need y' })
+    const pending = store.proposals.find(row => row.target.kind === 'install' && row.target.name === 'dsh-x')!
+    const decided = store.proposals.find(row => row.target.kind === 'install' && row.target.name === 'dsh-y')!
+    await store.putProposal({ ...decided, status: 'declined', decidedAt: 2 })
+    const pendingCard = store.cards.find(row => row.proposalId === pending.id)!
+    const decidedCard = store.cards.find(row => row.proposalId === decided.id)!
+    const options = (service as unknown as { options: ConstructorParameters<typeof DotService>[0] }).options
+    const restarted = new DotService({ ...options, store })
+    await restarted.reconcile()
+    expect(store.cards.find(row => row.id === pendingCard.id)?.expired).toBe(false)
+    expect(store.cards.find(row => row.id === decidedCard.id)?.expired).toBe(true)
   })
 
   it('delivers the install outcome to the host with the proposal id in the text', async () => {
     const settle = async (h: ReturnType<typeof harness>, approve: boolean) => {
       await h.service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'need x' })
-      const request = h.service.pending.list().find(row => row.kind === 'approval')!
-      const card = h.store.cards.find(row => row.approvalId === request.id)!
+      const card = h.store.cards.find(row => row.proposalId !== undefined)!
       await h.service.answerCard(card.id, 'approval', { confirmed: approve })
       await tick()
       await h.service.flushNotices()
-      return request.id
+      return card.proposalId!
     }
 
     const ok = harness(pm())
@@ -1225,7 +1269,7 @@ describe('propose_install', () => {
     const message = await service.proposeInstall({ spec: '@deepseek-ai/dsh-x', reason: 'need official x' })
     expect(message).toContain('@deepseek-ai/dsh-x@0.2.2-rc.5')
     expect(inspected).toHaveLength(0)
-    const card = store.cards.find(row => row.callId.startsWith('install:'))
+    const card = store.cards.find(row => row.proposalId !== undefined)
     await service.answerCard(card!.id, 'approval', { confirmed: true })
     await tick()
     expect(installs).toHaveLength(1)
@@ -1240,7 +1284,7 @@ describe('propose_install', () => {
     await store0(service)
     await expect(service.proposeInstall({ spec: 'dsh-x', version: '1.0.0', reason: 'r' })).rejects.toThrow(/2\.0\.0/)
     const message = await service.proposeInstall({ spec: 'dsh-x', version: '2.0.0', reason: 'r' })
-    expect(message).toContain('waiting')
+    expect(message).toContain('waits')
   })
 
   it('notifies a decline and reports install failures without installing on reject', async () => {
@@ -1248,7 +1292,7 @@ describe('propose_install', () => {
     const { store, service, notes } = harness(pm({ installBundle: async (spec) => { installs.push(spec); return { changed: true, application: 'applied' } } }))
     await store.beginSegment({ sessionId: 'dot-1', startedAt: 1, persona: '' })
     await service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'r' })
-    const card = store.cards.find(row => row.callId.startsWith('install:'))
+    const card = store.cards.find(row => row.proposalId !== undefined)
     await service.answerCard(card!.id, 'approval', { confirmed: false })
     await tick()
     expect(installs).toHaveLength(0)
@@ -1260,17 +1304,52 @@ describe('propose_install', () => {
     const { store, service, notes } = harness(pm({ installBundle: async (spec) => { installs.push(spec); return { changed: false, application: 'failed', error: { code: 'incompatible-version', diagnostic: 'needs newer dsh' } } } }))
     await store.beginSegment({ sessionId: 'dot-1', startedAt: 1, persona: '' })
     await service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'r' })
-    const card = store.cards.find(row => row.callId.startsWith('install:'))
+    const card = store.cards.find(row => row.proposalId !== undefined)
     await service.answerCard(card!.id, 'approval', { confirmed: true })
     await tick()
     expect(installs).toHaveLength(1)
     expect(notes.some(text => text.includes('incompatible-version'))).toBe(true)
 
-    // A fresh service over the same store has no pending request: the card cannot install anything.
-    const { service: restarted } = harness(pm({ installBundle: async (spec) => { installs.push(spec); return { changed: true, application: 'applied' } } }))
-    await expect(restarted.answerCard(card!.id, 'approval', { confirmed: true })).rejects.toThrow()
+    expect(store.proposal(card!.proposalId!)).toMatchObject({ status: 'failed', outcome: expect.stringContaining('incompatible-version') })
+
+    // A fresh service over the same store still reads the durable proposal. A
+    // new pending proposal can be decided after restart; this one is already failed.
+    const options = (service as unknown as { options: ConstructorParameters<typeof DotService>[0] }).options
+    const restarted = new DotService({ ...options, store })
+    expect(restarted.store.proposal(card!.proposalId!)).toMatchObject({ status: 'failed' })
+    await expect(restarted.decideProposal(card!.proposalId!, true)).rejects.toThrow(/already failed/)
     await tick()
     expect(installs).toHaveLength(1)
+  })
+  it('survives a service restart as a pending row and approves through decideProposal', async () => {
+    const installs: { spec: string; options?: { requestId?: string } }[] = []
+    const { store, service, notes } = harness(pm({ installBundle: async (spec, options) => { installs.push({ spec, options }); return { changed: true, application: 'applied', bundle: 'dsh-x', version: '1.2.3' } } }))
+    await store.beginSegment({ sessionId: 'dot-1', startedAt: 1, persona: '' })
+    await service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'need x' })
+    const proposal = store.proposals.find(row => row.target.kind === 'install')!
+    const options = (service as unknown as { options: ConstructorParameters<typeof DotService>[0] }).options
+    const restarted = new DotService({ ...options, store })
+    const original = restarted.notify.bind(restarted)
+    restarted.notify = (notice, urgent) => { notes.push(notice.text); original(notice, urgent) }
+    expect(restarted.proposalViews().map(row => row.id)).toContain(proposal.id)
+    await restarted.decideProposal(proposal.id, true)
+    expect(installs).toHaveLength(1)
+    expect(installs[0]!.options?.requestId).toBe(proposal.id)
+    expect(store.proposal(proposal.id)).toMatchObject({ status: 'approved', outcome: 'Installed dsh-x@1.2.3' })
+    expect(notes.some(text => text.includes('Installed dsh-x@1.2.3'))).toBe(true)
+  })
+
+  it('refuses a duplicate pending package and expires the card when the drawer decides', async () => {
+    const { store, service } = harness(pm())
+    await store.beginSegment({ sessionId: 'dot-1', startedAt: 1, persona: '' })
+    await service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'need x' })
+    await expect(service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'again' })).rejects.toMatchObject({ code: 'dot/proposal-exists' })
+    const proposal = store.proposals.find(row => row.target.kind === 'install')!
+    const card = store.cards.find(row => row.proposalId === proposal.id)!
+    expect(card.expired).toBe(false)
+    await service.decideProposal(proposal.id, false)
+    expect(store.proposal(proposal.id)).toMatchObject({ status: 'declined' })
+    expect(store.cards.find(row => row.id === card.id)?.expired).toBe(true)
   })
 })
 
@@ -1286,6 +1365,17 @@ describe('capability card ordering', () => {
     const rows = feed.snapshot()!.items.filter(item => item.kind === 'view')
     expect(rows.map(row => row.key)).toEqual(['capability:b', 'capability:a', 'capability:c'])
     expect(rows.map(row => row.at)).toEqual([100, 200, Number.MAX_SAFE_INTEGER])
+  })
+
+  it('places a proposal card row in the feed', async () => {
+    const store = new DotStore(undefined)
+    await store.addCard({ id: 'c1', number: 1, sessionId: 's1', callId: 'proposal:inst-xxx', proposalId: 'inst-xxx', title: 't', view: { type: 'stack', children: [] }, expired: false, shownAt: 100 })
+    const host = { isRunning: () => false, dotEvents: () => [], readEvents: async () => [] }
+    const feed = new ChatFeed(host as never, store)
+    feed.attach('s1')
+    const row = feed.snapshot()!.items.find(item => item.key === 'proposal:inst-xxx')
+    expect(row).toMatchObject({ kind: 'view', at: 100 })
+    expect(row?.kind === 'view' ? row.presentation?.viewId : undefined).toBe('c1')
   })
 
   it('keeps an answered segment-1 card row, with its answer, after the feed moves to segment 2', async () => {

@@ -152,7 +152,7 @@ describe('RecipesView', () => {
 })
 
 describe('RecipesView proposals', () => {
-  const decideApi = (decide: ChatApi['recipeProposalDecide']) => ({ recipeProposalDecide: decide } as unknown as ChatApi)
+  const decideApi = (decide: ChatApi['decideProposal']) => ({ decideProposal: decide } as unknown as ChatApi)
 
   it('renders a pending detector restore proposal and approves in two clicks', async () => {
     const calls: { id: string; allow: boolean }[] = []

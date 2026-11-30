@@ -39,7 +39,7 @@ import { approvalDisplay, parseNotice } from './chat-format.ts'
 import { cardText } from './cards.ts'
 import { NoticeBatcher, formatNotices, formatNoticeDisplay, realTimer, type Notice, type Timer } from './batcher.ts'
 import { ZERO_USAGE, addUsage, combineUsage, netSegmentUsage, totalUsage, usageFromEvents } from './context.ts'
-import { PRESET_ID, TOOL, type AttentionView, type BoardView, type DotContextSections, type DotContextUsage, type DotContextView, type FactoryResetPreview, type FactoryResetResult, type InboxEventInput, type InboxRecord, type InboxSubmitResult, type KeepaliveInfo, type KnowledgeView, type ModelChoice, type PendingKind, type PendingQuestionItem, type RecipeBody, type RecipeProposal, type RecipeProposalView, type RecipeRecord, type ReflectionRun, type RolloverReason, type RuleConfig, type TaskPermission, type TrajectoryView, type WatchdogAnnotation, type WatchdogDiagnosticsView } from './contracts.ts'
+import { PRESET_ID, TOOL, type AttentionView, type BoardView, type DotContextSections, type DotContextUsage, type DotContextView, type FactoryResetPreview, type FactoryResetResult, type InboxEventInput, type InboxRecord, type InboxSubmitResult, type KeepaliveInfo, type KnowledgeView, type ModelChoice, type PendingKind, type PendingQuestionItem, type Proposal, type ProposalView, type RecipeBody, type RecipeProposalPatch, type RecipeProposalView, type RecipeRecord, type ReflectionRun, type RolloverReason, type RuleConfig, type TaskPermission, type TrajectoryView, type WatchdogAnnotation, type WatchdogDiagnosticsView } from './contracts.ts'
 import { SUMMARY_INSTRUCTION, SUMMARY_MAX_TOKENS, buildHandoff, type Handoff } from './handoff.ts'
 import { READ_ROWS_DEFAULT, READ_ROWS_MAX, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX, SEARCH_SESSIONS_MAX, formatRead, formatSearch, historyRows, queryTerms, searchRows, windowRows, type SessionHits } from './history.ts'
 import { InboxLedger, fenceUntrusted, inboxNotice, memoryInboxTable } from './inbox.ts'
@@ -78,7 +78,7 @@ import type { RawEvent } from './chat.ts'
 import { coreSettingsSnapshot, sameCoreSettings, type DotCoreSettingsSnapshot } from './core-settings.ts'
 import { settingsUpdateBlock, SelfSettings } from './self-settings.ts'
 import { approvalCardCopy, copyLocale, t, type CopyLocale } from './i18n/index.ts'
-import { HOST_SCHEDULE_MUTATORS, hostScheduleTargetsDot, isTaskOnlySelector, TASK_ONLY_TOOLS, type DotCapabilities } from './capabilities.ts'
+import { HOST_SCHEDULE_MUTATORS, hostScheduleTargetsDot, isTaskOnlySelector, TASK_ONLY_TOOLS, type CapabilityPluginManager, type DotCapabilities } from './capabilities.ts'
 import type { CapabilityCatalogView, CapabilityGrant, CapabilityGroupView, DotMcpListView, DotMcpServerView } from './contracts.ts'
 import { dotOwnedCredentialRefs, mcpCredentialRefs } from './contracts.ts'
 import { MCP_CATALOG } from './mcp-catalog.ts'
@@ -259,8 +259,8 @@ export class DotService {
   private acknowledgedCoreSettings?: DotCoreSettingsSnapshot
   private pendingSettingsUpdate?: PendingSettingsUpdate
   private readonly retryingCardNotifications = new Set<string>()
-  /** Install proposals waiting on the human; in-memory only — a restart never resumes one. */
-  private readonly pendingInstalls = new Map<string, { name: string; version: string; spec: string; reason: string; cardId?: string }>()
+  /** Install approvals currently downloading outside the serial lane. */
+  private readonly installingProposals = new Set<string>()
   /** Open capability asks, so a settings change that revokes the grant settles them before the human answers. */
   private readonly openCapabilityAsks = new Map<string, { readonly chain: readonly string[]; readonly withdraw: () => void }>()
   /** Uploaded files not yet consumed by a sent chat message; insertion order is age order. */
@@ -402,6 +402,7 @@ export class DotService {
           && !workBusy
           && this.quietWaits.activeSessionIds().length === 0
           && !this.reflection.running
+          && this.installingProposals.size === 0
           && this.selfDeployPending === 0
       },
       now: this.now,
@@ -1213,9 +1214,9 @@ export class DotService {
   }
 
   /**
-   * Queue a plugin installation for human approval. The call returns at once;
-   * the human-only card's answer settles the pending request and settleInstall
-   * runs the install (or reports the decline) through the notice channel.
+   * Persist a plugin installation proposal for human approval. The card is a
+   * review shortcut; the durable row survives restarts and stays reviewable in
+   * Settings > Proposed changes.
    */
   async proposeInstall(input: { readonly spec: string; readonly version?: string; readonly reason: string }): Promise<string> {
     const pm = this.options.capabilities?.pluginManager()
@@ -1225,6 +1226,7 @@ export class DotService {
     if (!NPM_NAME.test(name)) throw new DotError('dot/invalid', `${name || 'spec'} is not an npm package name`)
     const sessionId = this.store.dotSessionId
     if (!sessionId) throw new DotError('dot/invalid', 'dot has no session yet')
+    if (this.store.pendingProposalWhere(row => row.target.kind === 'install' && row.target.name === name)) throw new DotError('dot/proposal-exists', `an install proposal for ${name} already waits for the human`)
     let bundles
     try { bundles = await pm.listBundles() } catch (error) { throw new DotError('dot/unavailable', `cannot check installed bundles: ${messageOf(error)}`) }
     const existing = bundles.find(bundle => bundle.name === name)
@@ -1252,61 +1254,124 @@ export class DotService {
       if (inspection.bundle === false) throw new DotError('dot/invalid', `${spec} declares no dsh bundle`)
       description = inspection.status === 'accepted' ? inspection.description : undefined
     }
-    const opened = this.pending.open({ kind: 'approval', sessionId, subject: `${name}@${version}`, detail: input.reason, humanRequired: true })
-    const meta: { name: string; version: string; spec: string; reason: string; cardId?: string } = { name, version, spec, reason: input.reason }
-    this.pendingInstalls.set(opened.id, meta)
-    try {
-      await this.saveApprovalDetail({ requestId: opened.id, sessionId, toolName: `${TOOL.capabilities}:propose_install`, reason: input.reason, arguments: `${name}@${version}` })
-      const copy = approvalCardCopy(this.locale)
-      const presentation = await this.cards.present({ title: t(this.locale, 'sCapInstallTitle'), interactive: true, view: { type: 'stack', children: [
-        { type: 'text', text: `${t(this.locale, 'sCapInstallTitle')} ${opened.id}\n${copy.request}: ${name}@${version}${description ? `\n${clip(description, 600)}` : ''}\n${input.reason}` },
-        { type: 'confirm', id: 'approval', confirmLabel: copy.approve, cancelLabel: copy.deny },
-      ] } }, `install:${opened.id}`, opened.id)
-      meta.cardId = presentation.viewId
-    } catch (error) {
-      this.pendingInstalls.delete(opened.id)
-      opened.withdraw()
-      throw error
+    let id = ''
+    do { id = `inst-${randomUUID().slice(0, 6)}` } while (this.store.proposal(id))
+    const proposal: Proposal = {
+      id,
+      source: 'dot',
+      target: { kind: 'install', name, version, spec, ...(description !== undefined ? { description } : {}) },
+      before: null,
+      after: `${name}@${version}`,
+      reason: input.reason,
+      status: 'pending',
+      createdAt: this.now(),
     }
-    void opened.settled.then(answer => this.settleInstall(opened.id, answer))
-    return `Install proposal ${opened.id} for ${name}@${version} is waiting for the human in dot's panel. Nothing installs until they approve; you will be told the outcome.`
+    await this.store.putProposal(proposal)
+    try {
+      const copy = approvalCardCopy(this.locale)
+      await this.cards.present({ title: t(this.locale, 'sCapInstallTitle'), interactive: true, view: { type: 'stack', children: [
+        { type: 'text', text: `${t(this.locale, 'sCapInstallTitle')} ${id}\n${copy.request}: ${name}@${version}${description ? `\n${clip(description, 600)}` : ''}\n${input.reason}` },
+        { type: 'confirm', id: 'approval', confirmLabel: copy.approve, cancelLabel: copy.deny },
+      ] } }, `proposal:${id}`, undefined, { proposalId: id })
+    } catch (error) {
+      this.options.log?.(`dsh-dot: install proposal card was not presented: ${messageOf(error)}`)
+    }
+    return `Install proposal ${id} for ${name}@${version} waits for the human in dot's panel (the card or Settings > Proposed changes). It survives restarts; nothing installs until they approve, and you will be told the outcome.`
   }
 
-  /** Runs only on a live pending request's settlement — never after a restart. */
-  private async settleInstall(requestId: string, answer: PendingAnswer | undefined): Promise<void> {
-    const meta = this.pendingInstalls.get(requestId)
-    if (!meta) return
-    this.pendingInstalls.delete(requestId)
-    const { name, version, spec } = meta
-    if (answer === undefined) {
-      if (meta.cardId !== undefined) await this.store.expireCard(meta.cardId).catch(error => this.options.log?.(`dsh-dot: install card expiry was not saved: ${messageOf(error)}`))
-      return
+  /** Expire review cards bound to a decided proposal; expiry is best-effort. */
+  private async expireProposalCards(id: string): Promise<void> {
+    for (const card of this.store.cards) {
+      if (card.proposalId !== id || card.expired || card.answer) continue
+      await this.store.expireCard(card.id).catch(error => this.options.log?.(`dsh-dot: proposal card expiry was not saved: ${messageOf(error)}`))
     }
+  }
+
+  /** The single human-decision entry point for setting, recipe and install proposals. */
+  async decideProposal(id: string, allow: boolean): Promise<string> {
+    return this.track(async () => {
+      let installApproval: { readonly proposal: Proposal; readonly pm: CapabilityPluginManager; readonly decidedAt: number } | undefined
+      const decision = await this.serial(async () => {
+        try {
+          const proposal = this.store.proposal(id)
+          if (!proposal) throw new DotError('dot/unknown-proposal', `unknown proposal ${id || '(missing id)'}`)
+          if (proposal.status !== 'pending') throw new DotError('dot/invalid', `proposal ${id} is already ${proposal.status}`)
+          if (proposal.target.kind === 'setting') return await this.selfSettings.decideNow(proposal, allow)
+          if (proposal.target.kind === 'recipe') return { message: await this.decideRecipeProposalNow(proposal, allow), changed: false }
+          if (this.installingProposals.has(id)) throw new DotError('dot/invalid', `proposal ${id} is already being installed`)
+          if (!allow) return { message: await this.decideInstallProposalNow(proposal, false), changed: false }
+          const pm = this.options.capabilities?.pluginManager()
+          if (typeof pm?.installBundle !== 'function') return { message: await this.decideInstallProposalNow(proposal, true), changed: false }
+          this.installingProposals.add(id)
+          installApproval = { proposal, pm, decidedAt: this.now() }
+          return { message: '', changed: false }
+        } finally {
+          const current = this.store.proposal(id)
+          if (current && current.status !== 'pending') await this.expireProposalCards(id)
+        }
+      })
+      if (installApproval) return await this.finishInstallProposalNow(installApproval.proposal, installApproval.pm, installApproval.decidedAt)
+      if (decision.changed) await this.settingsChanged()
+      return decision.message
+    })
+  }
+
+  /** Decline an install proposal, or fail it immediately when this host has no installer. */
+  private async decideInstallProposalNow(proposal: Proposal, allow: boolean): Promise<string> {
+    if (proposal.target.kind !== 'install') throw new DotError('dot/invalid', `proposal ${proposal.id} is not an install proposal`)
+    const { name, version } = proposal.target
     const sessionId = this.store.dotSessionId
-    if (!sessionId) return
-    // The proposal id rides in the text: a notice keyed by requestId would be
-    // dropped with the just-settled pending request instead of reaching dot.
-    if (!(answer.kind === 'approval' && answer.allow === true)) {
-      this.notify({ sessionId, kind: 'turn-end', text: `Install proposal ${requestId}: the human declined installing ${name}@${version}.`, at: this.now() }, true)
-      return
+    const decidedAt = this.now()
+    const notice = (text: string) => {
+      if (sessionId) this.notify({ sessionId, kind: 'turn-end', text, at: this.now() }, true)
     }
-    const pm = this.options.capabilities?.pluginManager()
-    if (typeof pm?.installBundle !== 'function') {
-      this.notify({ sessionId, kind: 'turn-end', text: `Install proposal ${requestId}: approved install of ${name}@${version} cannot run: this host cannot install plugins.`, at: this.now() }, true)
-      return
+    if (!allow) {
+      await this.store.putProposal({ ...proposal, status: 'declined', decidedAt })
+      const text = `Install proposal ${proposal.id}: the human declined installing ${name}@${version}.`
+      notice(text)
+      return text
     }
-    let text: string
+    const outcome = 'this host cannot install plugins'
+    await this.store.putProposal({ ...proposal, status: 'failed', decidedAt, outcome })
+    const text = `Install proposal ${proposal.id}: approved install of ${name}@${version} cannot run: this host cannot install plugins.`
+    notice(text)
+    return text
+  }
+
+  /** Run the install download outside the serial lane, then persist and publish its outcome. */
+  private async finishInstallProposalNow(proposal: Proposal, pm: CapabilityPluginManager, decidedAt: number): Promise<string> {
+    if (proposal.target.kind !== 'install') throw new DotError('dot/invalid', `proposal ${proposal.id} is not an install proposal`)
+    const { name, version, spec } = proposal.target
     try {
-      const result = await pm.installBundle(spec, { enabled: true, expected: { name, version }, requestId })
-      if (result.error !== undefined || result.application === 'failed' || result.application === 'cancelled' || result.changed !== true) {
-        text = `Install proposal ${requestId}: the human approved installing ${name}@${version}, but the install failed: ${result.error?.code ?? result.application}${result.error?.diagnostic ? ` — ${clip(result.error.diagnostic, 400)}` : ''}`
-      } else {
-        text = `Install proposal ${requestId}: Installed ${result.bundle ?? name}@${result.version ?? version} — the human approved the install. Its tools now appear in dot_capabilities (action=list) and stay off until granted; grants apply from the next segment.`
+      const sessionId = this.store.dotSessionId
+      const notice = (text: string) => {
+        if (sessionId) this.notify({ sessionId, kind: 'turn-end', text, at: this.now() }, true)
       }
-    } catch (error) {
-      text = `Install proposal ${requestId}: the human approved installing ${name}@${version}, but the install failed: ${messageOf(error)}`
+      let text: string
+      let outcome: string
+      let failed = false
+      try {
+        const result = await pm.installBundle!(spec, { enabled: true, expected: { name, version }, requestId: proposal.id })
+        if (result.error !== undefined || result.application === 'failed' || result.application === 'cancelled' || result.changed !== true) {
+          failed = true
+          outcome = `${result.error?.code ?? result.application}${result.error?.diagnostic ? ` — ${clip(result.error.diagnostic, 400)}` : ''}`
+          text = `Install proposal ${proposal.id}: the human approved installing ${name}@${version}, but the install failed: ${outcome}`
+        } else {
+          outcome = `Installed ${result.bundle ?? name}@${result.version ?? version}`
+          text = `Install proposal ${proposal.id}: ${outcome} — the human approved the install. Its tools now appear in dot_capabilities (action=list) and stay off until granted; grants apply from the next segment.`
+        }
+      } catch (error) {
+        failed = true
+        outcome = clip(messageOf(error), 400)
+        text = `Install proposal ${proposal.id}: the human approved installing ${name}@${version}, but the install failed: ${messageOf(error)}`
+      }
+      await this.store.putProposal({ ...proposal, status: failed ? 'failed' : 'approved', decidedAt, outcome })
+      notice(text)
+      await this.expireProposalCards(proposal.id)
+      return text
+    } finally {
+      this.installingProposals.delete(proposal.id)
     }
-    this.notify({ sessionId, kind: 'turn-end', text, at: this.now() }, true)
   }
 
   presentCard(shown: ShownView, callId: string, approvalId?: string) {
@@ -1328,6 +1393,11 @@ export class DotService {
 
   answerCard(id: string, action: string, values: unknown): Promise<{ notificationPending: boolean }> {
     return this.track(() => this.cards.answer(id, action, values, async (card, answer) => {
+      if (card.proposalId) {
+        if (answer.action !== 'approval' || typeof answer.values.confirmed !== 'boolean') throw new DotError('dot/invalid-answer', 'invalid approval decision')
+        await this.decideProposal(card.proposalId, answer.values.confirmed)
+        return false
+      }
       if (card.approvalId) {
         if (answer.action !== 'approval' || typeof answer.values.confirmed !== 'boolean') throw new DotError('dot/invalid-answer', 'invalid approval decision')
         // A capability approval belongs to dot's own session; its answer resolves the waiting call, nothing is spoken into the chat.
@@ -1836,7 +1906,7 @@ export class DotService {
   }
 
   /** The background "needs you" projection the panel-less watcher polls. */
-  attention(): AttentionView { return { items: attentionItems(this.store.cards, this.board()) } }
+  attention(): AttentionView { return { items: attentionItems(this.store.cards, this.board(), this.proposalViews(), this.locale) } }
 
   /** Self-update bookkeeping for the settings panel. */
   updateStatus(): UpdateStatus | undefined { return this.store.updateStatus }
@@ -2002,7 +2072,8 @@ export class DotService {
     const live = new Set(this.pending.list().map(row => row.id))
     for (const card of this.store.cards) {
       if (card.keepAlive !== true || card.answer || card.expired) continue
-      if (card.approvalId !== undefined && live.has(card.approvalId)) continue
+      if (card.proposalId !== undefined && this.store.proposal(card.proposalId)?.status === 'pending') continue
+      if (card.proposalId === undefined && card.approvalId !== undefined && live.has(card.approvalId)) continue
       await this.store.expireCard(card.id).catch(error => this.options.log?.(`dsh-dot: stale approval card expiry was not saved: ${messageOf(error)}`))
     }
     for (const task of this.store.list()) {
@@ -2698,16 +2769,34 @@ export class DotService {
     })
   }
 
+  private pendingRecipeProposal(recipeId: string): Proposal | undefined {
+    return this.store.pendingProposalWhere(row => row.target.kind === 'recipe' && row.target.recipeId === recipeId)
+  }
+
+  private recipeProposalPatch(proposal: Proposal): RecipeProposalPatch | undefined {
+    if (typeof proposal.after !== 'object' || proposal.after === null) return undefined
+    return proposal.after as RecipeProposalPatch
+  }
+
+  private recipeProposalTargetRevision(proposal: Proposal): number | undefined {
+    if (typeof proposal.after !== 'object' || proposal.after === null) return undefined
+    const revision = (proposal.after as { targetRevision?: unknown }).targetRevision
+    return typeof revision === 'number' && Number.isInteger(revision) && revision > 0 ? revision : undefined
+  }
+
   /** The pending proposal as the Recipes view renders it, with the base body for the revise diff. */
   private recipeProposalView(recipe: RecipeRecord): RecipeProposalView | undefined {
-    const proposal = this.store.pendingRecipeProposal(recipe.id)
-    if (!proposal) return undefined
-    const version = recipeVersionAt(recipe, proposal.baseRevision) ?? recipe
+    const proposal = this.pendingRecipeProposal(recipe.id)
+    if (!proposal || proposal.target.kind !== 'recipe') return undefined
+    const target = proposal.target
+    const version = recipeVersionAt(recipe, target.baseRevision) ?? recipe
+    const targetRevision = this.recipeProposalTargetRevision(proposal)
+    const patch = this.recipeProposalPatch(proposal)
     return {
-      id: proposal.id, kind: proposal.kind, origin: proposal.origin,
-      baseRevision: proposal.baseRevision,
-      ...(proposal.targetRevision !== undefined ? { targetRevision: proposal.targetRevision } : {}),
-      ...(proposal.patch ? { patch: proposal.patch } : {}),
+      id: proposal.id, kind: target.action, origin: proposal.source === 'detector' ? 'detector' : 'reflection',
+      baseRevision: target.baseRevision,
+      ...(target.action === 'restore' && targetRevision !== undefined ? { targetRevision } : {}),
+      ...(target.action === 'revise' && patch ? { patch } : {}),
       base: {
         goal: version.goal,
         ...(version.notes !== undefined ? { notes: version.notes } : {}),
@@ -2717,6 +2806,24 @@ export class DotService {
       },
       reason: proposal.reason, createdAt: proposal.createdAt,
     }
+  }
+
+  /** Pending proposals as the panel renders them; recipe rows carry their diff projection. */
+  proposalViews(): readonly ProposalView[] {
+    return this.store.pendingProposals.map(proposal => {
+      const target = proposal.target
+      const row = {
+        ...proposal,
+        ...(this.installingProposals.has(proposal.id) ? { installing: true as const } : {}),
+      }
+      if (target.kind !== 'recipe') return row
+      const recipe = this.store.recipes.find(item => item.id === target.recipeId)
+      return {
+        ...row,
+        recipeName: recipe?.name ?? target.recipeId,
+        ...(recipe ? { recipe: this.recipeProposalView(recipe) } : {}),
+      }
+    })
   }
 
   // ---- task recipes: saved, versioned work orders -----------------------
@@ -2895,26 +3002,35 @@ export class DotService {
     recipe: RecipeRecord
     kind: 'restore' | 'revise'
     targetRevision?: number
-    patch?: RecipeProposal['patch']
+    patch?: RecipeProposalPatch
     reason: string
     origin: 'reflection'
-  }): Promise<RecipeProposal | undefined> {
-    if (this.store.pendingRecipeProposal(input.recipe.id)) return undefined
+  }): Promise<Proposal | undefined> {
+    if (this.pendingRecipeProposal(input.recipe.id)) return undefined
     let id = ''
-    do { id = `rpp-${randomUUID().slice(0, 6)}` } while (this.store.recipeProposal(id))
-    const proposal: RecipeProposal = {
-      id, recipeId: input.recipe.id, baseRevision: input.recipe.revision,
-      kind: input.kind,
-      ...(input.targetRevision !== undefined ? { targetRevision: input.targetRevision } : {}),
-      ...(input.patch ? { patch: input.patch } : {}),
-      reason: input.reason, origin: input.origin,
-      status: 'pending', createdAt: this.now(),
+    do { id = `rpp-${randomUUID().slice(0, 6)}` } while (this.store.proposal(id))
+    const proposal: Proposal = {
+      id,
+      source: input.origin,
+      target: {
+        kind: 'recipe',
+        recipeId: input.recipe.id,
+        baseRevision: input.recipe.revision,
+        action: input.kind,
+      },
+      before: null,
+      after: input.kind === 'restore'
+        ? { ...(input.targetRevision !== undefined ? { targetRevision: input.targetRevision } : {}) }
+        : input.patch ?? {},
+      reason: input.reason,
+      status: 'pending',
+      createdAt: this.now(),
     }
     // The recipe may be gone by the write (a reset or a delete raced the sweep);
     // a proposal without its recipe is an orphan that survives restart.
     if (!this.store.recipes.some(row => row.id === input.recipe.id)) return undefined
-    await this.store.putRecipeProposal(proposal)
-    this.holdRecipeNotice(`Recipe proposal ${proposal.id} for ${input.recipe.id} "${input.recipe.name}" (${input.kind}, ${input.origin}): ${input.reason} The human decides in the Recipes panel.`)
+    await this.store.putProposal(proposal)
+    this.holdRecipeNotice(`Recipe proposal ${proposal.id} for ${input.recipe.id} "${input.recipe.name}" (${input.kind}, ${input.origin}): ${input.reason} The human decides in the Recipes panel or Settings > Proposed changes.`)
     return proposal
   }
 
@@ -2939,14 +3055,14 @@ export class DotService {
       if (!reason) throw new DotError('dot/invalid', 'propose requires reason')
       const action = args.action
       if (action !== 'restore' && action !== 'revise') throw new DotError('dot/invalid', 'action must be "restore" or "revise"')
-      if (this.store.pendingRecipeProposal(recipe.id)) throw new DotError('dot/invalid', `a proposal is already pending for recipe ${recipe.id}; the human decides it first`)
+      if (this.pendingRecipeProposal(recipe.id)) throw new DotError('dot/invalid', `a proposal is already pending for recipe ${recipe.id}; the human decides it first`)
       if (action === 'restore') {
         const revision = typeof args.revision === 'number' && Number.isInteger(args.revision) ? args.revision : undefined
         if (revision === undefined || !recipeVersionAt(recipe, revision)) {
           throw new DotError('dot/invalid', `no revision ${revision ?? '?'} in ${recipe.id} history (recorded: ${recipe.history.map(row => row.revision).join(', ') || 'none'})`)
         }
         const proposal = await this.newRecipeProposal({ recipe, kind: 'restore', targetRevision: revision, reason, origin: 'reflection' })
-        return `Proposed restoring recipe ${recipe.id} "${recipe.name}" to rev ${revision} content (proposal ${proposal!.id}); the human decides in the Recipes panel.`
+        return `Proposed restoring recipe ${recipe.id} "${recipe.name}" to rev ${revision} content (proposal ${proposal!.id}); the human decides in the Recipes panel or Settings > Proposed changes.`
       }
       const body = this.recipeArgsBody(recipe, args)
       // Parse the JSON-string fields through the same validators a revise
@@ -2956,7 +3072,7 @@ export class DotService {
       if (args.requirements !== undefined && patchRequirements === undefined) {
         throw new DotError('dot/invalid', 'requirements must be a JSON array')
       }
-      const patch: NonNullable<RecipeProposal['patch']> = {
+      const patch: RecipeProposalPatch = {
         ...(args.goal !== undefined ? { goal: body.goal } : {}),
         ...(patchRequirements !== undefined ? { requirements: patchRequirements } : {}),
         ...(args.constraints !== undefined ? { constraints: constraintList(args.constraints) ?? [] } : {}),
@@ -2969,48 +3085,49 @@ export class DotService {
         throw new DotError('dot/invalid', 'revise proposal changes nothing')
       }
       const proposal = await this.newRecipeProposal({ recipe, kind: 'revise', patch, reason, origin: 'reflection' })
-      return `Proposed revising recipe ${recipe.id} "${recipe.name}" (proposal ${proposal!.id}); the human decides in the Recipes panel.`
+      return `Proposed revising recipe ${recipe.id} "${recipe.name}" (proposal ${proposal!.id}); the human decides in the Recipes panel or Settings > Proposed changes.`
     })
   }
 
   /**
-   * The human approves or dismisses a proposal from the Recipes panel.
    * Approval applies through the same revise/restore paths dot uses; a recipe
    * that moved past baseRevision marks the proposal stale instead of applying.
+   * The caller owns the settings serial lane.
    */
-  async decideRecipeProposal(args: Record<string, unknown>): Promise<string> {
-    return this.serial(async () => {
-      const id = typeof args.id === 'string' ? args.id.trim() : ''
-      const proposal = this.store.recipeProposal(id)
-      if (!proposal) throw new DotError('dot/invalid', `unknown recipe proposal ${id || '(missing id)'}`)
-      if (proposal.status !== 'pending') throw new DotError('dot/invalid', `proposal ${id} is already ${proposal.status}`)
-      if (args.allow !== true) {
-        await this.store.putRecipeProposal({ ...proposal, status: 'dismissed', decidedAt: this.now() })
-        this.holdRecipeNotice(`Recipe proposal ${id} for ${proposal.recipeId} was dismissed by the human.`)
-        return `Dismissed recipe proposal ${id}.`
-      }
-      const recipe = this.store.recipes.find(row => row.id === proposal.recipeId)
-      if (!recipe) throw new DotError('dot/invalid', `recipe ${proposal.recipeId} no longer exists`)
-      if (recipe.revision !== proposal.baseRevision) {
-        await this.store.putRecipeProposal({ ...proposal, status: 'stale', decidedAt: this.now() })
-        throw new DotError('dot/invalid', `recipe ${recipe.id} is now rev ${recipe.revision}; proposal ${id} was made against rev ${proposal.baseRevision} and is stale`)
-      }
-      const reason = `Approved proposal ${id}: ${proposal.reason}`
-      let text: string
-      if (proposal.kind === 'restore') {
-        text = await this.recipeRestore(recipe, { revision: proposal.targetRevision, reason })
-      } else {
-        const patchArgs: Record<string, unknown> = { reason }
-        if (proposal.patch?.goal !== undefined) patchArgs.goal = proposal.patch.goal
-        if (proposal.patch?.requirements !== undefined) patchArgs.requirements = proposal.patch.requirements
-        if (proposal.patch?.constraints !== undefined) patchArgs.constraints = proposal.patch.constraints
-        if (proposal.patch?.notes !== undefined) patchArgs.notes = proposal.patch.notes
-        text = await this.recipeRevise(recipe, patchArgs)
-      }
-      await this.store.putRecipeProposal({ ...proposal, status: 'approved', decidedAt: this.now() })
-      this.holdRecipeNotice(`Recipe proposal ${id} for ${recipe.id} "${recipe.name}" was approved by the human. ${text}`)
-      return `${text} Proposal ${id} approved.`
-    })
+  private async decideRecipeProposalNow(proposal: Proposal, allow: boolean): Promise<string> {
+    if (proposal.target.kind !== 'recipe') throw new DotError('dot/invalid', `proposal ${proposal.id} is not a recipe proposal`)
+    const target = proposal.target
+    const decidedAt = this.now()
+    if (!allow) {
+      await this.store.putProposal({ ...proposal, status: 'declined', decidedAt })
+      this.holdRecipeNotice(`Recipe proposal ${proposal.id} for ${target.recipeId} was declined by the human.`)
+      return `Declined recipe proposal ${proposal.id}.`
+    }
+    const recipe = this.store.recipes.find(row => row.id === target.recipeId)
+    if (!recipe) {
+      await this.store.putProposal({ ...proposal, status: 'stale', decidedAt })
+      throw new DotError('dot/invalid', `recipe ${target.recipeId} no longer exists`)
+    }
+    if (recipe.revision !== target.baseRevision) {
+      await this.store.putProposal({ ...proposal, status: 'stale', decidedAt })
+      throw new DotError('dot/invalid', `recipe ${recipe.id} is now rev ${recipe.revision}; proposal ${proposal.id} was made against rev ${target.baseRevision} and is stale`)
+    }
+    const reason = `Approved proposal ${proposal.id}: ${proposal.reason}`
+    let text: string
+    if (target.action === 'restore') {
+      text = await this.recipeRestore(recipe, { revision: this.recipeProposalTargetRevision(proposal), reason })
+    } else {
+      const patch = this.recipeProposalPatch(proposal) ?? {}
+      const patchArgs: Record<string, unknown> = { reason }
+      if (patch.goal !== undefined) patchArgs.goal = patch.goal
+      if (patch.requirements !== undefined) patchArgs.requirements = patch.requirements
+      if (patch.constraints !== undefined) patchArgs.constraints = patch.constraints
+      if (patch.notes !== undefined) patchArgs.notes = patch.notes
+      text = await this.recipeRevise(recipe, patchArgs)
+    }
+    await this.store.putProposal({ ...proposal, status: 'approved', decidedAt })
+    this.holdRecipeNotice(`Recipe proposal ${proposal.id} for ${recipe.id} "${recipe.name}" was approved by the human. ${text}`)
+    return `${text} Proposal ${proposal.id} approved.`
   }
 
   /**
@@ -3093,7 +3210,7 @@ export class DotService {
       })),
       stats: recipeRevisionStats(recipe, live),
       outcomes: mergeRecipeOutcomes(recipe.outcomes, live).slice(0, 10),
-      ...(this.store.pendingRecipeProposal(recipe.id) ? { pendingProposal: this.store.pendingRecipeProposal(recipe.id) } : {}),
+      ...(this.pendingRecipeProposal(recipe.id) ? { pendingProposal: this.pendingRecipeProposal(recipe.id) } : {}),
     })
   }
 

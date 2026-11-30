@@ -27,6 +27,7 @@ import { DOT_INSTRUCTIONS } from './prompt.ts'
 import { DotService } from './service.ts'
 import { patchSettings } from './settings.ts'
 import { SettingsPanel } from './settings-panel.tsx'
+import { STATE_KEY } from './storage.ts'
 import { DotStore, type DotDomainHandle } from './store.ts'
 import { apply as applyClient, createDotCards } from './client.tsx'
 
@@ -339,6 +340,16 @@ describe('Host plugin locale wiring & RPC', () => {
     expect((syncReply.body.result as { ok: boolean; value: unknown })).toEqual({ ok: true, value: 'en' })
     expect(providedService?.locale).toBe('en')
 
+    // A passive proposal poll carries the panel locale but must not overwrite the saved preference.
+    const syncJa = await postRpc(`${base}/locale.sync`, 'locale.sync', { locale: 'ja-JP' })
+    expect((syncJa.body.result as { ok: boolean; value: unknown })).toEqual({ ok: true, value: 'ja' })
+    const listReply = await postRpc(`${base}/proposals.list`, 'proposals.list', { uiLocale: 'en-US' })
+    expect(listReply.status).toBe(200)
+    expect((listReply.body.result as { ok: boolean; value: unknown })).toEqual({ ok: true, value: [] })
+    expect(providedService?.locale).toBe('ja')
+    const stateRow = domain.table('state').get(STATE_KEY) as { settings?: { uiLocale?: string } } | undefined
+    expect(stateRow?.settings?.uiLocale).toBe('ja')
+
     // settings.set honors service.locale when stripping default persona/address; uiLocale on payload pre-syncs before handler.
     const setCustom = await postRpc(`${base}/settings.set`, 'settings.set', {
       uiLocale: 'en-US',
@@ -455,15 +466,15 @@ describe('UI locale wiring & client RPC sync', () => {
       models: async () => ({ groups: [{ id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] }] }),
       settings: async () => DEFAULT_SETTINGS,
       setSettings: async () => DEFAULT_SETTINGS,
-      settingProposals: async () => [{
+      proposals: async () => [{
         id: 'p-1',
-        field: 'taskModels' as const,
+        target: { kind: 'setting' as const, field: 'taskModels' as const },
         before: { mode: 'all', list: [] },
         after: { mode: 'allow', list: ['deepseek/deepseek-chat'] },
         reason: 'limit models',
         createdAt: 1,
       }],
-      decideSetting: async () => 'ok',
+      decideProposal: async () => 'ok',
       knowledge: async () => ({
         agreements: { entries: [], canUndo: false },
         cognition: { entries: [], history: [] },
@@ -524,7 +535,7 @@ describe('UI locale wiring & client RPC sync', () => {
             if (endpoint === 'wait') return new Promise(resolve => { signal?.addEventListener('abort', () => resolve({ ok: true, value: undefined }), { once: true }) })
             if (endpoint === 'board') return { ok: true, value: { tasks: [], tickets: [], pending: [], schedules: [] } }
             if (endpoint === 'settings') return { ok: true, value: DEFAULT_SETTINGS }
-            if (endpoint === 'settings.proposals') return { ok: true, value: [] }
+            if (endpoint === 'proposals.list') return { ok: true, value: [] }
             return { ok: true, value: 'ok' }
           },
         },

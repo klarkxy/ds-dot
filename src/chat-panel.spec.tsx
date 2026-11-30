@@ -54,8 +54,8 @@ function makeApi(snapshot: ChatSnapshot): ChatApi {
     setTaskPriority: async () => {},
     settings: async () => DEFAULT_SETTINGS,
     setSettings: async () => DEFAULT_SETTINGS,
-    settingProposals: async () => [],
-    decideSetting: async () => 'ok',
+    proposals: async () => [],
+    decideProposal: async () => 'ok',
     newSegment: async () => 'dot-2',
     knowledge: async () => ({ agreements: { entries: [], canUndo: false }, cognition: { entries: [], history: [] } }),
     editAgreements: async () => ({ agreements: { entries: [], canUndo: false }, cognition: { entries: [], history: [] } }),
@@ -114,11 +114,11 @@ describe('ChatPanel activity and notice cards', () => {
     await act(async () => root.unmount())
   })
 
-  it.each(['expired', 'answered', 'busy', 'detailFailed'] as const)('refreshes a rejected card answer: %s', async state => {
+  it.each(['expired', 'answered', 'busy', 'installing', 'detailFailed'] as const)('refreshes a rejected card answer: %s', async state => {
     const view = { type: 'confirm', id: 'ok' }
     let reads = 0
     const call = vi.fn(async (endpoint: string) => {
-      if (endpoint === 'card.answer') throw new Error(state === 'busy' ? 'This card is already being answered' : 'rejected')
+      if (endpoint === 'card.answer') throw new Error(state === 'busy' ? 'This card is already being answered' : state === 'installing' ? 'proposal inst-1 is already being installed' : 'rejected')
       if (reads++ === 0) return { id: 'card', expired: false }
       if (state === 'detailFailed') throw new Error('offline')
       return { id: 'card', expired: state === 'expired', ...(state === 'answered' ? { answer: { id: 'card', action: 'ok', values: { confirmed: true } } } : {}) }
@@ -129,7 +129,7 @@ describe('ChatPanel activity and notice cards', () => {
     const confirm = [...document.querySelectorAll<HTMLButtonElement>('.dvui-root button')].find(button => button.textContent === 'Confirm')!
     await act(async () => { confirm.click() })
     expect(call.mock.calls.filter(([endpoint]) => endpoint === 'card.detail')).toHaveLength(2)
-    const expected = { expired: 'This card has expired', answered: 'already been answered', busy: 'being processed', detailFailed: 'Could not load card status' }[state]
+    const expected = { expired: 'This card has expired', answered: 'already been answered', busy: 'being processed', installing: 'being processed', detailFailed: 'Could not load card status' }[state]
     expect(document.body.textContent).toContain(expected)
     const button = [...document.querySelectorAll<HTMLButtonElement>('.dvui-root button')].find(item => item.textContent === 'Confirm')
     expect(!button || button.disabled).toBe(true)
@@ -744,14 +744,61 @@ describe('ChatPanel activity and notice cards', () => {
     await act(async function () { root.unmount() })
   })
 
+  it('polls proposals so a later proposal lights the gear dot', async () => {
+    vi.useFakeTimers()
+    try {
+      const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
+      let rows: unknown[] = []
+      const api: ChatApi = { ...makeApi(snapshot), proposals: async () => [...rows] as never }
+      const root = createRoot(document.getElementById('root')!)
+      await act(async () => { root.render(<ChatPanel locale="zh" api={api} onOpenSession={() => {}} />) })
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      const gear = document.querySelector<HTMLButtonElement>('button[aria-label="设置"]')!
+      expect(gear.querySelector('.dsh-dot-gear-dot')).toBeNull()
+
+      rows = [{ id: 'p-late', target: { kind: 'setting', field: 'scope' }, before: 'all', after: 'tracked', reason: 'late', createdAt: 1 }]
+      await act(async () => { vi.advanceTimersByTime(5_000); await Promise.resolve(); await Promise.resolve() })
+      expect(gear.querySelector('.dsh-dot-gear-dot')).not.toBeNull()
+      await act(async () => { root.unmount() })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not duplicate proposal polling while the settings drawer is open', async () => {
+    vi.useFakeTimers()
+    try {
+      const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
+      let calls = 0
+      const api: ChatApi = { ...makeApi(snapshot), proposals: async () => { calls += 1; return [] } }
+      const root = createRoot(document.getElementById('root')!)
+      await act(async () => { root.render(<ChatPanel locale="zh" api={api} onOpenSession={() => {}} />) })
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      expect(calls).toBe(1)
+
+      const gear = document.querySelector<HTMLButtonElement>('button[aria-label="设置"]')!
+      await act(async () => { gear.click() })
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      expect(document.querySelector('aside.dsh-dot-drawer')?.getAttribute('data-kind')).toBe('settings')
+      expect(calls).toBe(2)
+
+      const beforeTick = calls
+      await act(async () => { vi.advanceTimersByTime(5_000); await Promise.resolve(); await Promise.resolve() })
+      expect(calls).toBe(beforeTick + 1)
+      await act(async () => { root.unmount() })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('opens the settings drawer with vertical navigation, conditional proposals, header status, and close controls', async () => {
     const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
     const base = makeApi(snapshot)
-    let proposals = [{ id: 'p-1', field: 'scope' as const, before: 'all', after: 'tracked', reason: 'test', createdAt: 1 }]
+    let proposals = [{ id: 'p-1', target: { kind: 'setting' as const, field: 'scope' as const }, before: 'all', after: 'tracked', reason: 'test', createdAt: 1 }]
     const api: ChatApi = {
       ...base,
-      settingProposals: async () => [...proposals],
-      decideSetting: async (id: string) => {
+      proposals: async () => [...proposals],
+      decideProposal: async (id: string) => {
         proposals = proposals.filter(row => row.id !== id)
         return 'ok'
       },
@@ -893,7 +940,7 @@ describe('ChatPanel activity and notice cards', () => {
 
     const verifyCase = async (armedModel: { provider: string; model: string } | undefined, expectedKey: string, nextMinutes: number) => {
       let current = { ...DEFAULT_SETTINGS, model: { provider: 'p', model: 'old' } }
-      let proposals = [{ id: 'pm-1', field: 'model' as const, before: { provider: 'p', model: 'old' }, after: { provider: 'p', model: 'new' }, reason: 'faster', createdAt: 1 }]
+      let proposals = [{ id: 'pm-1', target: { kind: 'setting' as const, field: 'model' as const }, before: { provider: 'p', model: 'old' }, after: { provider: 'p', model: 'new' }, reason: 'faster', createdAt: 1 }]
       const saved: Array<Record<string, unknown>> = []
       let keepaliveCalls = 0
       const api: ChatApi = {
@@ -906,8 +953,8 @@ describe('ChatPanel activity and notice cards', () => {
           const m = armedModel ?? current.model ?? { provider: 'p', model: 'old' }
           return { provider: m.provider, model: m.model, minutes: current.cacheTtl?.[`${m.provider}/${m.model}`] ?? 15, defaultMinutes: 15 }
         },
-        settingProposals: async () => [...proposals],
-        decideSetting: async (id, allow) => {
+        proposals: async () => [...proposals],
+        decideProposal: async (id, allow) => {
           proposals = proposals.filter(row => row.id !== id)
           if (allow) current = { ...current, model: { provider: 'p', model: 'new' } }
           return 'ok'

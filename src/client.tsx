@@ -17,7 +17,7 @@ import { attentionValue, createAttentionWatcher, DESKTOP_NOTIFY_KEY, type Attent
 import { contextCss } from './context-panel.tsx'
 import { personaCss } from './persona-panel.tsx'
 import { trajectoryCss } from './trajectory-panel.tsx'
-import { PLUGIN_NAME, RPC_CHANNEL, type AttentionView, type BoardView, type RecipeBoardRow, type CapabilityCatalogView, type ChatSnapshot, type DotContextView, type DotMcpListView, type DotSettings, type FactoryResetPreview, type FactoryResetResult, type GithubPollStatusView, type GithubPollTestResult, type KeepaliveInfo, type KnowledgeView, type ReflectionRun, type SelfStatusView, type SettingProposal, type TrajectoryView, type TaskPermission, type WatchdogAnnotation, type WatchdogDiagnosticsView } from './contracts.ts'
+import { PLUGIN_NAME, RPC_CHANNEL, type AttentionView, type BoardView, type RecipeBoardRow, type CapabilityCatalogView, type ChatSnapshot, type DotContextView, type DotMcpListView, type DotSettings, type FactoryResetPreview, type FactoryResetResult, type GithubPollStatusView, type GithubPollTestResult, type KeepaliveInfo, type KnowledgeView, type ReflectionRun, type SelfStatusView, type ProposalView, type TrajectoryView, type TaskPermission, type WatchdogAnnotation, type WatchdogDiagnosticsView } from './contracts.ts'
 import type { UpdateStatus } from './auto-update.ts'
 import { copyLocale, t, type CopyLocale } from './ui-copy.ts'
 import type { ChatFileReceipt } from './chat-files.ts'
@@ -85,7 +85,6 @@ export function apply(ctx: Context): void {
     unwatch: id => call<boolean>('watch.remove', { id }),
     recipes: signal => call<RecipeBoardRow[]>('recipes', {}, signal),
     recipeRun: id => call<{ ok: true; changeId: string; runId?: string } | { ok: false; reason: string }>('recipe.run', { id }),
-    recipeProposalDecide: (id: string, allow: boolean) => call<string>('recipe.proposal.decide', { id, allow }),
     workAccept: async payload => { await call('work.accept', payload) },
     workReject: async payload => { await call('work.reject', payload) },
     workAnswer: async payload => { await call('work.answer', payload) },
@@ -95,8 +94,8 @@ export function apply(ctx: Context): void {
     workRead: request => call<{ source: string; body: string; truncated?: boolean; totalBytes?: number }>('work.read', request),
     settings: signal => call<DotSettings>('settings', {}, signal),
     setSettings: patch => call<DotSettings>('settings.set', { patch }),
-    settingProposals: signal => call<SettingProposal[]>('settings.proposals', {}, signal),
-    decideSetting: (id, allow) => call<string>('settings.decide', { id, allow }),
+    proposals: signal => call<ProposalView[]>('proposals.list', {}, signal),
+    decideProposal: (id, allow) => call<string>('proposal.decide', { id, allow }),
     capabilities: signal => call<CapabilityCatalogView>('capabilities.catalog', {}, signal),
     mcpList: signal => call<DotMcpListView>('mcp.list', {}, signal),
     mcpCredentialSet: (server: string, value: string) => call<{ configured: boolean; masked?: string }>('mcp.credential.set', { server, value }),

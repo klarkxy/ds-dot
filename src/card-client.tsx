@@ -240,7 +240,7 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
             setAnswer(valid ? checkedAnswer(rec.answer as Answer, id, valid.view) : null)
             setAnswerStatus('answered')
           } else if (rec.expired === true) setRpcExpired(true)
-          else if (String(failure).includes('already being answered')) setAnswerStatus('busy')
+          else if (/already being (answered|installed)/.test(String(failure))) setAnswerStatus('busy')
           else if (rec.expired === false && rec.notificationPending !== true) setPending(true)
         } catch { setDetailFailed(true) }
         setFailed(true)

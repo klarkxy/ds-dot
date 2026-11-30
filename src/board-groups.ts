@@ -1,4 +1,5 @@
-import type { AttentionItem, BoardView, PendingView, TaskRecord } from './contracts.ts'
+import { t, type CopyLocale, type TextKey } from './i18n/index.ts'
+import type { AttentionItem, BoardView, PendingView, ProposalView, TaskRecord } from './contracts.ts'
 import type { DotCardRecord } from './card-state.ts'
 import { acceptPayload, groupWork, lookRequest, parseWorkLook } from './work-board.ts'
 
@@ -67,11 +68,11 @@ export function headerBoardCounts(view: BoardView | undefined): { readonly liveC
  * the waiting decision (`verificationId`/`subjectKey` from the accept action
  * or the look request), so a fresh reason re-notifies instead of looking seen.
  */
-export function attentionItems(cards: readonly DotCardRecord[], view: BoardView): AttentionItem[] {
+export function attentionItems(cards: readonly DotCardRecord[], view: BoardView, proposals: readonly ProposalView[] = [], locale: CopyLocale = 'zh'): AttentionItem[] {
   const items: AttentionItem[] = []
   const pendingApprovals = new Set(view.pending.filter(row => row.kind === 'approval').map(row => row.id))
   for (const card of cards) {
-    if (card.expired || card.answer) continue
+    if (card.expired || card.answer || card.proposalId) continue
     // A relayed approval card only waits on the human while its approval is
     // still pending; answering in the originating session withdraws it
     // without marking the card answered.
@@ -98,13 +99,15 @@ export function attentionItems(cards: readonly DotCardRecord[], view: BoardView)
       ...since !== undefined ? { since } : {},
     })
   }
-  for (const proposal of view.recipeProposals ?? []) {
-    items.push({
-      id: `recipe:${proposal.id}`,
-      kind: 'recipe',
-      title: `${proposal.recipeName} — ${proposal.kind}`,
-      since: proposal.createdAt,
-    })
+  for (const proposal of proposals) {
+    if (proposal.status !== 'pending') continue
+    const target = proposal.target
+    const title = target.kind === 'setting'
+      ? t(locale, `field_${target.field}` as TextKey)
+      : target.kind === 'recipe'
+        ? `${proposal.recipeName ?? target.recipeId} — ${target.action}`
+        : `${target.name}@${target.version}`
+    items.push({ id: `proposal:${proposal.id}`, kind: 'proposal', title, since: proposal.createdAt })
   }
   return items.sort((a, b) => (a.since ?? Number.POSITIVE_INFINITY) - (b.since ?? Number.POSITIVE_INFINITY) || a.id.localeCompare(b.id))
 }

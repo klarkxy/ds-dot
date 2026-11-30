@@ -35,8 +35,8 @@ function apiStub(over: Record<string, unknown> = {}) {
   return {
     models: async () => ({ groups: [] }),
     settings: async () => DEFAULT_SETTINGS,
-    settingProposals: async () => [],
-    decideSetting: async () => 'ok',
+    proposals: async () => [],
+    decideProposal: async () => 'ok',
     setSettings: async () => DEFAULT_SETTINGS,
     ...over,
   }

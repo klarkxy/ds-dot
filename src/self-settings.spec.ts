@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type AgreementEntry } from './contracts.ts'
 import { SelfSettings } from './self-settings.ts'
 import { agreementEntriesFromText } from './memory.ts'
-import { parseSettingProposal } from './storage.ts'
+import { parseProposal } from './storage.ts'
 import { DotStore } from './store.ts'
 
 function setup() {
@@ -19,7 +19,15 @@ function setup() {
     settingsChanged: async () => {},
     serialSettings: async <T>(work: () => Promise<T>) => work(),
   }
-  return { store, state, self: new SelfSettings(service as never) }
+  const self = new SelfSettings(service as never)
+  const decide = async (id: string, allow: boolean) => {
+    const proposal = store.proposal(id)
+    if (!proposal) throw new Error(`missing proposal ${id}`)
+    const result = await self.decideNow(proposal, allow)
+    if (result.changed) await service.settingsChanged()
+    return result.message
+  }
+  return { store, state, self: Object.assign(self, { decide }) }
 }
 
 describe('Dorothy self settings', () => {
@@ -29,10 +37,10 @@ describe('Dorothy self settings', () => {
     const result = await h.self.propose({ field: 'scope', value: 'all', reason: 'watch every session' })
     expect(result).toMatch(/setting-.*Nothing changed yet/)
     expect(h.store.settings.scope).toBe('tracked')
-    const id = h.store.settingProposals[0]!.id
+    const id = h.store.proposals[0]!.id
     expect(await h.self.decide(id, true)).toContain('scope is now all')
     expect(h.store.settings.scope).toBe('all')
-    expect(h.store.settingProposals).toEqual([])
+    expect(h.store.proposals[0]?.status).toBe('approved')
   })
 
   it('honours locks for proposals, existing requests and the agreements field', async () => {
@@ -47,36 +55,36 @@ describe('Dorothy self settings', () => {
     const h = setup()
     await h.self.propose({ field: 'taskPermission', value: 'danger-full-access', reason: 'faster' })
     await h.store.setSettings({ ...DEFAULT_SETTINGS, taskPermission: 'default' })
-    const id = h.store.settingProposals[0]!.id
+    const id = h.store.proposals[0]!.id
     await expect(h.self.decide(id, true)).rejects.toMatchObject({ code: 'dot/proposal-stale' })
     expect(h.store.settings.taskPermission).toBe('default')
-    expect(h.store.settingProposals).toHaveLength(1)
+    expect(h.store.proposals).toHaveLength(1)
     expect(await h.self.decide(id, false)).toContain('no settings changed')
   })
 
   it('approves a follow-host baseline proposal after the upgrade migration', async () => {
     const h = setup()
-    const proposal = parseSettingProposal({
+    const proposal = parseProposal({
       id: 'setting-upgrade', field: 'taskPermission', before: 'default', after: 'danger-full-access', reason: 'faster', createdAt: 1,
     })
     expect(proposal?.before).toBe('workspace-write')
-    await h.store.putSettingProposal(proposal!)
+    await h.store.putProposal(proposal!)
     expect(await h.self.decide(proposal!.id, true)).toContain('danger-full-access')
     expect(h.store.settings.taskPermission).toBe('danger-full-access')
-    expect(h.store.settingProposals).toEqual([])
+    expect(h.store.proposals[0]?.status).toBe('approved')
   })
 
   it('refuses to propose anything but a real setting field', async () => {
     const h = setup()
     await expect(h.self.propose({ field: 'policy', value: 'ask before push', reason: 'safer' })).rejects.toThrow(/unknown setting/)
-    expect(h.store.settingProposals).toHaveLength(0)
+    expect(h.store.proposals).toHaveLength(0)
   })
 
   it('rewrites the agreements only after approval', async () => {
     const h = setup()
     await h.self.propose({ field: 'agreements', value: '- likes tea', reason: 'remember this' })
     expect(h.state.writes).toEqual([])
-    await h.self.decide(h.store.settingProposals[0]!.id, true)
+    await h.self.decide(h.store.proposals[0]!.id, true)
     expect(h.state.writes).toEqual(['- likes tea\n'])
     expect(h.state.entries.map(entry => entry.text)).toEqual(['likes tea'])
   })
@@ -86,7 +94,7 @@ describe('Dorothy self settings', () => {
     h.state.entries = agreementEntriesFromText('- keep me\n- drop me\n', [], 1, () => `a${++h.state.nextId}`)
     const long = 'x'.repeat(5000)
     await h.self.propose({ field: 'agreements', value: `- keep me\n- ${long}`, reason: 'remember' })
-    await h.self.decide(h.store.settingProposals[0]!.id, true)
+    await h.self.decide(h.store.proposals[0]!.id, true)
     expect(h.state.entries.map(entry => entry.id)).toEqual(['a1', 'a3'])
     expect(h.state.entries[1]!.text).toBe(long)
   })
@@ -96,9 +104,9 @@ describe('Dorothy self settings', () => {
     // A proposal from the string era stores its baseline as raw text; the
     // current entries compare as normalized lines, so it is not stale.
     h.state.entries = agreementEntriesFromText('- 先给结论\n', [], 1, () => `a${++h.state.nextId}`)
-    await h.store.putSettingProposal({
+    await h.store.putProposal(parseProposal({
       id: 'setting-legacy', field: 'agreements', before: '* 先给结论\n', after: '- 先给结论\n- 改完先跑测试\n', reason: 'add a rule', createdAt: 1,
-    })
+    })!)
     expect(await h.self.decide('setting-legacy', true)).toContain('Approved')
     expect(h.state.entries.map(entry => entry.text)).toEqual(['先给结论', '改完先跑测试'])
   })
@@ -106,9 +114,9 @@ describe('Dorothy self settings', () => {
   it('still refuses an agreements proposal when the entries moved meanwhile', async () => {
     const h = setup()
     h.state.entries = agreementEntriesFromText('- 先给结论\n- 新规矩\n', [], 1, () => `a${++h.state.nextId}`)
-    await h.store.putSettingProposal({
+    await h.store.putProposal(parseProposal({
       id: 'setting-legacy', field: 'agreements', before: '* 先给结论\n', after: '- 先给结论\n- 改完先跑测试\n', reason: 'add a rule', createdAt: 1,
-    })
+    })!)
     await expect(h.self.decide('setting-legacy', true)).rejects.toMatchObject({ code: 'dot/proposal-stale' })
     expect(h.state.entries.map(entry => entry.text)).toEqual(['先给结论', '新规矩'])
   })
@@ -116,16 +124,16 @@ describe('Dorothy self settings', () => {
   it('treats an inside-spacing difference as a real change, not a formatting one', async () => {
     const h = setup()
     h.state.entries = agreementEntriesFromText('- 先给 结论\n', [], 1, () => `a${++h.state.nextId}`)
-    await h.store.putSettingProposal({
+    await h.store.putProposal(parseProposal({
       id: 'setting-legacy', field: 'agreements', before: '- 先给  结论\n', after: '- 先给  结论\n- 新规矩\n', reason: 'add a rule', createdAt: 1,
-    })
+    })!)
     await expect(h.self.decide('setting-legacy', true)).rejects.toMatchObject({ code: 'dot/proposal-stale' })
   })
 
   it('keeps internal whitespace verbatim when a bulk proposal is approved', async () => {
     const h = setup()
     await h.self.propose({ field: 'agreements', value: '- keep  me\n- tab\tline\n', reason: 'remember' })
-    await h.self.decide(h.store.settingProposals[0]!.id, true)
+    await h.self.decide(h.store.proposals[0]!.id, true)
     expect(h.state.entries.map(entry => entry.text)).toEqual(['keep  me', 'tab\tline'])
   })
 
@@ -133,16 +141,16 @@ describe('Dorothy self settings', () => {
     const h = setup()
     await h.self.propose({ field: 'agreements', value: '- old', reason: 'old' })
     await h.store.setSettings({ ...DEFAULT_SETTINGS, locks: { agreements: true } })
-    const id = h.store.settingProposals[0]!.id
+    const id = h.store.proposals[0]!.id
     await expect(h.self.decide(id, true)).rejects.toThrow(/locked by the human/)
     expect(h.state.writes).toEqual([])
-    expect(h.store.settingProposals).toHaveLength(1)
+    expect(h.store.proposals).toHaveLength(1)
   })
 
   it('normalizes an agreements proposal so approval does not cause a spurious change', async () => {
     const h = setup()
     await h.self.propose({ field: 'agreements', value: '- likes tea\r\n', reason: 'remember' })
-    expect(h.store.settingProposals[0]!.after).toBe('- likes tea\n')
+    expect(h.store.proposals[0]!.after).toBe('- likes tea\n')
   })
 
   it('reads, proposes, approves, and enforces locks on defaultTaskPreset', async () => {
@@ -150,9 +158,9 @@ describe('Dorothy self settings', () => {
     expect(await h.self.read()).toContain('defaultTaskPreset: standard')
 
     await h.self.propose({ field: 'defaultTaskPreset', value: 'dot-worker', reason: 'prefer 5s auto-promote' })
-    const proposal = h.store.settingProposals[0]!
-    expect(proposal).toMatchObject({ field: 'defaultTaskPreset', before: 'standard', after: 'dot-worker' })
-    expect(parseSettingProposal(proposal)).toMatchObject({ field: 'defaultTaskPreset', after: 'dot-worker' })
+    const proposal = h.store.proposals[0]!
+    expect(proposal).toMatchObject({ target: { kind: 'setting', field: 'defaultTaskPreset' }, before: 'standard', after: 'dot-worker' })
+    expect(parseProposal(proposal)).toMatchObject({ target: { kind: 'setting', field: 'defaultTaskPreset' }, after: 'dot-worker' })
 
     expect(await h.self.decide(proposal.id, true)).toContain('defaultTaskPreset is now dot-worker')
     expect(h.store.settings.defaultTaskPreset).toBe('dot-worker')
@@ -166,14 +174,14 @@ describe('Dorothy self settings', () => {
     expect(await h.self.read()).toContain('watchdogMode: observe')
 
     await h.self.propose({ field: 'watchdogMode', value: 'auto', reason: 'enable automated judge' })
-    const modeProposal = h.store.settingProposals[0]!
-    expect(modeProposal).toMatchObject({ field: 'watchdogMode', before: 'observe', after: 'auto' })
+    const modeProposal = h.store.proposals[0]!
+    expect(modeProposal).toMatchObject({ target: { kind: 'setting', field: 'watchdogMode' }, before: 'observe', after: 'auto' })
     expect(await h.self.decide(modeProposal.id, true)).toContain('watchdogMode is now auto')
     expect(h.store.settings.watchdogMode).toBe('auto')
 
     await h.self.propose({ field: 'watchdogModel', value: 'openai/gpt-4o', reason: 'dedicated cheap judge' })
-    const modelProposal = h.store.settingProposals[0]!
-    expect(modelProposal).toMatchObject({ field: 'watchdogModel', before: null, after: 'openai/gpt-4o' })
+    const modelProposal = h.store.pendingProposals[0]!
+    expect(modelProposal).toMatchObject({ target: { kind: 'setting', field: 'watchdogModel' }, before: null, after: 'openai/gpt-4o' })
     expect(await h.self.decide(modelProposal.id, true)).toContain('watchdogModel is now openai/gpt-4o')
     expect(h.store.settings.watchdogModel).toBe('openai/gpt-4o')
 

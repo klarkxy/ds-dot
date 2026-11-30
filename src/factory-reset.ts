@@ -4,7 +4,7 @@
  * host persona are never in this set.
  */
 import { randomBytes } from 'node:crypto'
-import type { FactoryResetPreview } from './contracts.ts'
+import type { FactoryResetPreview, Proposal } from './contracts.ts'
 
 export const FACTORY_RESET_TOKEN_TTL_MS = 5 * 60_000
 
@@ -16,8 +16,7 @@ export interface FactoryResetSource {
   schedules: readonly unknown[]
   recipes: readonly unknown[]
   links: readonly unknown[]
-  recipeProposals: readonly unknown[]
-  settingProposals: readonly unknown[]
+  proposals: readonly Proposal[]
   cards: readonly unknown[]
   pastSegments: readonly { readonly sessionId: string }[]
   reflections: readonly { readonly sessionId: string }[]
@@ -35,8 +34,8 @@ export function factoryResetCounts(source: FactoryResetSource, inbox = 0, worktr
     schedules: source.schedules.length,
     recipes: source.recipes.length,
     links: source.links.length,
-    recipeProposals: source.recipeProposals.length,
-    proposals: source.settingProposals.length,
+    recipeProposals: source.proposals.filter(row => row.target.kind === 'recipe').length,
+    proposals: source.proposals.filter(row => row.target.kind !== 'recipe').length,
     cards: source.cards.length,
     inbox,
     worktrees,
@@ -95,7 +94,7 @@ export function formatFactoryResetPreview(preview: FactoryResetPreview): string 
     `${preview.schedules} reminder(s)`,
     `${preview.recipes} task recipe(s)`,
     `${preview.recipeProposals} recipe proposal(s)`,
-    `${preview.proposals} setting proposal(s)`,
+    `${preview.proposals} setting/install proposal(s)`,
     `${preview.cards} card(s)`,
     `${preview.inbox} inbox event(s)`,
     `${preview.links} task link(s)`,

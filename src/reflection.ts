@@ -486,7 +486,7 @@ export function apply(ctx: Context): void {
   // ── dot_reflection_recipe_propose (proposals wait on the human) ─────────
   tool({
     name: REFLECTION_PROPOSE_TOOL,
-    description: 'File a proposal to restore an earlier recipe revision or revise its fields. The proposal waits for the human in the Recipes panel; nothing is applied here.',
+    description: 'File a proposal to restore an earlier recipe revision or revise its fields. The proposal waits for the human in the Recipes panel or Settings > Proposed changes; nothing is applied here.',
     parameters: {
       recipe: { type: 'string', required: true, description: 'Recipe id or exact name.' },
       action: { type: 'string', required: true, enum: ['restore', 'revise'], description: 'restore an earlier revision, or propose new field values.' },

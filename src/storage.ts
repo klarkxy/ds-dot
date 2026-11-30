@@ -8,7 +8,7 @@ import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 import type { ViewNode } from '@klarkxy/dsh-deep-view/contracts'
 import { GITHUB_AUTHOR_ASSOCIATIONS } from './contracts.ts'
-import { SETTING_FIELDS, WATCHDOG_MODES, WATCHDOG_SIGNALS, type AgreementEntry, type CognitionEntry, type CognitionVersion, type DotContextUsage, type DotUsageOffset, type InboxRecord, type RecipeProposal, type RecipeRecord, type TaskLink, type ReflectionRun, type ScheduleRecord, type SettingProposal, type TaskRecord } from './contracts.ts'
+import { SETTING_FIELDS, WATCHDOG_MODES, WATCHDOG_SIGNALS, type AgreementEntry, type CognitionEntry, type CognitionVersion, type DotContextUsage, type DotUsageOffset, type InboxRecord, type Proposal, type RecipeRecord, type SettingField, type TaskLink, type ReflectionRun, type ScheduleRecord, type TaskRecord } from './contracts.ts'
 import { maxEntrySuffix, migrateAgreementEntries, migrateCognitionEntries } from './memory.ts'
 import { migrateTaskPermissionBaseline, TASK_PERMISSIONS } from './settings.ts'
 import { coreSettingsSnapshotSchema, type DotCoreSettingsSnapshot } from './core-settings.ts'
@@ -147,6 +147,7 @@ const cardSchema = z.object({
   id: z.string(), number: z.number().int().positive(), sessionId: z.string(), callId: z.string(),
   title: z.string(), view: z.custom<ViewNode>(), expired: z.boolean(), approvalId: z.string().optional(),
   approvalDetail: z.object({ requestId: z.string(), sessionId: z.string(), callerSessionId: z.string().optional(), callId: z.string().optional(), toolName: z.string(), reason: z.string().optional(), arguments: z.string().optional() }).optional(),
+  proposalId: z.string().optional(),
   notificationPending: z.boolean().optional(),
   answer: z.object({ id: z.string(), action: z.string(), values: z.record(z.string(), z.unknown()) }).optional(),
   keepAlive: z.literal(true).optional(),
@@ -215,11 +216,8 @@ const stateSchema = z.object({
 
 const proposalValueSchema = z.union([z.string(), z.number(), z.boolean(), z.null(), z.record(z.string(), z.unknown()), z.array(z.unknown())])
 
-/**
- * A stored proposal may name any field; rows naming a retired or unknown field
- * are dropped on load instead of reaching the human.
- */
-const proposalSchema = z.object({
+/** Legacy setting rows lived directly in `proposals` before the unified v14 shape. */
+const legacySettingProposalSchema = z.object({
   id: z.string().min(1),
   field: z.string().min(1),
   before: proposalValueSchema,
@@ -227,6 +225,42 @@ const proposalSchema = z.object({
   reason: z.string().min(1).max(2000),
   createdAt: z.number(),
 })
+
+type LegacySettingProposalRow = z.infer<typeof legacySettingProposalSchema>
+
+const proposalTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('setting'), field: z.string().min(1) }),
+  z.object({
+    kind: z.literal('recipe'),
+    recipeId: z.string().min(1),
+    baseRevision: z.number().int().positive(),
+    action: z.enum(['restore', 'revise']),
+    regression: z.enum(['acceptance', 'rework', 'cost']).optional(),
+  }),
+  z.object({
+    kind: z.literal('install'),
+    name: z.string().min(1),
+    version: z.string().min(1),
+    spec: z.string().min(1),
+    description: z.string().optional(),
+  }),
+])
+
+const unifiedProposalSchema = z.object({
+  id: z.string().min(1),
+  source: z.enum(['dot', 'reflection', 'detector']),
+  target: proposalTargetSchema,
+  before: proposalValueSchema,
+  after: proposalValueSchema,
+  reason: z.string(),
+  status: z.enum(['pending', 'approved', 'declined', 'stale', 'failed']),
+  createdAt: z.number(),
+  decidedAt: z.number().optional(),
+  outcome: z.string().optional(),
+})
+
+/** The v14 table accepts unified rows and, read-only for migration, legacy setting rows. */
+const proposalSchema = z.union([unifiedProposalSchema, legacySettingProposalSchema])
 
 export interface DotState {
   readonly cardSequence?: number
@@ -271,10 +305,10 @@ export interface DotState {
   readonly selfBackup?: SelfBackup
 }
 
-export function parseSettingProposal(value: unknown): SettingProposal | undefined {
-  const parsed = proposalSchema.safeParse(value)
+function parseLegacySettingProposal(value: unknown): (LegacySettingProposalRow & { readonly field: SettingField }) | undefined {
+  const parsed = legacySettingProposalSchema.safeParse(value)
   if (!parsed.success || !(SETTING_FIELDS as readonly string[]).includes(parsed.data.field)) return undefined
-  const proposal = parsed.data as SettingProposal
+  const proposal = parsed.data as LegacySettingProposalRow & { readonly field: SettingField }
   if (proposal.field !== 'taskPermission') return proposal
   // A proposal whose target is the retired "follow host" value is stale; do
   // not rewrite it into a different permission. A still-supported target keeps
@@ -282,7 +316,29 @@ export function parseSettingProposal(value: unknown): SettingProposal | undefine
   if (proposal.after === 'default') return undefined
   if (typeof proposal.after === 'string' && !TASK_PERMISSIONS.has(proposal.after)) return undefined
   const before = migrateTaskPermissionBaseline(proposal.before)
-  return before === proposal.before ? proposal : { ...proposal, before }
+  return before === proposal.before ? proposal : { ...proposal, before: before as typeof proposal.before }
+}
+
+/** A unified row, or a legacy setting row converted into one. Malformed rows read as absent. */
+export function parseProposal(value: unknown): Proposal | undefined {
+  const unified = unifiedProposalSchema.safeParse(value)
+  if (unified.success) {
+    const target = unified.data.target
+    if (target.kind === 'setting' && !(SETTING_FIELDS as readonly string[]).includes(target.field)) return undefined
+    return unified.data as unknown as Proposal
+  }
+  const legacy = parseLegacySettingProposal(value)
+  if (!legacy) return undefined
+  return {
+    id: legacy.id,
+    source: 'dot',
+    target: { kind: 'setting', field: legacy.field },
+    before: legacy.before,
+    after: legacy.after,
+    reason: legacy.reason,
+    status: 'pending',
+    createdAt: legacy.createdAt,
+  }
 }
 
 export const peerDeliverySchema = z.object({
@@ -581,19 +637,41 @@ const recipeProposalSchema = z.object({
   decidedAt: z.number().optional(),
 })
 
-/** A malformed proposal reads as absent. */
-export function parseRecipeProposal(value: unknown): RecipeProposal | undefined {
+type LegacyRecipeProposalRow = z.infer<typeof recipeProposalSchema>
+
+/** A legacy recipe proposal converted into the unified row; malformed rows read as absent. */
+export function parseLegacyRecipeProposal(value: unknown): Proposal | undefined {
   const parsed = recipeProposalSchema.safeParse(value)
-  return parsed.success ? parsed.data as RecipeProposal : undefined
+  if (!parsed.success) return undefined
+  const row: LegacyRecipeProposalRow = parsed.data
+  return {
+    id: row.id,
+    source: row.origin,
+    target: {
+      kind: 'recipe',
+      recipeId: row.recipeId,
+      baseRevision: row.baseRevision,
+      action: row.kind,
+      ...(row.regression !== undefined ? { regression: row.regression } : {}),
+    },
+    before: null,
+    after: row.kind === 'restore'
+      ? { ...(row.targetRevision !== undefined ? { targetRevision: row.targetRevision } : {}) }
+      : row.patch ?? {},
+    reason: row.reason,
+    status: row.status === 'dismissed' ? 'declined' : row.status,
+    createdAt: row.createdAt,
+    ...(row.decidedAt !== undefined ? { decidedAt: row.decidedAt } : {}),
+  }
 }
 
 export const dotDomain = defineDomain({
   name: 'klarkxy_dsh_dot',
   // v9 adds task links; v10 adds recipe proposals; v11 adds github_poll KV store; v12 adds watchdog KV store;
-  // v13 splits cards, past segments and cognition out of the state row.
+  // v13 splits cards, past segments and cognition out of the state row; v14 unifies setting, recipe and install proposals in the proposals table.
   // Older rows still open: read schemas strip keys they no longer declare and dropped tables are never read.
-  version: 13,
-  compatibleVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+  version: 14,
+  compatibleVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
   tables: {
     // Stored rows may still carry the pre-entry knowledge shape; parseState migrates them.
     state: domainTable<string, StoredState>(stateSchema as z.ZodType<StoredState>),
@@ -612,7 +690,7 @@ export const dotDomain = defineDomain({
     inbox: domainTable<string, InboxRecord>(inboxRecordSchema),
     recipes: domainTable<string, RecipeRecord>(recipeSchema),
     links: domainTable<string, TaskLink>(taskLinkSchema),
-    recipe_proposals: domainTable<string, RecipeProposal>(recipeProposalSchema),
+    recipe_proposals: domainTable<string, unknown>(recipeProposalSchema),
     github_poll: domainTable<string, GithubPollEntry>(githubPollEntrySchema),
     watchdog: domainTable<string, WatchdogStoredEntry>(watchdogStoredEntrySchema),
   },

@@ -65,15 +65,41 @@ export const SETTING_FIELDS = ['model', 'approvals', 'questions', 'scope', 'task
 export type SettingField = typeof SETTING_FIELDS[number]
 export type SettingLocks = Readonly<Partial<Record<SettingField, boolean>>>
 
-/** A durable human decision; approving writes the value captured in the proposal only if it is still current. */
-export interface SettingProposal {
+/** Who filed a proposal. `detector` appears only on rows migrated from the old recipe-proposal table. */
+export type ProposalSource = 'dot' | 'reflection' | 'detector'
+export type ProposalStatus = 'pending' | 'approved' | 'declined' | 'stale' | 'failed'
+
+/** The editable body fields a recipe revise proposal carries. */
+export interface RecipeProposalPatch {
+  readonly goal?: string
+  readonly requirements?: readonly import('./work.ts').Requirement[]
+  readonly constraints?: readonly import('./work.ts').Constraint[]
+  readonly notes?: string
+}
+
+/** What one pending human decision would change. */
+export type ProposalTarget =
+  | { readonly kind: 'setting'; readonly field: SettingField }
+  | { readonly kind: 'recipe'; readonly recipeId: string; readonly baseRevision: number; readonly action: 'restore' | 'revise'; readonly regression?: 'acceptance' | 'rework' | 'cost' }
+  | { readonly kind: 'install'; readonly name: string; readonly version: string; readonly spec: string; readonly description?: string }
+
+/**
+ * One durable human decision. Setting rows carry old/new values; recipe rows
+ * carry their restore target or revise patch in `after`; install rows pin the
+ * exact spec in the target and `${name}@${version}` in `after`.
+ */
+export interface Proposal {
   readonly id: string
-  /** The setting the proposal names; rows naming anything else are dropped on load. */
-  readonly field: SettingField
+  readonly source: ProposalSource
+  readonly target: ProposalTarget
   readonly before: unknown
   readonly after: unknown
   readonly reason: string
+  readonly status: ProposalStatus
   readonly createdAt: number
+  readonly decidedAt?: number
+  /** Short result text, for example an install failure diagnostic. */
+  readonly outcome?: string
 }
 
 // ---- dot's knowledge: agreements and cognition -------------------------
@@ -282,32 +308,6 @@ export interface ScheduleView extends ScheduleRecord {
   readonly recipeName?: string
 }
 
-/**
- * A human-gated proposal to restore or revise a recipe. `baseRevision` is the
- * recipe revision the proposal was made against; once the recipe moves past
- * it, deciding marks the proposal stale instead of applying.
- */
-export interface RecipeProposal {
-  readonly id: string
-  readonly recipeId: string
-  readonly baseRevision: number
-  readonly kind: 'restore' | 'revise'
-  readonly targetRevision?: number
-  readonly patch?: {
-    readonly goal?: string
-    readonly requirements?: readonly import('./work.ts').Requirement[]
-    readonly constraints?: readonly import('./work.ts').Constraint[]
-    readonly notes?: string
-  }
-  readonly reason: string
-  readonly origin: 'detector' | 'reflection'
-  /** The regression kind an old detector proposal was raised under; new proposals never set it. */
-  readonly regression?: 'acceptance' | 'rework' | 'cost'
-  readonly status: 'pending' | 'approved' | 'dismissed' | 'stale'
-  readonly createdAt: number
-  readonly decidedAt?: number
-}
-
 /** A pending proposal as the Recipes view renders it, with the base body for the revise diff. */
 export interface RecipeProposalView {
   readonly id: string
@@ -315,7 +315,7 @@ export interface RecipeProposalView {
   readonly origin: 'detector' | 'reflection'
   readonly baseRevision: number
   readonly targetRevision?: number
-  readonly patch?: RecipeProposal['patch']
+  readonly patch?: RecipeProposalPatch
   /** Snapshot of the revision the proposal was made against, for the merged diff. */
   readonly base?: {
     readonly goal: string
@@ -326,6 +326,13 @@ export interface RecipeProposalView {
   }
   readonly reason: string
   readonly createdAt: number
+}
+
+/** A pending proposal as the panel renders it; recipe rows carry the same diff projection as the Recipes view. */
+export type ProposalView = Proposal & {
+  readonly installing?: true
+  readonly recipeName?: string
+  readonly recipe?: RecipeProposalView
 }
 
 /** One recipe as the Tasks panel's Recipes filter renders it. */
@@ -351,8 +358,6 @@ export interface BoardView {
   readonly pending: readonly PendingView[]
   /** dot's reminders, the one due first on top. */
   readonly schedules: readonly ScheduleView[]
-  /** Pending recipe proposals, for the "needs you" attention items. */
-  readonly recipeProposals?: readonly { readonly id: string; readonly recipeId: string; readonly recipeName: string; readonly kind: 'restore' | 'revise'; readonly createdAt: number }[]
 }
 
 /**
@@ -363,7 +368,7 @@ export interface BoardView {
  */
 export interface AttentionItem {
   readonly id: string
-  readonly kind: 'card' | 'work' | 'recipe'
+  readonly kind: 'card' | 'work' | 'proposal'
   readonly title: string
   readonly since?: number
 }

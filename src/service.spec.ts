@@ -5601,9 +5601,9 @@ function makeSpecRepo(prefix: string): { repo: string; home: string; cleanup: ()
 }
 
 /** Drive an isolated change through a writer run and an accepted closeout. */
-async function finishIsolated(h: ReturnType<typeof setup>, changeId: string, write: (cwd: string) => void): Promise<string> {
+async function finishIsolated(h: ReturnType<typeof setup>, changeId: string, write: (cwd: string) => void, paths?: string): Promise<string> {
   const cwd = h.store.work.change(changeId)!.cwd
-  const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: changeId, instruction: 'edit', access: 'write' })
+  const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: changeId, instruction: 'edit', access: 'write', ...(paths !== undefined ? { paths } : {}) })
   const runId = /(?:started|reserved) (run-\d+)/.exec(dispatched)![1]!
   write(cwd)
   await h.service.manageTask({ action: 'finish', task_id: changeId, run_id: runId })
@@ -6003,7 +6003,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       await runGit(['add', '.gitignore'], repo)
       await runGit(['commit', '-m', 'ignore it'], repo)
       const created = JSON.parse(await h.service.manageTask({ action: 'create', title: 'Iso', goal: 'land', dir: repo, isolation: 'worktree', human_review: true })) as { id: string }
-      await finishIsolated(h, created.id, cwd => writeFileSync(join(cwd, 'made.txt'), 'made'))
+      await finishIsolated(h, created.id, cwd => writeFileSync(join(cwd, 'made.txt'), 'made'), JSON.stringify([{ path: 'made.txt', type: 'file' }]))
       writeFileSync(join(repo, 'made.txt'), 'human draft')
       const refused = await h.service.integrateWork(created.id, 'merge')
       expect(refused).toMatchObject({ ok: false, code: 'invalid' })

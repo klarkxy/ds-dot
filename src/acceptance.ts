@@ -3,6 +3,7 @@
  * Snapshots stay in the artifact store. This module only names and compares them.
  */
 import { createHash } from 'node:crypto'
+import type { SnapshotFilter } from './artifacts.ts'
 import { absoluteScopePath, canonicalPath, pathsOverlap, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WriteScope } from './work.ts'
 
 export interface DeliveryChange {
@@ -85,16 +86,20 @@ export interface SubjectSnapshot {
   readonly deleted: readonly string[]
   /** Present when the on-disk manifest declared exclusions, including an empty list. */
   readonly exclusions?: readonly SubjectExclusion[]
+  /** Git-ignore list captured with this manifest; absent on legacy manifests. */
+  readonly gitIgnored?: readonly string[]
+  readonly gitProtected?: readonly string[]
+  readonly gitOpenDirs?: readonly string[]
 }
 
 /** Reads the artifact store and the live workspace. A missing read is a refusal, not a skip. */
 export interface SubjectLook {
   read(ref: string): SubjectSnapshot | undefined
   /** Relative paths in the workspace now. Undefined means the tree could not be read. */
-  live(workspaceRoot: string, scope?: WriteScope): readonly string[] | undefined
+  live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | undefined
   body(workspaceRoot: string, path: string): Uint8Array | undefined
   /** Scan-time exclusions currently in the workspace. Undefined means the tree could not be read. */
-  boundaries?(workspaceRoot: string, scope?: WriteScope): readonly SubjectExclusion[] | undefined
+  boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | undefined
 }
 
 /**
@@ -190,12 +195,6 @@ function pathKey(value: string, platform: NodeJS.Platform): string {
   return foldRel(value, platform)
 }
 
-function relUnder(parent: string, child: string, platform: NodeJS.Platform): boolean {
-  const folder = foldRel(parent, platform).replace(/\/+$/, '')
-  const rel = foldRel(child, platform)
-  return rel === folder || rel.startsWith(`${folder}/`)
-}
-
 function isIgnoredDirectoryReason(reason: string): boolean {
   return reason === 'ignored directory'
 }
@@ -208,8 +207,37 @@ function isLinkReason(reason: string): boolean {
   return reason === 'symlink' || reason.startsWith('symlink:')
 }
 
-function ignoreCovered(exclusions: readonly SubjectExclusion[], rel: string, platform: NodeJS.Platform): boolean {
-  return exclusions.some(item => isIgnoredDirectoryReason(item.reason) && relUnder(item.path, rel, platform))
+interface ExclusionIndex {
+  readonly ignoredDirs: ReadonlySet<string>
+  readonly ignoredFiles: ReadonlySet<string>
+}
+
+function indexExclusions(exclusions: readonly SubjectExclusion[], platform: NodeJS.Platform): ExclusionIndex {
+  const ignoredDirs = new Set<string>()
+  const ignoredFiles = new Set<string>()
+  for (const item of exclusions) {
+    const key = foldRel(item.path, platform)
+    if (isIgnoredDirectoryReason(item.reason)) ignoredDirs.add(key.replace(/\/+$/, ''))
+    if (isIgnoredFileReason(item.reason)) ignoredFiles.add(key)
+  }
+  return { ignoredDirs, ignoredFiles }
+}
+
+function pathAtOrUnder(paths: ReadonlySet<string>, rel: string, platform: NodeJS.Platform): boolean {
+  const folded = foldRel(rel, platform)
+  if (paths.has(folded)) return true
+  for (let index = folded.indexOf('/'); index !== -1; index = folded.indexOf('/', index + 1)) {
+    if (paths.has(folded.slice(0, index))) return true
+  }
+  return false
+}
+
+function ignoreCoveredAt(index: ExclusionIndex, rel: string, platform: NodeJS.Platform): boolean {
+  return pathAtOrUnder(index.ignoredDirs, rel, platform)
+}
+
+function ignoredFileAt(index: ExclusionIndex, rel: string, platform: NodeJS.Platform): boolean {
+  return index.ignoredFiles.has(foldRel(rel, platform))
 }
 
 function exclusionKey(item: SubjectExclusion, platform: NodeJS.Platform): string {
@@ -290,11 +318,19 @@ export function contributionGap(
   platform: NodeJS.Platform = process.platform,
 ): string | undefined {
   const exclusions = effectiveExclusions(manifest)
+  const exclusionIndex = indexExclusions(exclusions, platform)
   const earlier = new Map(prior.map(file => [pathKey(file.path, platform), file]))
   const saved = new Map(manifest.saved.map(file => [pathKey(file.path, platform), file]))
-  const excluded = (rel: string) => ignoreCovered(exclusions, rel, platform)
-  const changeOf = (rel: string) => subject.changes.find(item => sameRel(item.path, rel, platform))
-  const dirty = (rel: string) => subject.protectedDirty.some(item => sameRel(item, rel, platform))
+  const excluded = (rel: string) => ignoreCoveredAt(exclusionIndex, rel, platform)
+  const changeByPath = new Map<string, DeliveryChange>()
+  for (const change of subject.changes) {
+    const key = pathKey(change.path, platform)
+    if (!changeByPath.has(key)) changeByPath.set(key, change)
+  }
+  const dirtySet = new Set(subject.protectedDirty.map(rel => pathKey(rel, platform)))
+  const deletedSet = new Set(manifest.deleted.map(rel => pathKey(rel, platform)))
+  const changeOf = (rel: string) => changeByPath.get(pathKey(rel, platform))
+  const dirty = (rel: string) => dirtySet.has(pathKey(rel, platform))
   for (const entry of manifest.saved) {
     if (excluded(entry.path)) continue
     const before = earlier.get(pathKey(entry.path, platform))
@@ -312,7 +348,7 @@ export function contributionGap(
   }
   for (const file of prior) {
     if (excluded(file.path) || saved.has(pathKey(file.path, platform))) continue
-    if (!manifest.deleted.some(item => sameRel(item, file.path, platform))) return `baseline file ${file.path} is missing from the delivery`
+    if (!deletedSet.has(pathKey(file.path, platform))) return `baseline file ${file.path} is missing from the delivery`
     const change = changeOf(file.path)
     if (!change || change.kind !== 'deleted') return `${file.path} was removed from its original baseline`
   }
@@ -353,17 +389,24 @@ export function subjectMaterial(
   if (subject.writeScope && scopeKey(subject.writeScope, subject.workspaceRoot, platform) !== scopeKey(deliveryScope(runs), subject.workspaceRoot, platform)) return 'delivery scope does not match the writer runs'
   if (manifest.saved.some(entry => !scoped(entry.path)) || manifest.deleted.some(name => !scoped(name))) return 'snapshot contains a path outside the delivery scope'
   const snapshotExclusions = effectiveExclusions(manifest)
+  const snapshotIndex = indexExclusions(snapshotExclusions, platform)
   if (!sameExclusionSet(subject.exclusions, snapshotExclusions, platform)) return 'delivery exclusions do not match the snapshot'
+  const savedByPath = new Map<string, (typeof manifest.saved)[number]>()
+  for (const item of manifest.saved) {
+    const key = foldRel(item.path, platform)
+    if (!savedByPath.has(key)) savedByPath.set(key, item)
+  }
+  const deletedSet = new Set(manifest.deleted.map(item => foldRel(item, platform)))
   for (const change of subject.changes) {
     if (change.kind === 'deleted') {
-      if (!manifest.deleted.some(item => sameRel(item, change.path, platform))) return `deleted ${change.path} is not in the snapshot`
+      if (!deletedSet.has(foldRel(change.path, platform))) return `deleted ${change.path} is not in the snapshot`
       continue
     }
-    const saved = manifest.saved.find(item => sameRel(item.path, change.path, platform))
+    const saved = savedByPath.get(foldRel(change.path, platform))
     if (!saved || !change.sha256 || change.sha256 !== saved.sha256) return `changed ${change.path} has no matching content`
   }
-  const accounted = (rel: string) => subject.changes.some(item => sameRel(item.path, rel, platform))
-    || subject.protectedDirty.some(item => sameRel(item, rel, platform))
+  const accountedSet = new Set([...subject.changes.map(item => foldRel(item.path, platform)), ...subject.protectedDirty.map(item => foldRel(item, platform))])
+  const accounted = (rel: string) => accountedSet.has(foldRel(rel, platform))
   for (const entry of manifest.saved) if (!accounted(entry.path)) return `snapshot file ${entry.path} is not in the delivery`
   for (const name of manifest.deleted) if (!accounted(name)) return `snapshot deletion ${name} is not in the delivery`
   for (const ref of subject.baselineRefs) {
@@ -376,11 +419,12 @@ export function subjectMaterial(
     const gap = evidenceRefGap(ref)
     if (gap) return gap
   }
-  const live = look.live(subject.workspaceRoot, subject.writeScope)
+  const filter = { ignored: manifest.gitIgnored ?? [], protected: manifest.gitProtected ?? [], openDirs: manifest.gitOpenDirs ?? [] }
+  const live = look.live(subject.workspaceRoot, subject.writeScope, filter)
   if (!live) return 'workspace could not be read'
   const deliveryLinks = snapshotExclusions.filter(item => isLinkReason(item.reason))
   if (look.boundaries) {
-    const liveBounds = look.boundaries(subject.workspaceRoot, subject.writeScope)
+    const liveBounds = look.boundaries(subject.workspaceRoot, subject.writeScope, filter)
     if (!liveBounds) return 'workspace could not be read'
     const liveLinks = liveBounds.filter(item => isLinkReason(item.reason) && scoped(item.path))
     if (!sameExclusionSet(deliveryLinks, liveLinks, platform)) return 'source link appeared or changed'
@@ -401,29 +445,30 @@ export function subjectMaterial(
     if (!baseline) continue
     for (const entry of baseline.saved) {
       if (!scoped(entry.path)) continue
-      if (ignoreCovered(snapshotExclusions, entry.path, platform)) continue
+      if (ignoreCoveredAt(snapshotIndex, entry.path, platform)) continue
       if (deliveryLinks.some(item => sameRel(item.path, entry.path, platform))) return `${entry.path} became a link`
-      const kept = manifest.saved.some(item => sameRel(item.path, entry.path, platform))
-        || manifest.deleted.some(item => sameRel(item, entry.path, platform))
-      if (!kept) return `baseline file ${entry.path} is missing from the delivery`
+      const key = foldRel(entry.path, platform)
+      if (!savedByPath.has(key) && !deletedSet.has(key)) return `baseline file ${entry.path} is missing from the delivery`
     }
   }
+  const liveSet = new Set(live.map(rel => foldRel(rel, platform)))
   for (const rel of live) {
     if (!scoped(rel)) continue
-    if (ignoreCovered(snapshotExclusions, rel, platform)) continue
-    if (snapshotExclusions.some(item => isIgnoredFileReason(item.reason) && sameRel(item.path, rel, platform))) continue
-    if (manifest.deleted.some(item => sameRel(item, rel, platform))) return `deleted ${rel} is still in the workspace`
-    const saved = manifest.saved.find(item => sameRel(item.path, rel, platform))
+    if (ignoreCoveredAt(snapshotIndex, rel, platform)) continue
+    if (ignoredFileAt(snapshotIndex, rel, platform)) continue
+    const key = foldRel(rel, platform)
+    if (deletedSet.has(key)) return `deleted ${rel} is still in the workspace`
+    const saved = savedByPath.get(key)
     if (!saved) return `live file ${rel} is not in the delivery`
     const body = look.body(subject.workspaceRoot, rel)
     if (!body || digest(body) !== saved.sha256) return `workspace changed since the delivery snapshot: ${rel}`
   }
   for (const name of manifest.deleted) {
-    if (live.some(rel => sameRel(rel, name, platform))) return `deleted ${name} is still in the workspace`
+    if (liveSet.has(foldRel(name, platform))) return `deleted ${name} is still in the workspace`
   }
   for (const entry of manifest.saved) {
-    if (ignoreCovered(snapshotExclusions, entry.path, platform)) continue
-    if (live.some(rel => sameRel(rel, entry.path, platform))) continue
+    if (ignoreCoveredAt(snapshotIndex, entry.path, platform)) continue
+    if (liveSet.has(foldRel(entry.path, platform))) continue
     return `snapshot file ${entry.path} is gone from the workspace`
   }
   const prior = writerPrior(baselines, runs, ref => look.read(ref), platform)

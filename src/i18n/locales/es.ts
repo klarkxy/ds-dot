@@ -240,7 +240,7 @@ const esUi: UiText = {
   sDefaultTaskPreset: 'Preajuste de tarea',
   sDefaultTaskPreset_standard: 'Estándar',
   'sDefaultTaskPreset_dot-worker': 'Ligero',
-  sDefaultTaskPresetDesc: 'Preajuste predeterminado para tareas nuevas (ella puede elegir otro al delegar). Estándar: usa el valor predeterminado de DSH. Ligero: los comandos de más de 5 s pasan automáticamente a segundo plano, sin herramientas anidadas de subagentes, flujos ni programación.',
+  sDefaultTaskPresetDesc: 'Preajuste predeterminado para tareas nuevas (ella puede elegir otro al delegar). Estándar: usa el valor predeterminado de DSH. Ligero: los comandos de más de 15 s pasan automáticamente a segundo plano, sin herramientas anidadas de subagentes, flujos ni programación.',
   sReflection: 'Reflexión en segundo plano',
   sReflectionDesc: 'Como máximo una vez al día en reposo tras charla nueva: repasa lo reciente, actualiza su cognición (usa turnos) y avisa conflictos luego.',
   sReflection_on: 'Activada',

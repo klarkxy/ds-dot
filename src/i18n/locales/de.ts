@@ -240,7 +240,7 @@ const deUi: UiText = {
   sDefaultTaskPreset: 'Aufgaben-Preset',
   sDefaultTaskPreset_standard: 'Standard',
   'sDefaultTaskPreset_dot-worker': 'Leichtgewichtig',
-  sDefaultTaskPresetDesc: 'Standard-Preset für neue Aufgaben (beim Delegieren kann sie ein anderes wählen). Standard: verwendet die DSH-Vorgabe. Leicht: Befehle über 5 Sekunden laufen automatisch im Hintergrund, ohne verschachtelte Werkzeuge für Subagenten, Workflows oder Zeitpläne.',
+  sDefaultTaskPresetDesc: 'Standard-Preset für neue Aufgaben (beim Delegieren kann sie ein anderes wählen). Standard: verwendet die DSH-Vorgabe. Leicht: Befehle über 15 Sekunden laufen automatisch im Hintergrund, ohne verschachtelte Werkzeuge für Subagenten, Workflows oder Zeitpläne.',
   sReflection: 'Hintergrund-Reflexion',
   sReflectionDesc: 'Höchstens täglich im Leerlauf nach neuem Gespräch: prüft jüngste Arbeit, aktualisiert Erkenntnisse (kostet Züge) und meldet Konflikte beim nächsten Mal.',
   sReflection_on: 'Ein',

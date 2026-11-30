@@ -240,7 +240,7 @@ const ptUi: UiText = {
   sDefaultTaskPreset: 'Predefinição de tarefa',
   sDefaultTaskPreset_standard: 'Padrão',
   'sDefaultTaskPreset_dot-worker': 'Leve',
-  sDefaultTaskPresetDesc: 'Predefinição usada por padrão em tarefas novas (ela pode escolher outra ao delegar). Padrão: usa a configuração do DSH. Leve: comandos com mais de 5 s passam automaticamente para segundo plano, sem ferramentas aninhadas de subagentes, fluxos ou agendamento.',
+  sDefaultTaskPresetDesc: 'Predefinição usada por padrão em tarefas novas (ela pode escolher outra ao delegar). Padrão: usa a configuração do DSH. Leve: comandos com mais de 15 s passam automaticamente para segundo plano, sem ferramentas aninhadas de subagentes, fluxos ou agendamento.',
   sReflection: 'Reflexão em segundo plano',
   sReflectionDesc: 'No máximo 1 vez ao dia quando ociosa após novo papo: revê o recente, atualiza a cognição (usa turnos) e avisa conflitos depois.',
   sReflection_on: 'Ativada',

@@ -1363,7 +1363,7 @@ describe('dispatch settings layout', () => {
         target: { kind: 'setting' as const, field: 'defaultTaskPreset' as const },
         before: 'standard',
         after: 'dot-worker',
-        reason: 'promote long shell commands after 5s',
+        reason: 'promote long shell commands after 15s',
         createdAt: 1,
       },
       {

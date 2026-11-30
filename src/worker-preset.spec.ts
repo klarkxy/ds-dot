@@ -67,7 +67,7 @@ function findGlobalDshDir(): string | undefined {
 const globalDshDir = findGlobalDshDir()
 
 describe('dot-worker preset definition', () => {
-  it('matches rc.5 standard toolset while isolating 5s shell promotion and omitting delegation/schedule/goal', () => {
+  it('matches rc.5 standard toolset while isolating 15s shell promotion and omitting delegation/schedule/goal', () => {
     const def = buildWorkerPresetDefinition()
     expect(def.id).toBe(WORKER_PRESET_ID)
     expect(def.name.trim().length).toBeGreaterThan(0)

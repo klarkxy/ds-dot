@@ -240,7 +240,7 @@ const frUi: UiText = {
   sDefaultTaskPreset: 'Préréglage de tâche',
   sDefaultTaskPreset_standard: 'Standard',
   'sDefaultTaskPreset_dot-worker': 'Léger',
-  sDefaultTaskPresetDesc: 'Préréglage utilisé par défaut pour les nouvelles tâches (elle peut en choisir un autre en les déléguant). Standard : conserve le réglage DSH. Léger : les commandes de plus de 5 s passent automatiquement en arrière-plan, sans outils imbriqués de sous-agents, workflows ou planification.',
+  sDefaultTaskPresetDesc: 'Préréglage utilisé par défaut pour les nouvelles tâches (elle peut en choisir un autre en les déléguant). Standard : conserve le réglage DSH. Léger : les commandes de plus de 15 s passent automatiquement en arrière-plan, sans outils imbriqués de sous-agents, workflows ou planification.',
   sReflection: 'Réflexion en arrière-plan',
   sReflectionDesc: 'Au plus 1 fois/jour au repos après un nouvel échange : relit le récent, met à jour sa cognition (coûte des tours) et signale les conflits ensuite.',
   sReflection_on: 'Activée',

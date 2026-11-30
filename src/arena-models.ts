@@ -98,11 +98,14 @@ function lookupDocumentModel(raw: string, document: ArenaDocument, byId: Map<str
   return matches.length === 1 ? matches[0] : undefined
 }
 
+/** Gateway routing modifiers that pick a serving variant, not a model revision. */
+const ROUTE_MODIFIER = /:(free|thinking|online|nitro|floor|extended|exacto|beta)$/i
+
 /** Try gateway prefixes and routing suffixes without weakening the primary exact id first. */
 function documentModelFor(model: ArenaCatalogModel, document: ArenaDocument, byId: Map<string, ArenaDocumentModel>): ArenaDocumentModel | undefined {
   const original = model.model.trim()
   const afterSlash = original.slice(original.lastIndexOf('/') + 1)
-  const beforeColon = afterSlash.split(':', 1)[0]!
+  const beforeColon = afterSlash.replace(ROUTE_MODIFIER, '')
   const withoutLatest = beforeColon.replace(/-latest$/i, '')
   for (const candidate of [original, afterSlash, beforeColon, withoutLatest]) {
     const found = lookupDocumentModel(candidate, document, byId)

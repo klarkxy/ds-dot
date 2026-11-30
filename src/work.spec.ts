@@ -980,7 +980,7 @@ describe('run origin provenance', () => {
   })
 
 
-  it('deduplicates failed writer runs and their rework/unverified verifications', async () => {
+  async function roundsHarness() {
     const { book } = openBook()
     const change = await book.createChange({ title: 'Rounds', cwd: '/proj', goal: 'Test', requirements: [{ requirementRef: 'R1', text: 'Test', required: true }], at: 1 })
     const startRun = async (at: number) => {
@@ -1002,7 +1002,11 @@ describe('run origin provenance', () => {
       if (!('id' in row)) throw new Error(row.message)
       return row
     }
+    return { book, change, startRun, finish, verify }
+  }
 
+  it('deduplicates failed writer runs and their rework/unverified verifications', async () => {
+    const { book, change, startRun, finish, verify } = await roundsHarness()
     const failedRun = await startRun(10)
     await finish(failedRun, 'failed', 20)
     await verify([failedRun], 'fail', 30)
@@ -1030,6 +1034,31 @@ describe('run origin provenance', () => {
     await verify([secondFailed], 'fail', 110)
     expect(book.failedRounds(change.id)).toBe(1)
     expect(book.failedRoundsAcrossInputs(change.id)).toBe(4)
+  })
+
+  it('counts later rework verdicts even when runIds also name an earlier failed run', async () => {
+    const { book, change, startRun, finish, verify } = await roundsHarness()
+    const run1 = await startRun(10)
+    await finish(run1, 'failed', 20)
+    await verify([run1], 'fail', 30)
+    expect(book.failedRounds(change.id)).toBe(1)
+    const run2 = await startRun(40)
+    await finish(run2, 'completed', 50)
+    await verify([run1, run2], 'fail', 60)
+    expect(book.failedRounds(change.id)).toBe(2)
+    const run3 = await startRun(70)
+    await finish(run3, 'completed', 80)
+    await verify([run1, run2, run3], 'fail', 90)
+    expect(book.failedRounds(change.id)).toBe(3)
+  })
+
+  it('lets one failed run absorb only one verification', async () => {
+    const { book, change, startRun, finish, verify } = await roundsHarness()
+    const run1 = await startRun(10)
+    await finish(run1, 'failed', 20)
+    await verify([run1], 'fail', 30)
+    await verify([run1], 'fail', 40)
+    expect(book.failedRounds(change.id)).toBe(2)
   })
 
   it('settles watchdog-stopped runs with closeReason watchdog without incrementing failedRounds', async () => {

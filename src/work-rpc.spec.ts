@@ -3,7 +3,7 @@
  * forwards the same versioned arguments every consumer sends. A service-level
  * double-check keeps an older input, decision or delivery from being applied.
  */
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -230,11 +230,16 @@ describe('work.* RPC contract', () => {
       await vi.advanceTimersByTimeAsync(30_000)
       expect(stops).toBe(3)
       h.host.stopActivity = async () => { stops += 1; return { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true } }
+      h.host.latestReply = async () => 'Done. Opened https://github.com/acme/widgets/pull/12'
       h.advanceNow(30_000)
       await vi.advanceTimersByTimeAsync(30_000)
       expect(stops).toBe(4)
       expect(h.store.work.run(reserved.run.id)?.phase).toBe('failed')
       expect(h.store.work.occupying().some(row => row.id === reserved.run.id)).toBe(false)
+      const report = join(h.home, 'artifacts', 'evidence', `${reserved.run.id}.md`)
+      expect(existsSync(report)).toBe(true)
+      expect(readFileSync(report, 'utf8')).toContain('https://github.com/acme/widgets/pull/12')
+      expect(h.store.linksFor(change.id)).toEqual([expect.objectContaining({ number: 12, origin: 'auto' })])
     } finally { await h.service.dispose(); vi.useRealTimers(); rmSync(h.project, { recursive: true, force: true }); rmSync(h.home, { recursive: true, force: true }) }
   })
 

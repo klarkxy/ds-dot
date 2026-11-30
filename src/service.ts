@@ -2019,7 +2019,12 @@ export class DotService {
         }
         if (retry.nextAt > now) continue
         try {
-          const res = await this.track(() => reconcileRun(this.store.work, this.runHost(), run.id, this.now()))
+          const res = await this.track(async () => {
+            const result = await reconcileRun(this.store.work, this.runHost(), run.id, this.now())
+            const settled = this.store.work.run(run.id)
+            if ((settled?.phase === 'completed' || settled?.phase === 'failed' || settled?.phase === 'stopped') && run.phase === 'settling') await this.captureRunReport(run.id)
+            return result
+          })
           if (res.ok) this.watchdog.noteReconcileSuccess(run)
           else this.watchdog.noteReconcileFailure(run, res.message)
         } catch (error) {

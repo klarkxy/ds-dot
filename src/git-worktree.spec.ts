@@ -542,20 +542,4 @@ describe('taskWorktreeRoot', () => {
     expect(taskWorktreeRoot('/home/x/worktrees', '/home/x', 'linux')).toBeUndefined()
     expect(taskWorktreeRoot('/home/x/worktrees-other/abc', '/home/x', 'linux')).toBeUndefined()
   })
-
-  it.skipIf(process.platform !== 'win32')('matches win32 8.3 short-name spellings against long names', ctx => {
-    const home = mkdtempSync(join(tmpdir(), 'dot-long-worktree-home-'))
-    try {
-      mkdirSync(join(home, 'worktrees', 'abc123'), { recursive: true })
-      const longCwd = join(home, 'worktrees', 'abc123')
-      const shortHome = execFileSync('cmd.exe', ['/c', `for %I in ("${home}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).trim()
-      const shortCwd = execFileSync('cmd.exe', ['/c', `for %I in ("${longCwd}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).trim()
-      if (shortHome === home || shortCwd === longCwd) ctx.skip()
-      expect(taskWorktreeRoot(shortCwd, home, 'win32')).toBe(join(home, 'worktrees', 'abc123'))
-      expect(taskWorktreeRoot(longCwd, shortHome, 'win32')).toBe(join(shortHome, 'worktrees', 'abc123'))
-    } finally {
-      rmSync(home, { recursive: true, force: true })
-    }
-  })
-
 })

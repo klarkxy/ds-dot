@@ -684,6 +684,15 @@ function rootsOverlap(left: string, right: string, platform: NodeJS.Platform): b
   return pathsOverlap(canonicalPath(left, platform), canonicalPath(right, platform), platform)
 }
 
+/** Persistent run order is the numeric id when present, then the string id for stable ties. */
+function compareRunIds(left: string, right: string): number {
+  const number = (id: string) => /^run-(\d+)$/.exec(id)?.[1]
+  const ln = number(left)
+  const rn = number(right)
+  if (ln !== undefined && rn !== undefined && ln !== rn) return Number(ln) - Number(rn)
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
 /** Persistent verification order is the numeric id, not the string. `v-10` is newer than `v-9`. */
 function verificationOrder(id: string): number {
   const match = /^v-(\d+)$/.exec(id)
@@ -886,8 +895,8 @@ export class WorkBook {
   }
 
   /**
-   * A verification of a failed writer run is evidence for that same logical round,
-   * so it does not count again when its runIds overlap the failed writer rows.
+   * A verification of the latest failed writer run is evidence for that same
+   * logical round, but one failed run absorbs at most one verification.
    */
   private countFailedRounds(changeId: string, currentInput: boolean): number {
     const change = this.changes.get(changeId)!
@@ -896,10 +905,27 @@ export class WorkBook {
     const failedRuns = [...this.runs.values()].filter(run =>
       run.changeId === changeId && run.kind !== 'review' && run.phase === 'failed' && sameInput(run))
     const failedRunIds = new Set(failedRuns.map(run => run.id))
-    const failedVerifications = [...this.verifications.values()].filter(row =>
-      row.changeId === changeId && sameInput(row)
-      && (row.verdict === 'rework' || row.verdict === 'unverified')
-      && !row.runIds.some(id => failedRunIds.has(id))).length
+    const writers = new Map([...this.runs.values()]
+      .filter(run => run.changeId === changeId && run.kind !== 'review')
+      .map(run => [run.id, run]))
+    const verifications = [...this.verifications.values()]
+      .filter(row => row.changeId === changeId && sameInput(row) && (row.verdict === 'rework' || row.verdict === 'unverified'))
+      .sort((left, right) => left.createdAt - right.createdAt || verificationOrder(left.id) - verificationOrder(right.id))
+    const absorbed = new Set<string>()
+    let failedVerifications = 0
+    for (const row of verifications) {
+      let latest: RunRecord | undefined
+      for (const id of row.runIds) {
+        const run = writers.get(id)
+        if (!run) continue
+        if (!latest || run.createdAt > latest.createdAt || (run.createdAt === latest.createdAt && compareRunIds(run.id, latest.id) > 0)) latest = run
+      }
+      if (latest && failedRunIds.has(latest.id) && !absorbed.has(latest.id)) {
+        absorbed.add(latest.id)
+      } else {
+        failedVerifications += 1
+      }
+    }
     return failedRuns.length + failedVerifications
   }
 

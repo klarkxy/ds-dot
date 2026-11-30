@@ -3357,6 +3357,38 @@ describe('DotService work dispatch', () => {
     } finally { await h.service.dispose(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
   })
 
+
+  it('counts default closeout run_ids across repeated rework until the three-strike refusal', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-default-rounds-home-'))
+    const h = setup(undefined, undefined, home)
+    const dir = mkdtempSync(join(tmpdir(), 'dot-default-rounds-'))
+    writeFileSync(join(dir, 'a.ts'), 'before')
+    try {
+      const created = JSON.parse(await h.service.manageTask({ action: 'create', title: 'Ship', goal: 'land', dir })) as { id: string }
+      const round = async (index: number, finishVerdict?: 'fail') => {
+        const started = await h.service.manageTask({ action: 'dispatch', task_id: created.id, message: 'try', access: 'write' })
+        const runId = /started (run-\d+)/.exec(started)?.[1]
+        expect(runId, started).toBeTruthy()
+        writeFileSync(join(dir, 'a.ts'), `after ${index}`)
+        await h.service.manageTask({ action: 'finish', task_id: created.id, run_id: runId, ...(finishVerdict ? { verdict: finishVerdict } : {}) })
+        const current = h.store.work.change(created.id)!
+        const result = await h.service.manageTask({
+          action: 'closeout', task_id: created.id, expected_input_ref: current.currentInputRef, expected_input_revision: current.currentRevision,
+          checks: [{ requirementRef: 'goal', applicability: 'applicable', verdict: 'fail', evidenceRefs: [`run:${runId}`] }],
+        })
+        expect(JSON.parse(result)).toMatchObject({ verdict: 'rework' })
+        return runId!
+      }
+      await round(1, 'fail')
+      expect(h.store.work.failedRounds(created.id)).toBe(1)
+      await round(2)
+      expect(h.store.work.failedRounds(created.id)).toBe(2)
+      await round(3)
+      expect(h.store.work.failedRounds(created.id)).toBe(3)
+      await expect(h.service.manageTask({ action: 'dispatch', task_id: created.id, message: 'again', access: 'write' })).rejects.toThrow(/Stop and ask the human/)
+    } finally { await h.service.dispose(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
+  })
+
   it('keeps a later review baseline from hiding the pre-work change', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dot-attr-home-'))
     const h = setup(undefined, undefined, home)

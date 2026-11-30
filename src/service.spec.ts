@@ -2435,6 +2435,220 @@ describe('idle delivery and reconciliation', () => {
     expect(h.delays()).toContain(480_000)
     await h.service.dispose()
   })
+  it('wakes Dorothy once for a fake-running run, then again only after new activity', async () => {
+    const h = setup({ idleCheckMinutes: 1 })
+    try {
+      await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Fake running', cwd: '/fake-running', goal: 'g', at: 1 })
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'go' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      const sid = h.store.work.run(runId)!.sessionId!
+      h.running.add(sid)
+      await h.service.flushNotices()
+      h.advance(15 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      const first = h.relayed.filter(item => item.text.includes('still marked running'))
+      expect(first).toHaveLength(1)
+      expect(first[0]?.text).toContain('no events, tool activity, or delivery progress for 15 minutes')
+      expect(first[0]?.text).toContain('Use dot_task to inspect or stop this run')
+
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      expect(h.relayed.filter(item => item.text.includes('still marked running'))).toHaveLength(1)
+
+      h.service.onSessionEvent(sid, { type: 'assistant/message', seq: 1, time: 901_000, data: { turn: 1, step: 1 } } as never)
+      h.advance(15 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      expect(h.relayed.filter(item => item.text.includes('still marked running'))).toHaveLength(2)
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+
+  it('schedules a follow-up check exactly when a run crosses the fake-running threshold', async () => {
+    const h = setup({ idleCheckMinutes: 10 })
+    try {
+      const dot = await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Due fake run', cwd: '/due-fake-run', goal: 'g', at: 1 })
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'go' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      const sid = h.store.work.run(runId)!.sessionId!
+      h.running.add(sid)
+      h.service.onStatus(dot, 'idle')
+      await h.service.flushNotices()
+
+      h.advance(10 * 60_000)
+      h.fire(600_000)
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      expect(h.relayed.filter(item => item.text.includes('still marked running'))).toEqual([])
+      expect(h.delays()).toContain(900_000)
+
+      h.advance(5 * 60_000)
+      h.fire(900_000)
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      const found = h.relayed.filter(item => item.text.includes('still marked running'))
+      expect(found).toHaveLength(1)
+      expect(found[0]?.text).toContain('Due fake run')
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('reports each fake-running run once per silent segment', async () => {
+    const h = setup({ idleCheckMinutes: 10 })
+    try {
+      await h.service.ensureDot()
+      const firstChange = await h.service.createWorkChange({ title: 'First stuck', cwd: '/first-stuck', goal: 'g', at: 1 })
+      const firstDispatch = await h.service.manageTask({ action: 'dispatch', task_id: firstChange.id, access: 'read', instruction: 'go' })
+      const firstRunId = /started (run-\d+)/.exec(firstDispatch)![1]!
+      const firstSid = h.store.work.run(firstRunId)!.sessionId!
+      h.running.add(firstSid)
+
+      h.advance(5 * 60_000)
+      const secondChange = await h.service.createWorkChange({ title: 'Second stuck', cwd: '/second-stuck', goal: 'g', at: 1 })
+      const secondDispatch = await h.service.manageTask({ action: 'dispatch', task_id: secondChange.id, access: 'read', instruction: 'go' })
+      const secondRunId = /started (run-\d+)/.exec(secondDispatch)![1]!
+      const secondSid = h.store.work.run(secondRunId)!.sessionId!
+      h.running.add(secondSid)
+      await h.service.flushNotices()
+
+      h.advance(10 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      let reports = h.relayed.filter(item => item.text.includes('still marked running'))
+      expect(reports).toHaveLength(1)
+      expect(reports[0]?.text).toContain('First stuck')
+      expect(reports[0]?.text).not.toContain('Second stuck')
+
+      h.advance(5 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      reports = h.relayed.filter(item => item.text.includes('still marked running'))
+      expect(reports).toHaveLength(2)
+      expect(reports[1]?.text).toContain('Second stuck')
+      expect(reports[1]?.text).not.toContain('First stuck')
+
+      h.service.onSessionEvent(firstSid, { type: 'assistant/message', seq: 1, time: 1_201_000, data: { turn: 1, step: 1 } } as never)
+      h.advance(15 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      reports = h.relayed.filter(item => item.text.includes('still marked running'))
+      expect(reports).toHaveLength(3)
+      expect(reports[2]?.text).toContain('First stuck')
+      expect(reports[2]?.text).not.toContain('Second stuck')
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+
+  it('keeps the original absolute fake-running deadline while another run stays active', async () => {
+    const h = setup({ idleCheckMinutes: 60 })
+    try {
+      await h.service.ensureDot()
+      const firstChange = await h.service.createWorkChange({ title: 'Silent A', cwd: '/silent-a', goal: 'g', at: 1 })
+      const firstDispatch = await h.service.manageTask({ action: 'dispatch', task_id: firstChange.id, access: 'read', instruction: 'go' })
+      const firstRunId = /started (run-\d+)/.exec(firstDispatch)![1]!
+      const firstSid = h.store.work.run(firstRunId)!.sessionId!
+      h.running.add(firstSid)
+      h.service.onStatus(firstSid, 'running')
+      const secondChange = await h.service.createWorkChange({ title: 'Busy B', cwd: '/busy-b', goal: 'g', at: 1 })
+      const secondDispatch = await h.service.manageTask({ action: 'dispatch', task_id: secondChange.id, access: 'read', instruction: 'go' })
+      const secondRunId = /started (run-\d+)/.exec(secondDispatch)![1]!
+      const secondSid = h.store.work.run(secondRunId)!.sessionId!
+      h.running.add(secondSid)
+      h.service.onStatus(secondSid, 'running')
+      await h.service.flushNotices()
+      expect(h.delays()).toContain(900_000)
+
+      let at = 1000
+      for (let step = 1; step <= 45; step += 1) {
+        h.advance(20_000)
+        at += 20_000
+        h.service.onSessionEvent(secondSid, { type: 'assistant/message', seq: step, time: at, data: { turn: 1, step } } as never)
+      }
+      h.fire(900_000)
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      const reports = h.relayed.filter(item => item.text.includes('still marked running'))
+      expect(reports).toHaveLength(1)
+      expect(reports[0]?.text).toContain('Silent A')
+      expect(reports[0]?.text).not.toContain('Busy B')
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('runs supplemental fake-running checks without releasing ordinary idle candidates early', async () => {
+    const subagents = { listDescendants: vi.fn(async () => [{ kind: 'child', id: 'child-1', activity: 'running', parentId: 'root', depth: 1 }]) }
+    const h = setup({ idleCheckMinutes: 60 }, undefined, undefined, { get: name => name === 'subagents' ? subagents : undefined })
+    try {
+      const dot = await h.service.ensureDot()
+      await h.service.createWorkChange({ title: 'Ordinary waiting', cwd: '/ordinary-waiting', goal: 'g', at: 1 })
+      const change = await h.service.createWorkChange({ title: 'Parent with child', cwd: '/parent-with-child', goal: 'g', at: 1 })
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'go' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      const sid = h.store.work.run(runId)!.sessionId!
+      h.running.add(sid)
+      h.service.onStatus(sid, 'running')
+      h.service.onStatus(dot, 'idle')
+      await h.service.flushNotices()
+
+      h.advance(15 * 60_000)
+      h.fire(900_000)
+      await new Promise(resolve => setImmediate(resolve))
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      expect(subagents.listDescendants).toHaveBeenCalled()
+      expect(h.relayed.filter(item => item.text.includes('Routine check:'))).toEqual([])
+
+      h.advance(45 * 60_000)
+      h.fire(3_600_000)
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      const routine = h.relayed.filter(item => item.text.includes('Routine check:'))
+      expect(routine).toHaveLength(1)
+      expect(routine[0]?.text).toContain('Ordinary waiting')
+      expect(routine[0]?.text).not.toContain('Parent with child')
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('clears the supplemental timer once the only fake-running run has been reported', async () => {
+    const h = setup({ idleCheckMinutes: 60 })
+    try {
+      await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Report once', cwd: '/report-once', goal: 'g', at: 1 })
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'go' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      const sid = h.store.work.run(runId)!.sessionId!
+      h.running.add(sid)
+      h.service.onStatus(sid, 'running')
+      await h.service.flushNotices()
+      h.advance(15 * 60_000)
+      h.fire(900_000)
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      expect(h.relayed.filter(item => item.text.includes('still marked running'))).toHaveLength(1)
+      expect(h.delays()).not.toContain(60_000)
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+
   it('tells a routine check to stay silent when the human has nothing to see', async () => {
     const h = setup({ idleCheckMinutes: 10 })
     const dot = await h.service.ensureDot()
@@ -8270,4 +8484,5 @@ describe('crash-safe prune recovery at service level', () => {
       rmSync(cwd, { recursive: true, force: true })
     }
   })
+
 })

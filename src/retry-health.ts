@@ -28,6 +28,11 @@ interface ActiveChain {
   readonly status: RetryStatus
 }
 
+export interface WaitInterval {
+  readonly start: number
+  readonly end: number
+}
+
 interface SessionState {
   seq: number
   turn: number
@@ -36,6 +41,7 @@ interface SessionState {
   settled: boolean
   active?: ActiveChain
   sessionAccumulatedMs: number
+  readonly waits: WaitInterval[]
 }
 
 const MAX_TIME = 8.64e15
@@ -126,6 +132,7 @@ export class RetryHealth {
     const delta = Math.max(0, atTime - active.waitStartedAt)
     active.status.accumulatedMs += delta
     state.sessionAccumulatedMs += delta
+    state.waits.push({ start: active.waitStartedAt, end: Math.max(active.waitStartedAt, atTime) })
     active.waitStartedAt = undefined
     return delta
   }
@@ -194,6 +201,16 @@ export class RetryHealth {
     return out
   }
 
+  /** Closed backoff waits plus the currently open one up to `now`. */
+  waitIntervals(sessionId: string, now?: number): readonly WaitInterval[] {
+    const state = this.sessions.get(sessionId)
+    if (!state) return []
+    const out = [...state.waits]
+    const open = state.active?.waitStartedAt
+    if (open !== undefined && now !== undefined && Number.isFinite(now)) out.push({ start: open, end: Math.max(open, now) })
+    return out
+  }
+
   accumulatedWaitMs(sessionId: string, now?: number): number {
     const state = this.sessions.get(sessionId)
     if (!state) return 0
@@ -211,7 +228,7 @@ export class RetryHealth {
     if (!ordinal(event.seq) || !validTime(event.time)) return false
     let state = this.sessions.get(sessionId)
     if (!state) {
-      state = { seq: -1, turn: -1, step: -1, ended: false, settled: false, sessionAccumulatedMs: 0 }
+      state = { seq: -1, turn: -1, step: -1, ended: false, settled: false, sessionAccumulatedMs: 0, waits: [] }
       this.sessions.set(sessionId, state)
     }
     if (event.seq <= state.seq) return false

@@ -84,7 +84,7 @@ import { dotOwnedCredentialRefs, mcpCredentialRefs } from './contracts.ts'
 import { MCP_CATALOG } from './mcp-catalog.ts'
 import { sharedDotMcp } from './mcp-shared.ts'
 import type { GateVerdict } from './tool-scope.ts'
-import { RunLifecycleTracker } from './run-lifecycle.ts'
+import { RunLifecycleTracker, type FakeRunningCandidate } from './run-lifecycle.ts'
 import type { WorkRunRetryStatus } from './contracts.ts'
 import type { WorkBoardItem } from './work-board.ts'
 import {
@@ -247,6 +247,10 @@ export class DotService {
   private watchedSync?: Promise<void>
   private readonly now: () => number
   private idleSince?: number
+  private fakeRunningTimer: unknown
+  private fakeRunningTimerAt?: number
+  private lastFakeCheckAt?: number
+  private readonly fakeRunningReports = new Map<string, number>()
   /** Changes to the agreements and cognition run one at a time, so two never start from the same text. */
   private knowledgeLane: Promise<unknown> = Promise.resolve()
   private requestedSegment?: { focus?: string }
@@ -334,6 +338,13 @@ export class DotService {
         return run !== undefined && !runIsTerminal(run)
       },
       onJobsActivity: () => this.armIdleCheck(),
+      activeRuns: () => this.store.work.occupying().flatMap(run => {
+        const sessionId = run.sessionId ?? run.requestedSessionId
+        return run.phase === 'active' && sessionId ? [{ runId: run.id, changeId: run.changeId, sessionId, startedAt: run.createdAt }] : []
+      }),
+      isSessionRunning: sessionId => this.host.isRunning(sessionId),
+      pendingWaitIntervals: (sessionId, now) => this.pending.waitIntervals(sessionId, now),
+      hasOpenPending: sessionId => this.pending.forSession(sessionId).length > 0,
       now: () => this.now(),
     })
     this.pending = new PendingHub(this.now)
@@ -362,12 +373,50 @@ export class DotService {
     this.lifecycle.onRetryChange(() => {
       this.armIdleCheck()
     })
+    this.store.work.onProgress((runId) => {
+      const run = this.store.work.run(runId)
+      const sessionId = run?.sessionId ?? run?.requestedSessionId
+      if (sessionId) this.lifecycle.noteRunProgress(sessionId, this.now())
+      this.armIdleCheck()
+    })
     this.lifecycle.ensureBackgroundJobsSubscription()
     this.idleChecker = new IdleChecker(
-      () => this.canIdleCheck()
-        ? idleCandidates(this.store.list(), this.pending.list(), this.store.workIdle(), this.retryingSessionIds(), this.backgroundBusySessionIds())
-        : [],
+      mode => {
+        if (!this.canIdleCheck()) return []
+        const ordinary = mode === 'all'
+          ? idleCandidates(this.store.list(), this.pending.list(), this.store.workIdle(), this.retryingSessionIds(), this.backgroundBusySessionIds())
+          : []
+        const fake = this.lifecycle.fakeRunningCandidates(this.now())
+        const combine = (found: readonly FakeRunningCandidate[]) => {
+          this.pruneFakeRunningReports()
+          const unreported = found.filter(candidate => this.fakeRunningReports.get(candidate.runId) !== candidate.lastActivityAt)
+          const combined = [...ordinary, ...unreported.map(candidate => {
+            const change = this.store.work.change(candidate.changeId)
+            const waited = candidate.deductedWaitMinutes
+            const tool = candidate.hasTimedOutOpenToolCall ? ' A foreground tool call has been open for over 1 hour.' : ''
+            return {
+              id: candidate.changeId,
+              title: change?.title ?? candidate.changeId,
+              status: 'active',
+              reason: `run ${candidate.runId} is still marked running but has had no events, tool activity, or delivery progress for ${candidate.silentMinutes} minutes (${waited} minutes of legitimate retry, approval, question, or quiet waiting deducted).${tool} Use dot_task to inspect or stop this run.`,
+              dedupeKey: `fake-running:${candidate.runId}:${candidate.lastActivityAt}`,
+              ephemeral: true,
+              fakeRunning: { runId: candidate.runId, lastActivityAt: candidate.lastActivityAt },
+            }
+          })]
+          this.armFakeRunningTimer()
+          return combined
+        }
+        return typeof (fake as Promise<readonly FakeRunningCandidate[]>).then === 'function'
+          ? (fake as Promise<readonly FakeRunningCandidate[]>).then(combine)
+          : combine(fake as readonly FakeRunningCandidate[])
+      },
       candidates => {
+        for (const row of candidates) {
+          const fake = row.fakeRunning
+          if (fake) this.fakeRunningReports.set(fake.runId, fake.lastActivityAt)
+        }
+        this.armFakeRunningTimer()
         this.emit({ event: DOT_TRACE.idleFired, message: 'Routine check fired.', data: { candidates: candidates.map(row => `${row.id}:${row.reason}`).join('; ') } })
         this.notify({ sessionId: this.store.dotSessionId!, kind: 'idle-check', text: `Routine check: ${candidates.map(row => `${row.id} "${row.title}": ${row.reason}`).join('; ')}\n  ${IDLE_SILENCE_HINT}`, at: this.now() })
       },
@@ -639,6 +688,7 @@ export class DotService {
       if (sourceKind !== 'tool-jobs') this.lifecycle.clearQuietWaitAbandoned(sessionId)
     }
     this.lifecycle.observeSessionEvent(sessionId, event)
+    this.armIdleCheck()
   }
 
   onAgentCreated(sessionId: string, status: 'idle' | 'running', events: readonly RawEvent[]): void {
@@ -1667,6 +1717,7 @@ export class DotService {
         )
       }
       this.idleChecker.cancel()
+      this.cancelFakeRunningTimer()
       this.cancelKeepalive()
       this.lastKeepaliveAt = undefined
       const archived: string[] = []
@@ -1727,6 +1778,8 @@ export class DotService {
         throw new DotError('dot/reset-incomplete', `Factory reset is incomplete: sessions were archived and artifact files were removed, but clearing Dorothy's records failed (${messageOf(failure)}). Request a new preview to retry the remaining cleanup.`)
       }
       this.pending.reset()
+      this.fakeRunningReports.clear()
+      this.lastFakeCheckAt = undefined
       this.fileReceipts.clear()
       this.diffPriors.clear()
       this.lifecycle.clearAll(this.now())
@@ -1932,6 +1985,50 @@ export class DotService {
       this.idleSince ??= this.now()
       this.idleChecker.arm(this.store.settings.idleCheckMinutes, Math.max(0, this.now() - this.idleSince))
     } else this.idleChecker.cancel()
+    this.armFakeRunningTimer()
+  }
+
+  private cancelFakeRunningTimer(): void {
+    if (this.fakeRunningTimer !== undefined) this.timer.clear(this.fakeRunningTimer)
+    this.fakeRunningTimer = undefined
+    this.fakeRunningTimerAt = undefined
+  }
+
+  private armFakeRunningTimer(): void {
+    this.pruneFakeRunningReports()
+    if (!this.canIdleCheck()) {
+      this.cancelFakeRunningTimer()
+      return
+    }
+    const now = this.now()
+    const due = this.lifecycle.nextFakeRunningDueAt(now, this.fakeRunningReports)
+    if (due === undefined) {
+      this.cancelFakeRunningTimer()
+      return
+    }
+    let target = due
+    if (this.lastFakeCheckAt !== undefined && now - this.lastFakeCheckAt < 60_000) {
+      target = Math.max(target, this.lastFakeCheckAt + 60_000)
+    }
+    target = Math.max(target, now)
+    if (this.fakeRunningTimer !== undefined && this.fakeRunningTimerAt !== undefined && this.fakeRunningTimerAt <= target) return
+    this.cancelFakeRunningTimer()
+    this.fakeRunningTimerAt = target
+    this.fakeRunningTimer = this.timer.set(() => {
+      this.fakeRunningTimer = undefined
+      this.fakeRunningTimerAt = undefined
+      if (this.canIdleCheck()) {
+        this.lastFakeCheckAt = this.now()
+        void this.idleChecker.runFakeRunningOnly()
+      }
+    }, Math.max(0, target - now))
+  }
+
+  private pruneFakeRunningReports(): void {
+    const active = new Set(this.store.work.occupying().filter(run => run.phase === 'active').map(run => run.id))
+    for (const runId of [...this.fakeRunningReports.keys()]) {
+      if (!active.has(runId)) this.fakeRunningReports.delete(runId)
+    }
   }
 
   /**
@@ -3633,12 +3730,13 @@ export class DotService {
     if (status === 'idle') this.lifecycle.clearRetry(sessionId)
     this.watchdog.onAgentStatus(sessionId, status)
     if (this.isDot(sessionId)) {
-      if (status === 'running') { this.idleSince = undefined; this.idleChecker.cancel() }
+      if (status === 'running') { this.idleSince = undefined; this.idleChecker.cancel(); this.cancelFakeRunningTimer() }
       else { this.idleSince ??= this.now(); this.batcher.wake(); this.armIdleCheck() }
       return
     }
     if (status === 'running') this.abortQuietWait(sessionId, 'running', false)
     void this.store.apply({ type: 'status', sessionId, status, at: this.now() }, this.pending.list())
+    this.armIdleCheck()
   }
 
   onTurnEnd(sessionId: string): Promise<void> {
@@ -4045,6 +4143,7 @@ export class DotService {
     this.selfDeployAbort.abort()
     this.batcher.dispose()
     this.idleChecker.cancel()
+    this.cancelFakeRunningTimer()
     this.cancelKeepalive()
     if (this.usageHandle !== undefined) this.timer.clear(this.usageHandle)
     if (this.settlingTimer !== undefined) clearInterval(this.settlingTimer)

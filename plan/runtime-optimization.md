@@ -97,7 +97,6 @@ Issue 是问题记录，不是实现真相；动手前仍以代码、host 行为
 ## Phase 3：新能力与发布收尾
 
 - #66：append-only per-change evidence ledger，使用稳定指针，构建在 Phase 2 的 seq/cursor 上；不要创建与 WorkBook 竞争的平行真相。
-- #68：只做「任务等待期间切换模型」的可行性研究与结论文档；该项不落地生产实现。
 - #97：稳定发布之后，再把 ds-dot 提交到 awesome-dsh-plugin / DSH Market，并回应、关闭咨询；不要在稳定性完成前进行。
 
 ## 每个 PR 的门槛

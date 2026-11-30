@@ -7,7 +7,9 @@ export interface LifecycleWatchdogObserver {
   onSessionEvent(sessionId: string, event: RawEvent): void
   onAgentStatus?(sessionId: string, status: 'idle' | 'running'): void
   observeRestoredEvent(sessionId: string, event: RawEvent): void
-  noteRetryState(sessionId: string, status: { readonly kind: 'budget' | 'transient'; readonly since: string } | undefined, at?: number): void
+  beginRestoredEvents?(sessionId: string): void
+  endRestoredEvents?(sessionId: string): void
+  noteRetryState(sessionId: string, status: { readonly kind: 'budget' | 'transient'; readonly since: string; readonly waitStartedAt?: number | null } | undefined, at?: number): void
   noteQuietWait(sessionId: string, active: boolean, at?: number): void
   noteSessionDisposed(sessionId: string): void
 }
@@ -40,10 +42,12 @@ export class RunLifecycleTracker {
   private watchdog?: LifecycleWatchdogObserver
   private backgroundJobsUnsub?: () => void
   private backgroundJobsSubscribedTo?: unknown
+  private liveEvent: { readonly sessionId: string; readonly time?: number } | undefined
+  private suppressRetryMirror = 0
 
   constructor(private readonly options: RunLifecycleTrackerOptions = {}) {
     this.retryHealth.onChange(() => {
-      this.syncRetryStates()
+      if (this.suppressRetryMirror === 0) this.syncRetryStates()
       for (const listener of [...this.retryListeners]) {
         try { listener() } catch { /* observer only */ }
       }
@@ -68,7 +72,15 @@ export class RunLifecycleTracker {
 
   observeSessionEvent(sessionId: string, event: RawEvent): void {
     this.retrySessions.add(sessionId)
-    this.retryHealth.observe(sessionId, event)
+    this.liveEvent = {
+      sessionId,
+      time: typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : undefined,
+    }
+    try {
+      this.retryHealth.observe(sessionId, event)
+    } finally {
+      this.liveEvent = undefined
+    }
     // RetryHealth emits synchronously above, so any opened/closed retry window
     // has already been mirrored before the detector observes this event.
     try { this.watchdog?.onSessionEvent(sessionId, event) } catch { /* observer only */ }
@@ -81,22 +93,39 @@ export class RunLifecycleTracker {
     // reach the detector before the corresponding restored event, while the
     // detector's seq watermark keeps a repeated restore idempotent.
     const alreadyThrough = this.retryHealth.lastSeq(sessionId)
-    this.retryHealth.restore(sessionId, events)
-    if (status === 'idle') this.retryHealth.clear(sessionId)
-    const replay = new RetryHealth()
-    let currentSeq: number | undefined
-    let currentTime: number | undefined
-    replay.onChange(() => {
-      if (currentSeq !== undefined && currentSeq <= alreadyThrough) return
-      this.watchdog?.noteRetryState(sessionId, replay.get(sessionId), currentTime ?? this.now())
-    })
-    for (const event of events) {
-      currentSeq = typeof event.seq === 'number' && Number.isInteger(event.seq) && event.seq > 0 ? event.seq : undefined
-      currentTime = typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : undefined
-      replay.observe(sessionId, event)
-      currentSeq = undefined
-      currentTime = undefined
-      try { this.watchdog?.observeRestoredEvent(sessionId, event) } catch { /* observer only */ }
+    this.watchdog?.beginRestoredEvents?.(sessionId)
+    try {
+      this.suppressRetryMirror += 1
+      try {
+        this.retryHealth.restore(sessionId, events)
+        if (status === 'idle') this.retryHealth.clear(sessionId)
+      } finally {
+        this.suppressRetryMirror -= 1
+      }
+      const replay = new RetryHealth()
+      let currentSeq: number | undefined
+      let currentTime: number | undefined
+      let lastTime: number | undefined
+      const mirror = (source: RetryHealth, at?: number) => {
+        const status = source.get(sessionId)
+        this.watchdog?.noteRetryState(sessionId, status ? { ...status, waitStartedAt: source.waitStartedAt(sessionId) ?? null } : undefined, at ?? this.now())
+      }
+      replay.onChange(() => {
+        if (currentSeq !== undefined && currentSeq <= alreadyThrough) return
+        mirror(replay, currentTime)
+      })
+      for (const event of events) {
+        currentSeq = typeof event.seq === 'number' && Number.isInteger(event.seq) && event.seq > 0 ? event.seq : undefined
+        currentTime = typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : undefined
+        if (currentTime !== undefined) lastTime = currentTime
+        replay.observe(sessionId, event)
+        currentSeq = undefined
+        currentTime = undefined
+        try { this.watchdog?.observeRestoredEvent(sessionId, event) } catch { /* observer only */ }
+      }
+      this.syncRetryState(sessionId, true, lastTime)
+    } finally {
+      this.watchdog?.endRestoredEvents?.(sessionId)
     }
   }
 
@@ -234,10 +263,12 @@ export class RunLifecycleTracker {
   }
 
   private syncRetryStates(): void {
-    for (const sessionId of [...this.retrySessions]) this.syncRetryState(sessionId)
+    for (const sessionId of [...this.retrySessions]) {
+      this.syncRetryState(sessionId, false, sessionId === this.liveEvent?.sessionId ? this.liveEvent.time : undefined)
+    }
   }
 
-  private syncRetryState(sessionId: string, force = false): void {
+  private syncRetryState(sessionId: string, force = false, at = this.now()): void {
     const status = this.retryHealth.get(sessionId)
     const fingerprint = status
       ? `${status.kind}:${status.attempts}:${status.since}:${status.lastAt}:${status.accumulatedMs}:${status.provider}`
@@ -245,7 +276,7 @@ export class RunLifecycleTracker {
     if (!force && fingerprint === this.retryFingerprints.get(sessionId)) return
     if (fingerprint === undefined) this.retryFingerprints.delete(sessionId)
     else this.retryFingerprints.set(sessionId, fingerprint)
-    this.watchdog?.noteRetryState(sessionId, status, this.now())
+    this.watchdog?.noteRetryState(sessionId, status ? { ...status, waitStartedAt: this.retryHealth.waitStartedAt(sessionId) ?? null } : undefined, at)
   }
 
   private emitChange(): void {

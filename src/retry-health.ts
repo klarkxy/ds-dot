@@ -181,6 +181,11 @@ export class RetryHealth {
     return this.sessions.get(sessionId)?.seq ?? -1
   }
 
+  /** Start time of the currently open backoff wait for this session. */
+  waitStartedAt(sessionId: string): number | undefined {
+    return this.sessions.get(sessionId)?.active?.waitStartedAt
+  }
+
   list(): RetryStatus[] {
     const out: RetryStatus[] = []
     for (const state of this.sessions.values()) {

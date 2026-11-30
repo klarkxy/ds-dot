@@ -124,7 +124,7 @@ export function computeRateBudget(params: {
   }
   const nowMs = params.nowMs ?? Date.now()
   if (params.rateLimitResetAt !== undefined && params.rateLimitResetAt > nowMs) {
-    minInterval = Math.max(baseInterval, Math.ceil((params.rateLimitResetAt - nowMs) / 1000))
+    minInterval = Math.max(baseInterval, Math.min(minInterval, Math.ceil((params.rateLimitResetAt - nowMs) / 1000)))
   }
   minInterval = Math.min(3600, minInterval)
   const adjustedHourly = Math.round(requests * (3600 / minInterval))

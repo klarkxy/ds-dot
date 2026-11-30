@@ -590,6 +590,13 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
     })
     expect(reset.effectiveIntervalSec).toBe(1234)
 
+    // A reset later than the budget interval must not stretch the backoff.
+    const unstretched = computeRateBudget({ requestsPerRound: 15, userIntervalSec: 120, rateLimitRemaining: 800, nowMs: now })
+    const lateReset = computeRateBudget({ requestsPerRound: 15, userIntervalSec: 120, rateLimitRemaining: 800, rateLimitResetAt: now + 3500_000, nowMs: now })
+    expect(unstretched.budgetAdjusted).toBe(true)
+    expect(lateReset.effectiveIntervalSec).toBe(unstretched.effectiveIntervalSec)
+    expect(lateReset.effectiveIntervalSec).toBeLessThan(3500)
+
     const delays: number[] = []
     const poller = new GithubPoller({
       settings: () => ({

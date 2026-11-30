@@ -483,7 +483,7 @@ describe('dot tools', () => {
     // the machine that owns that checkout, so a GitHub install would find no Deep View.
     expect(String(pkg.dependencies['@klarkxy/dsh-deep-view'])).toMatch(/^\^?\d+\.\d+\.\d+$/)
     expect(JSON.stringify(pkg.pnpm ?? {})).not.toContain('dsh-deep-view')
-    expect(pkg.files).toContain('src')
+    expect(pkg.files).not.toContain('src')
     expect(pkg.peerDependencies['@klarkxy/dsh-dev-index']).toBeTruthy()
     expect(pkg.peerDependenciesMeta['@klarkxy/dsh-dev-index']?.optional).toBe(true)
   })

@@ -67,7 +67,7 @@ function findGlobalDshDir(): string | undefined {
 const globalDshDir = findGlobalDshDir()
 
 describe('dot-worker preset definition', () => {
-  it('matches rc.5 standard toolset while isolating 5s shell promotion and omitting delegation/schedule/goal', () => {
+  it('matches rc.5 standard toolset while isolating 15s shell promotion and omitting delegation/schedule/goal', () => {
     const def = buildWorkerPresetDefinition()
     expect(def.id).toBe(WORKER_PRESET_ID)
     expect(def.name.trim().length).toBeGreaterThan(0)
@@ -196,10 +196,10 @@ describe('dot-worker preset definition', () => {
     const workerScope = createScope(ctx, workerKey)
     const shadowDispose = workerScope.ctx.tools.register({
       name: 'pwsh',
-      description: 'worker 5s pwsh',
+      description: 'worker 15s pwsh',
       parameters: { type: 'object', properties: {} },
       output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
-      execute: () => 'worker-5s',
+      execute: () => 'worker-15s',
     } as never)
 
     try {
@@ -214,7 +214,7 @@ describe('dot-worker preset definition', () => {
       await expect(ctx.agentPresets.resolve(WORKER_PRESET_ID)).resolves.toMatchObject({ id: WORKER_PRESET_ID })
 
       expect(ctx.tools.get('pwsh')?.description).toBe('root 120s pwsh')
-      expect(ctx.tools.get('pwsh', workerKey)?.description).toBe('worker 5s pwsh')
+      expect(ctx.tools.get('pwsh', workerKey)?.description).toBe('worker 15s pwsh')
     } finally {
       shadowDispose()
       await workerScope.dispose()
@@ -528,7 +528,7 @@ describe('dot-worker preset definition', () => {
 })
 
 describe.runIf(Boolean(globalDshDir))('Hour-1 rc.5 micro-verification: dot-worker against real DSH modules', () => {
-  it('mounts dot-worker with isolate shell (5s/600s), tool-jobs (5s), shadows root tools, promotes sleep >5s, and cleans up on dispose', async () => {
+  it('mounts dot-worker with isolate shell (15s/600s), tool-jobs (15s), shadows root tools, promotes sleep >15s, and cleans up on dispose', async () => {
     const dshModules = join(globalDshDir!, 'node_modules')
     const mod = async (pkg: string) => {
       const url = pathToFileURL(join(dshModules, ...pkg.split('/'), 'lib', 'index.js')).href
@@ -652,13 +652,13 @@ describe.runIf(Boolean(globalDshDir))('Hour-1 rc.5 micro-verification: dot-worke
       expect(inspections).toHaveLength(1)
       expect(inspections[0]?.leakedServices).toEqual([])
 
-      // Root shell stays at 120_000ms while worker's isolated shell receives 5_000ms / 600_000ms
+      // Root shell stays at 120_000ms while worker's isolated shell receives 15_000ms / 600_000ms
       expect(rootShellBefore.config.timeoutMs.get()).toBe(120_000)
       const workerShell = ctx.agentPresets.serviceFor(workerAgent as { ctx: Context }, 'shell' as never) as unknown as {
         config: { timeoutMs: { get(): number }; maxTimeoutMs: { get(): number } }
       } | undefined
       expect(workerShell).toBeDefined()
-      expect(workerShell!.config.timeoutMs.get()).toBe(5_000)
+      expect(workerShell!.config.timeoutMs.get()).toBe(15_000)
       expect(workerShell!.config.maxTimeoutMs.get()).toBe(600_000)
 
       // Worker tools shadow root tools cleanly
@@ -671,7 +671,7 @@ describe.runIf(Boolean(globalDshDir))('Hour-1 rc.5 micro-verification: dot-worke
       expect(ctx.tools.get('schedule_create', workerAgent as never)).toBeUndefined()
       expect(ctx.tools.get('goal_create', workerAgent as never)).toBeUndefined()
 
-      // Verify tool-jobs received waitTimeoutMs: 5_000 on the mounted preset tree
+      // Verify tool-jobs received waitTimeoutMs: 15_000 on the mounted preset tree
       const workerJobConfig = (() => {
         const inspectTree = ctx.agentPresets.inspectCompositions(workerScope.ctx)[0]
         expect(inspectTree?.modules.some(m => m.moduleName === '@deepseek-ai/dsh-tool-jobs')).toBe(true)
@@ -681,10 +681,10 @@ describe.runIf(Boolean(globalDshDir))('Hour-1 rc.5 micro-verification: dot-worke
       })()
       expect(workerJobConfig).toBe(true)
 
-      // Live foreground command >5s auto-promotes to background job at ~5s
+      // Live foreground command >15s auto-promotes to background job at ~15s
       const command = process.platform === 'win32'
-        ? 'Start-Sleep -Seconds 15; Write-Output done'
-        : 'sleep 15; echo done'
+        ? 'Start-Sleep -Seconds 32; Write-Output done'
+        : 'sleep 32; echo done'
       const startedAt = Date.now()
       const execResult = await ctx.tools.execute({
         agent: workerAgent as never,
@@ -692,20 +692,20 @@ describe.runIf(Boolean(globalDshDir))('Hour-1 rc.5 micro-verification: dot-worke
         calls: [{
           id: 'rc5-sleep-call',
           name: shellToolName,
-          arguments: JSON.stringify({ description: 'Sleep 15 seconds to test auto-promotion', command }),
+          arguments: JSON.stringify({ description: 'Sleep 32 seconds to test auto-promotion', command }),
         }] as never,
       })
       const elapsedMs = Date.now() - startedAt
       const callResult = execResult.results[0]?.result as { isError: boolean; value?: { kind?: string; timeoutMs?: number; jobId?: string } }
       expect(callResult).toMatchObject({
         isError: false,
-        value: { kind: 'promoted', timeoutMs: 5_000 },
+        value: { kind: 'promoted', timeoutMs: 15_000 },
       })
       expect(typeof callResult.value?.jobId).toBe('string')
-      expect(elapsedMs).toBeGreaterThanOrEqual(4_500)
-      expect(elapsedMs).toBeLessThan(12_000)
+      expect(elapsedMs).toBeGreaterThanOrEqual(14_500)
+      expect(elapsedMs).toBeLessThan(20_000)
 
-      // Verify tool-jobs default waitTimeoutMs: 5_000 by calling job_output(wait: true) without explicit timeoutMs
+      // Verify tool-jobs default waitTimeoutMs: 15_000 by calling job_output(wait: true) without explicit timeoutMs
       const waitStart = Date.now()
       const jobOutResult = await ctx.tools.execute({
         agent: workerAgent as never,
@@ -718,8 +718,8 @@ describe.runIf(Boolean(globalDshDir))('Hour-1 rc.5 micro-verification: dot-worke
       })
       const waitElapsedMs = Date.now() - waitStart
       expect((jobOutResult.results[0]?.result as { isError: boolean }).isError).toBe(false)
-      expect(waitElapsedMs).toBeGreaterThanOrEqual(4_500)
-      expect(waitElapsedMs).toBeLessThan(9_000)
+      expect(waitElapsedMs).toBeGreaterThanOrEqual(14_500)
+      expect(waitElapsedMs).toBeLessThan(20_000)
 
       // Kill if still running and clean up
       const jobsApi = (ctx as unknown as { jobs: { kill: (id: string, owner: string, reason: string) => void; list: (owner: string) => Array<{ id: string }> } }).jobs

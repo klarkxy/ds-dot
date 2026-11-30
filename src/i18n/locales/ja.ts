@@ -240,7 +240,7 @@ const jaUi: UiText = {
   sDefaultTaskPreset: 'タスクプリセット',
   sDefaultTaskPreset_standard: '標準',
   'sDefaultTaskPreset_dot-worker': '軽量',
-  sDefaultTaskPresetDesc: '新しいタスクが既定で使うプリセットです（タスクを依頼するとき個別に指定できます）。標準：DSH の既定を使います。軽量：5秒を超えるコマンドを自動でバックグラウンドに移し、サブエージェント・ワークフロー・スケジュールなどの入れ子ツールを付けません。',
+  sDefaultTaskPresetDesc: '新しいタスクが既定で使うプリセットです（タスクを依頼するとき個別に指定できます）。標準：DSH の既定を使います。軽量：15秒を超えるコマンドを自動でバックグラウンドに移し、サブエージェント・ワークフロー・スケジュールなどの入れ子ツールを付けません。',
   sReflection: 'バックグラウンド振り返り',
   sReflectionDesc: '1日最大1回、新しい会話の待機中に最近を振り返り認知を更新（モデル消費）。取り決めの競合があれば次回確認します。',
   sReflection_on: 'オン',

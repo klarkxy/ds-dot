@@ -241,7 +241,7 @@ const enUi: UiText = {
   sDefaultTaskPreset: 'Task preset',
   sDefaultTaskPreset_standard: 'Standard',
   'sDefaultTaskPreset_dot-worker': 'Lightweight',
-  sDefaultTaskPresetDesc: 'Default preset for new tasks (she can choose another when dispatching). Standard: use the DSH default. Lightweight: commands over 5 seconds move to the background automatically, without nested tools such as subagents, workflows, or schedules.',
+  sDefaultTaskPresetDesc: 'Default preset for new tasks (she can choose another when dispatching). Standard: use the DSH default. Lightweight: commands over 15 seconds move to the background automatically, without nested tools such as subagents, workflows, or schedules.',
   sReflection: 'Background reflection',
   sReflectionDesc: 'Up to once daily when idle after new chat, reviews recent work and updates cognition (uses model turns), flagging stale or conflicting agreements next turn.',
   sReflection_on: 'On',

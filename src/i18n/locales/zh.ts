@@ -241,7 +241,7 @@ export const zhUi = {
   sDefaultTaskPreset: '任务预设',
   sDefaultTaskPreset_standard: '标准',
   'sDefaultTaskPreset_dot-worker': '轻量',
-  sDefaultTaskPresetDesc: '新任务默认用的预设（她派任务时也可以单独指定）。标准：沿用 DSH 默认。轻量：命令超过 5 秒自动转后台，不带子代理、工作流、定时等嵌套工具。',
+  sDefaultTaskPresetDesc: '新任务默认用的预设（她派任务时也可以单独指定）。标准：沿用 DSH 默认。轻量：命令超过 15 秒自动转后台，不带子代理、工作流、定时等嵌套工具。',
   sReflection: '后台反思',
   sReflectionDesc: '每日至多一次在空闲时回顾新对话并更新认知（消耗模型调用）；发现约定冲突时下次对话提醒你。',
   sReflection_on: '开启',

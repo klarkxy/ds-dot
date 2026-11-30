@@ -2,16 +2,16 @@
  * The `dot-worker` task preset: aligns with `rc.5` `standard.patch.yml` for
  * file R/W, search, skill, planning, compaction, ask-user, todo, web, present,
  * and office tools, while scoping an isolated cross-platform shell realm
- * (5s foreground auto-promotion to background, 600s max) and 5s default job
+ * (15s foreground auto-promotion to background, 600s max) and 15s default job
  * wait, and omitting delegation/subagent/workflow/schedule/goal plugins.
  */
 import { WORKER_PRESET_ID } from './contracts.ts'
 
 export { WORKER_PRESET_ID }
 
-export const WORKER_SHELL_TIMEOUT_MS = 5_000
+export const WORKER_SHELL_TIMEOUT_MS = 15_000
 export const WORKER_SHELL_MAX_TIMEOUT_MS = 600_000
-export const WORKER_JOB_WAIT_TIMEOUT_MS = 5_000
+export const WORKER_JOB_WAIT_TIMEOUT_MS = 15_000
 export const WORKER_PRESET_ORDER = 50
 
 export const WORKER_PLAN_MODE_SECTION = [
@@ -46,7 +46,7 @@ export interface WorkerPresetDefinition {
 
 /**
  * Build the `dot-worker` preset definition aligned with `rc.5` `standard.patch.yml`.
- * Uses `isolate: { shell: true }` so the 5s shell executor never leaks to the root
+ * Uses `isolate: { shell: true }` so the 15s shell executor never leaks to the root
  * context, omits `customSkillDirs` on `skill-filesystem` (which resolves an
  * external bundle package not in `ds-dot`'s dependencies), and omits delegation,
  * subagent, workflow, schedule, and goal tools.
@@ -55,7 +55,7 @@ export function buildWorkerPresetDefinition(): WorkerPresetDefinition {
   return {
     id: WORKER_PRESET_ID,
     name: 'Dot worker',
-    description: 'Dorothy task worker: cross-platform sandbox shell with 5s foreground-to-background auto-promotion (max 600s) and 5s default job wait, without nested subagent/workflow/schedule/goal tools.',
+    description: 'Dorothy task worker: cross-platform sandbox shell with 15s foreground-to-background auto-promotion (max 600s) and 15s default job wait, without nested subagent/workflow/schedule/goal tools.',
     order: WORKER_PRESET_ORDER,
     plugins: [
       {

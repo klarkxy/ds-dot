@@ -329,7 +329,7 @@ export function apply(ctx: Context): void {
       paths: { type: 'string', description: 'dispatch/check: JSON array of {path,type} ("file" or "directory") bounding write access, e.g. [{"path":"src/app.ts","type":"file"}]. Omit with access="write" only to reserve the entire change directory.' },
       message: { type: 'string', description: 'dispatch: English supplementary notes appended after the rendered work-order brief (include only context not already in the input; never restate requirements or scope). supplement: English context delivered once to an active run without altering requirements.' },
       model: { type: 'string', description: 'dispatch: allowed provider/model key from dot_list_models; omit for default.' },
-      preset: { type: 'string', description: 'dispatch: task preset id ("standard", "dot-worker" for 5s foreground-to-background shell auto-promotion, "ptc" for scripted batch work, "cordis" for DSH plugin work); omit for default.' },
+      preset: { type: 'string', description: 'dispatch: task preset id ("standard", "dot-worker" for 15s foreground-to-background shell auto-promotion, "ptc" for scripted batch work, "cordis" for DSH plugin work); omit for default.' },
       run_id: { type: 'string', description: 'finish/step/supplement: target run id. dispatch: continue a previously reserved run.' },
       verdict: { type: 'string', enum: ['pass', 'fail'], description: 'finish: writer outcome after checking its Report (review runs close via closeout or reject).' },
       step_refs: { type: 'string', description: 'dispatch: JSON array of stepRef ids assigned to this run; omit to include all current steps.' },

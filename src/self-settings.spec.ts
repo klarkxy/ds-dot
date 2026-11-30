@@ -157,7 +157,7 @@ describe('Dorothy self settings', () => {
     const h = setup()
     expect(await h.self.read()).toContain('defaultTaskPreset: standard')
 
-    await h.self.propose({ field: 'defaultTaskPreset', value: 'dot-worker', reason: 'prefer 5s auto-promote' })
+    await h.self.propose({ field: 'defaultTaskPreset', value: 'dot-worker', reason: 'prefer 15s auto-promote' })
     const proposal = h.store.proposals[0]!
     expect(proposal).toMatchObject({ target: { kind: 'setting', field: 'defaultTaskPreset' }, before: 'standard', after: 'dot-worker' })
     expect(parseProposal(proposal)).toMatchObject({ target: { kind: 'setting', field: 'defaultTaskPreset' }, after: 'dot-worker' })

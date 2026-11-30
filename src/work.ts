@@ -895,10 +895,10 @@ export class WorkBook {
   }
 
   /**
-   * A verification closes the round opened after the previous verification of
-   * any verdict. A failed writer started inside that window and named in its
-   * runIds is evidence for the same logical round; one failed run absorbs at
-   * most one verification.
+   * Count failed writer runs and failed closeout verdicts, then collapse each
+   * verification that already had its failed writer in hand when recorded. The
+   * pairing never looks across an input revision; a run whose terminal update
+   * postdates the verdict stays unpaired, which can only overcount.
    */
   private countFailedRounds(changeId: string, currentInput: boolean): number {
     const change = this.changes.get(changeId)!
@@ -908,27 +908,25 @@ export class WorkBook {
       run.changeId === changeId && run.kind !== 'review' && run.phase === 'failed' && sameInput(run))
     const failedById = new Map(failedRuns.map(run => [run.id, run]))
     const verifications = [...this.verifications.values()]
-      .filter(row => row.changeId === changeId && sameInput(row))
+      .filter(row => row.changeId === changeId && sameInput(row) && (row.verdict === 'rework' || row.verdict === 'unverified'))
       .sort((left, right) => left.createdAt - right.createdAt || verificationOrder(left.id) - verificationOrder(right.id))
     const absorbed = new Set<string>()
-    let failedVerifications = 0
-    let windowStart = Number.NEGATIVE_INFINITY
+    let pairs = 0
     for (const row of verifications) {
-      if (row.verdict === 'rework' || row.verdict === 'unverified') {
-        const candidates = row.runIds
-          .map(id => failedById.get(id))
-          .filter((run): run is RunRecord => run !== undefined && !absorbed.has(run.id) && run.createdAt > windowStart && run.createdAt <= row.createdAt)
-          .sort((left, right) => left.createdAt - right.createdAt || compareRunIds(left.id, right.id))
-        const earliest = candidates[0]
-        if (earliest) {
-          absorbed.add(earliest.id)
-        } else {
-          failedVerifications += 1
-        }
+      const candidate = row.runIds
+        .map(id => failedById.get(id))
+        .filter((run): run is RunRecord => run !== undefined
+          && !absorbed.has(run.id)
+          && run.inputRef === row.inputRef
+          && run.inputRevision === row.inputRevision
+          && run.updatedAt <= row.createdAt)
+        .sort((left, right) => right.updatedAt - left.updatedAt || compareRunIds(left.id, right.id))[0]
+      if (candidate) {
+        absorbed.add(candidate.id)
+        pairs += 1
       }
-      windowStart = row.createdAt
     }
-    return failedRuns.length + failedVerifications
+    return failedRuns.length + verifications.length - pairs
   }
 
   /** Read-only board projection. Done is derived from closeout plus released runs. */

@@ -7,7 +7,7 @@ import { normalizeGithubRepo } from '../settings.ts'
 import type { ChangeRecord, RunRecord } from '../work.ts'
 import type { GithubPollCursorStore, StreamName } from './cursor-store.ts'
 import { RETRY_WINDOW_MS, deliveryHandoff } from './cursor-store.ts'
-import { CliError, GhCli, redactGithubTokens, testGhAvailability, type ExecFileRunner } from './gh-cli.ts'
+import { CliError, GhCli, isGhAuthenticationError, normalizeGhHostname, redactGithubTokens, testGhAvailability, type ExecFileRunner } from './gh-cli.ts'
 import { ciCounts, ciFailures, ciSummary, pullChecks, reviewThread } from './github-read.ts'
 import { PullSchema, autoLinkBranchPull, buildPullInboxInput, type GhPull } from './pull-lifecycle.ts'
 import type { GithubPollSourceAdapter } from './source-adapter.ts'
@@ -28,6 +28,7 @@ import {
 export const POLL_HORIZON_MS = 14 * 24 * 3600_000
 export const DEFAULT_FAILURES_BEFORE_ALERT = 3
 const CURSOR_OVERLAP_MS = 5000
+export const GH_AVAILABILITY_CACHE_TTL_MS = 30 * 60_000
 
 const RepoInfoSchema = z.object({
   default_branch: z.string().min(1),
@@ -71,16 +72,24 @@ export function clampHorizonSince(rawIso: string, nowMs: number): string {
   return new Date(clamped).toISOString()
 }
 
-export function countEnabledStreams(streams: GithubPollSettings['streams']): number {
-  return [streams.issues, streams.pulls, streams.comments, streams.ci].filter(Boolean).length
+export function pollRequestsPerRepoRound(streams: GithubPollSettings['streams'], linkedPrCount = 0): number {
+  // Steady-state scheduled endpoints, excluding event-driven probes and the
+  // cached gh availability probe. issues+pulls share one REST endpoint.
+  const base =
+    (streams.issues || streams.pulls ? 1 : 0)
+    + (streams.comments ? 2 : 0)
+    + (streams.ci ? 4 : 0)
+  const perLinkedPr = (streams.comments ? 1 : 0) + (streams.ci ? 3 : 0)
+  return base + Math.max(0, linkedPrCount) * perLinkedPr
 }
 
 export function computeRateBudget(params: {
-  readonly repoCount: number
-  readonly enabledStreams: number
+  readonly requestsPerRound: number
   readonly userIntervalSec: number
   readonly xPollIntervalSec?: number
   readonly rateLimitRemaining?: number
+  readonly rateLimitResetAt?: number
+  readonly nowMs?: number
 }): {
   readonly effectiveIntervalSec: number
   readonly hourlyRequests: number
@@ -89,11 +98,11 @@ export function computeRateBudget(params: {
   readonly budgetWarning?: string
 } {
   const baseInterval = Math.max(60, params.userIntervalSec, params.xPollIntervalSec ?? 0)
-  const streams = Math.max(0, params.enabledStreams)
-  if (params.repoCount <= 0 || streams <= 0) {
+  const requests = Math.max(0, params.requestsPerRound)
+  if (requests <= 0) {
     return { effectiveIntervalSec: baseInterval, hourlyRequests: 0, budgetAdjusted: false }
   }
-  const hourly = Math.round(params.repoCount * streams * (3600 / baseInterval))
+  const hourly = Math.round(requests * (3600 / baseInterval))
   if (params.rateLimitRemaining === undefined) {
     return { effectiveIntervalSec: baseInterval, hourlyRequests: hourly, budgetAdjusted: false }
   }
@@ -109,11 +118,16 @@ export function computeRateBudget(params: {
   const strictTarget = Math.max(0.5, params.rateLimitRemaining * 0.5 - 0.5)
   let minInterval = params.rateLimitRemaining <= 2
     ? 3600
-    : Math.max(baseInterval, Math.floor((params.repoCount * streams * 3600) / strictTarget) + 1)
-  while (params.rateLimitRemaining > 2 && Math.round(params.repoCount * streams * (3600 / minInterval)) >= budgetLimit) {
+    : Math.max(baseInterval, Math.floor((requests * 3600) / strictTarget) + 1)
+  while (params.rateLimitRemaining > 2 && Math.round(requests * (3600 / minInterval)) >= budgetLimit) {
     minInterval += 1
   }
-  const adjustedHourly = Math.round(params.repoCount * streams * (3600 / minInterval))
+  const nowMs = params.nowMs ?? Date.now()
+  if (params.rateLimitResetAt !== undefined && params.rateLimitResetAt > nowMs) {
+    minInterval = Math.max(baseInterval, Math.min(minInterval, Math.ceil((params.rateLimitResetAt - nowMs) / 1000)))
+  }
+  minInterval = Math.min(3600, minInterval)
+  const adjustedHourly = Math.round(requests * (3600 / minInterval))
   return {
     effectiveIntervalSec: minInterval,
     hourlyRequests: adjustedHourly,
@@ -149,6 +163,7 @@ export class GithubPoller {
   private lastError?: string
   private consecutiveFailures = 0
   private readonly transientRepoStatus = new Map<string, { lastPollAt?: number }>()
+  private availabilityCache?: { readonly key: string; readonly checkedAt: number; readonly result: GithubPollTestResult }
 
   constructor(private readonly deps: GithubPollerDeps) {}
 
@@ -171,6 +186,7 @@ export class GithubPoller {
       ghPath: settings.ghPath,
       ...(settings.hostname ? { hostname: settings.hostname } : {}),
       ...(this.deps.exec ? { exec: this.deps.exec } : {}),
+      onError: error => { if (isGhAuthenticationError(error)) this.availabilityCache = undefined },
     })
   }
 
@@ -214,7 +230,7 @@ export class GithubPoller {
       void this.pollNow().finally(() => {
         if (!this.disposed) this.scheduleNext()
       })
-    }, Math.max(0, delay))
+    }, Math.min(2_147_483_647, Math.max(0, delay)))
   }
 
   async testConnection(override?: { readonly ghPath?: string; readonly hostname?: string; readonly repos?: readonly string[] }): Promise<GithubPollTestResult> {
@@ -243,12 +259,15 @@ export class GithubPoller {
       if (state?.rateLimitLimit !== undefined) limitVal = state.rateLimitLimit
       if (state?.rateLimitResetAt !== undefined) resetAt = state.rateLimitResetAt
     }
+    const nowMs = this.now
+    const requestsPerRound = pollRepos.reduce((sum, repo) => sum + pollRequestsPerRepoRound(settings.streams, this.linkedPrTargetCount(repo, nowMs)), 0)
     const budget = computeRateBudget({
-      repoCount: pollRepos.length,
-      enabledStreams: countEnabledStreams(settings.streams),
+      requestsPerRound,
       userIntervalSec: settings.intervalSec,
       ...(xPollMax !== undefined ? { xPollIntervalSec: xPollMax } : {}),
       ...(remainingMin !== undefined ? { rateLimitRemaining: remainingMin } : {}),
+      ...(resetAt !== undefined ? { rateLimitResetAt: resetAt } : {}),
+      nowMs,
     })
     const maxRepoFailures = repoStates.reduce((max, item) => Math.max(max, item.state?.consecutiveFailures ?? 0), 0)
     const effectiveFailures = Math.max(this.consecutiveFailures, maxRepoFailures)
@@ -307,6 +326,47 @@ export class GithubPoller {
     }
   }
 
+  private availabilityKey(settings: GithubPollSettings): string {
+    const ghPath = settings.ghPath.trim() || 'gh'
+    const host = normalizeGhHostname(settings.hostname) ?? 'github.com'
+    return JSON.stringify([ghPath, host])
+  }
+
+  private rateLimitHint(repos: readonly string[]): { readonly remaining?: number; readonly limit?: number } {
+    let remaining: number | undefined
+    let limit: number | undefined
+    for (const repo of repos) {
+      const state = this.deps.cursorStore.getRepoState(repo)
+      if (state?.rateLimitRemaining !== undefined) {
+        remaining = remaining === undefined ? state.rateLimitRemaining : Math.min(remaining, state.rateLimitRemaining)
+      }
+      if (state?.rateLimitLimit !== undefined) limit = state.rateLimitLimit
+    }
+    return {
+      ...(remaining !== undefined ? { remaining } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    }
+  }
+
+  private withRateLimitHint(result: GithubPollTestResult, hint: { readonly remaining?: number; readonly limit?: number }): GithubPollTestResult {
+    if (hint.remaining === undefined) return result
+    return {
+      ...result,
+      rateLimitRemaining: hint.remaining,
+      ...(hint.limit !== undefined ? { rateLimitLimit: hint.limit } : {}),
+    }
+  }
+
+  private linkedPrTargetCount(repo: string, nowMs: number): number {
+    return polledTargets(this.deps.links(), this.deps.changes(), this.deps.runs(), nowMs, repo)
+      .filter(target => target.targetKind !== 'issue' && !this.deps.cursorStore.isKnownIssue(repo, target.number) && !this.deps.cursorStore.is410Gone(repo, `${repo}#${target.number}`))
+      .length
+  }
+
+  private noteApiError(error: unknown): void {
+    if (isGhAuthenticationError(error)) this.availabilityCache = undefined
+  }
+
   async pollNow(): Promise<{ readonly ok: boolean; readonly events: number }> {
     if (this.disposed || this.running) return { ok: true, events: 0 }
     const settings = this.deps.settings()
@@ -325,14 +385,32 @@ export class GithubPoller {
 
     try {
       const cli = this.createCli(settings)
-      let avail: GithubPollTestResult
+      const availabilityKey = this.availabilityKey(settings)
+      const rateLimit = this.rateLimitHint(pollRepos)
+      const cached = this.availabilityCache
+      const cacheAge = cached ? roundStartMs - cached.checkedAt : Number.POSITIVE_INFINITY
+      const cacheValid = cached !== undefined
+        && cached.key === availabilityKey
+        && cacheAge >= 0
+        && cacheAge < GH_AVAILABILITY_CACHE_TTL_MS
+      let avail!: GithubPollTestResult
+      if (cacheValid && cached) {
+        avail = this.withRateLimitHint(cached.result, rateLimit)
+      }
       try {
-        avail = await testGhAvailability({
-          ghPath: settings.ghPath,
-          ...(settings.hostname ? { hostname: settings.hostname } : {}),
-          ...(this.deps.exec ? { exec: this.deps.exec } : {}),
-          signal: ac.signal,
-        })
+        if (!cacheValid) {
+          avail = await testGhAvailability({
+            ghPath: settings.ghPath,
+            ...(settings.hostname ? { hostname: settings.hostname } : {}),
+            ...(this.deps.exec ? { exec: this.deps.exec } : {}),
+            ...(rateLimit.remaining !== undefined ? { rateLimitRemaining: rateLimit.remaining } : {}),
+            ...(rateLimit.limit !== undefined ? { rateLimitLimit: rateLimit.limit } : {}),
+            signal: ac.signal,
+          })
+          this.availabilityCache = avail.ok === true
+            ? { key: availabilityKey, checkedAt: this.now, result: avail }
+            : undefined
+        }
       } catch (error) {
         if (this.disposed || ac.signal.aborted || isAbortError(error, ac.signal)) {
           return { ok: true, events: 0 }
@@ -362,6 +440,7 @@ export class GithubPoller {
           const repoRes = await this.pollRepo(cli, settings, repo, roundStartMs, ac.signal)
           totalEvents += repoRes.events
           if (repoRes.error !== undefined) {
+            this.noteApiError(repoRes.error)
             hadFailure = true
             const msg = redactGithubTokens(repoRes.error instanceof Error ? repoRes.error.message : String(repoRes.error))
             const prev = this.deps.cursorStore.getRepoState(repo)
@@ -386,6 +465,7 @@ export class GithubPoller {
           }
         } catch (error) {
           if (isAbortError(error, ac.signal)) break
+          this.noteApiError(error)
           hadFailure = true
           const msg = redactGithubTokens(error instanceof Error ? error.message : String(error))
           const prev = this.deps.cursorStore.getRepoState(repo)

@@ -84,7 +84,6 @@ export interface InlineSpillResult {
   readonly clippedBody: string
   readonly directContext?: string
   readonly spillRelPath?: string
-  readonly readPointer: string
   readonly inboxSummary: string
 }
 
@@ -96,7 +95,6 @@ function safeSpillName(deliveryId: string): string {
 /**
  * Inline & Spill payload builder:
  * - Inlines object ID + type, author, <=500 char body, direct context (`file:line` / replied comment),
- *   and an explicit read pointer (`url` / `gh` / spill file).
  * - Writes overflow text to `<homeDir>/artifacts/inbox/<id>.md` (token-redacted) when needed.
  */
 export function formatInlineAndSpill(input: InlineSpillInput): InlineSpillResult {
@@ -129,15 +127,6 @@ export function formatInlineAndSpill(input: InlineSpillInput): InlineSpillResult
     }
   }
 
-  const readPointers: string[] = []
-  if (input.event.url) readPointers.push(input.event.url)
-  if (spillRelPath) readPointers.push(`dot_workspace action=read path=${spillRelPath}`)
-  const subjectHash = input.event.subject.match(/^([^#\s]+)#(\d+)$/)
-  if (subjectHash) {
-    readPointers.push(`gh issue/pr view ${subjectHash[2]} -R ${subjectHash[1]}`)
-  }
-  const readPointer = readPointers.join(' | ') || input.event.subject
-
   const summaryParts = [
     ...(directContext ? [`[${directContext}]`] : []),
     clippedBody,
@@ -149,7 +138,6 @@ export function formatInlineAndSpill(input: InlineSpillInput): InlineSpillResult
     clippedBody,
     ...(directContext ? { directContext } : {}),
     ...(spillRelPath ? { spillRelPath } : {}),
-    readPointer,
     inboxSummary,
   }
 }

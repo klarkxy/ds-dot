@@ -37,6 +37,14 @@ export class CliError extends Error {
   }
 }
 
+/** True for failures that mean the cached gh login can no longer be trusted. */
+export function isGhAuthenticationError(error: unknown): boolean {
+  if (!(error instanceof CliError)) return false
+  if (error.code === 401) return true
+  const message = error.message.toLowerCase()
+  return /\bhttp\s+401\b/.test(message) || message.includes('gh auth login') || message.includes('authentication')
+}
+
 export interface ExecFileOptions {
   readonly windowsHide: boolean
   readonly timeout: number
@@ -255,6 +263,7 @@ export interface GhCliOptions {
   readonly exec?: ExecFileRunner
   readonly platform?: NodeJS.Platform
   readonly fileExists?: (path: string) => boolean
+  readonly onError?: (error: unknown) => void
 }
 
 export class GhCli {
@@ -264,6 +273,7 @@ export class GhCli {
   private readonly runner: ExecFileRunner
   private readonly platform: NodeJS.Platform
   private readonly fileExists: (path: string) => boolean
+  private readonly onError?: (error: unknown) => void
   private resolvedBin?: string
 
   constructor(options: GhCliOptions = {}) {
@@ -273,6 +283,13 @@ export class GhCli {
     this.runner = options.exec ?? defaultExecFile
     this.platform = options.platform ?? process.platform
     this.fileExists = options.fileExists ?? existsSync
+    this.onError = options.onError
+  }
+
+  private convertedError(error: unknown, program: string): Error {
+    const converted = commandError(error, program)
+    this.onError?.(converted)
+    return converted
   }
 
   private buildEnv(): NodeJS.ProcessEnv {
@@ -312,10 +329,10 @@ export class GhCli {
         lastError = error
         const code = (error as { code?: unknown } | undefined)?.code
         if (code === 'ENOENT') continue
-        throw commandError(error, bin)
+        throw this.convertedError(error, bin)
       }
     }
-    throw commandError(lastError, candidates[0] ?? this.ghPath)
+    throw this.convertedError(lastError, candidates[0] ?? this.ghPath)
   }
 
   private apiArgs(path: string, extraArgs: readonly string[]): string[] {
@@ -388,8 +405,10 @@ export class GhCli {
   }
 
   /**
-   * Repository-scoped fetch with `--include` headers on page 1 and automatic
-   * `--paginate --slurp` follow-up (without `--include`) when `Link: rel="next"` is present.
+   * Repository-scoped fetch with `--include` headers on page 1. When another
+   * page exists, the probe body is discarded and `--paginate --slurp` re-reads
+   * the whole list in one pagination sequence: reusing a separately fetched
+   * first page could miss rows if ordering shifts between the two requests.
    */
   async repoPagesWithHeaders<T>(
     schema: z.ZodType<T>,
@@ -426,6 +445,7 @@ export class GhCli {
     return this.pages(schema, repoPath(repo, subPath), tally, signal)
   }
 }
+
 
 const authHostsSchema = z.object({
   hosts: z.record(z.string(), z.array(z.object({
@@ -464,6 +484,8 @@ export async function testGhAvailability(options: {
   readonly exec?: ExecFileRunner
   readonly platform?: NodeJS.Platform
   readonly fileExists?: (path: string) => boolean
+  readonly rateLimitRemaining?: number
+  readonly rateLimitLimit?: number
 } = {}): Promise<GithubPollTestResult> {
   const cli = new GhCli(options)
   const host = cli.hostname ?? 'github.com'
@@ -543,25 +565,30 @@ export async function testGhAvailability(options: {
 
   let rateLimitRemaining: number | undefined
   let rateLimitLimit: number | undefined
-  try {
-    const rl = await cli.api(rateLimitSchema, 'rate_limit', [], options.signal)
-    const core = rl.resources?.core ?? rl.rate
-    if (core) {
-      rateLimitRemaining = core.remaining
-      rateLimitLimit = core.limit
-    }
-  } catch (error) {
-    if (isAbortError(error, options.signal)) throw abortErrorOf(error)
-    const message = redactGithubTokens(error instanceof Error ? error.message : String(error))
-    return {
-      ok: false,
-      ghFound: true,
-      ...(resolvedPath ? { resolvedPath } : {}),
-      ...(version ? { version } : {}),
-      authenticated: true,
-      ...(login ? { login } : {}),
-      host,
-      error: message,
+  if (options.rateLimitRemaining !== undefined) {
+    rateLimitRemaining = options.rateLimitRemaining
+    rateLimitLimit = options.rateLimitLimit
+  } else {
+    try {
+      const rl = await cli.api(rateLimitSchema, 'rate_limit', [], options.signal)
+      const core = rl.resources?.core ?? rl.rate
+      if (core) {
+        rateLimitRemaining = core.remaining
+        rateLimitLimit = core.limit
+      }
+    } catch (error) {
+      if (isAbortError(error, options.signal)) throw abortErrorOf(error)
+      const message = redactGithubTokens(error instanceof Error ? error.message : String(error))
+      return {
+        ok: false,
+        ghFound: true,
+        ...(resolvedPath ? { resolvedPath } : {}),
+        ...(version ? { version } : {}),
+        authenticated: true,
+        ...(login ? { login } : {}),
+        host,
+        error: message,
+      }
     }
   }
 

@@ -15,7 +15,7 @@ import { APPROVAL_DETAIL_LIMIT, approvalNotice } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, parseEvidenceRef, reportBullet, deliveryScope, scopeContainsPath, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, relativePath, saveSnapshot, scanScope, scanScopeAsync, baselineCaptures, wipeArtifacts, type SnapshotExclusion, type SnapshotSource } from './artifacts.ts'
+import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, baselineCaptures, wipeArtifacts, type SnapshotExclusion, type SnapshotSource } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -4666,11 +4666,13 @@ export class DotService {
         if (cover) throw new DotError('dot/invalid', `explicit ${scope.type} target ${rel} is a default-ignored path/file (${cover}) and is not supported by delivery capture`)
       }
     }
-    const explicitTargets = run.writeScope.kind === 'paths'
-      ? run.writeScope.paths.map(scope => relativePath(root, this.scopeTarget(root, scope.path)))
+    const explicit = run.writeScope.kind === 'paths'
+      ? run.writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, this.scopeTarget(root, scope.path)) }))
       : []
     const ignored = [...await gitIgnoredPathsAsync(root)].sort()
-    const gitProtected = [...new Set(explicitTargets.filter(path => path !== ''))].sort()
+    const gitProtected = [...new Set(explicit.filter(item => item.type === 'file' && item.rel !== '').map(item => item.rel))].sort()
+    const gitOpenDirs = [...new Set(explicit.filter(item => item.type === 'directory' && item.rel !== '').map(item => item.rel))].sort()
+    const filter = snapshotFilter({ ignored, protected: gitProtected, openDirs: gitOpenDirs })
     const files: SnapshotSource[] = []
     const exclusions: SnapshotExclusion[] = []
     const seen = new Set<string>()
@@ -4678,7 +4680,7 @@ export class DotService {
     for (const scope of scopes) {
       const absolute = this.scopeTarget(root, scope.path)
       let captured: Awaited<ReturnType<typeof captureScopeAsync>>
-      try { captured = await captureScopeAsync(root, absolute, scope.type, process.platform, undefined, ignored, gitProtected) } catch (error) {
+      try { captured = await captureScopeAsync(root, absolute, scope.type, process.platform, undefined, filter) } catch (error) {
         throw new DotError('dot/invalid', error instanceof Error ? error.message : 'scope could not be read')
       }
       for (const file of captured.files) {
@@ -4697,7 +4699,7 @@ export class DotService {
     const id = this.nextBaselineArtifact(run.id, this.store.work.revision)
     this.pendingArtifacts.add(id)
     try {
-      saveSnapshot(join(this.options.homeDir, 'artifacts', id), files, attempt?.failOn, { root, empty: files.length === 0, exclusions, gitIgnored: ignored, gitProtected })
+      saveSnapshot(join(this.options.homeDir, 'artifacts', id), files, attempt?.failOn, { root, empty: files.length === 0, exclusions, gitIgnored: ignored, gitProtected, gitOpenDirs })
       return await this.publishWorkBaseline(runId, this.store.work.revision, id)
     } finally {
       this.pendingArtifacts.delete(id)
@@ -4717,19 +4719,23 @@ export class DotService {
     const scopes = writeScope.kind === 'workspace-exclusive' ? [{ path: root, type: 'directory' as const }] : writeScope.paths
     const baselineIgnored = new Set<string>()
     const baselineSaved: string[] = []
+    const baselineLinks: string[] = []
     for (const ref of change.baselineRefs) {
       try {
         const manifest = readManifest(join(this.options.homeDir, 'artifacts', ref.artifactRef))
         for (const item of manifest.gitIgnored ?? []) baselineIgnored.add(item)
         for (const item of manifest.saved) baselineSaved.push(item.path)
+        for (const item of manifest.exclusions ?? []) if (isLinkReason(item.reason)) baselineLinks.push(item.path)
       } catch { /* writerPrior below reports the missing or incomplete baseline */ }
     }
-    const explicitTargets = writeScope.kind === 'paths'
-      ? writeScope.paths.map(scope => relativePath(root, this.scopeTarget(root, scope.path)))
+    const explicit = writeScope.kind === 'paths'
+      ? writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, this.scopeTarget(root, scope.path)) }))
       : []
     const currentIgnored = await gitIgnoredPathsAsync(root)
     const ignored = [...new Set([...baselineIgnored, ...currentIgnored])].sort()
-    const gitProtected = [...new Set([...baselineSaved, ...explicitTargets].filter(path => path !== ''))].sort()
+    const gitProtected = [...new Set([...baselineSaved, ...baselineLinks, ...explicit.filter(item => item.type === 'file').map(item => item.rel)].filter(path => path !== ''))].sort()
+    const gitOpenDirs = [...new Set(explicit.filter(item => item.type === 'directory' && item.rel !== '').map(item => item.rel))].sort()
+    const filter = snapshotFilter({ ignored, protected: gitProtected, openDirs: gitOpenDirs })
     const files = new Map<string, SnapshotSource>()
     const exclusions = new Map<string, SnapshotExclusion>()
     try {
@@ -4738,7 +4744,7 @@ export class DotService {
         const rel = relativePath(root, target)
         const cover = defaultIgnoreCover(rel, process.platform, scope.type)
         if (cover) throw new Error(`explicit ${scope.type} target ${rel} is a default-ignored path/file (${cover}) and is not supported by delivery capture`)
-        const collected = await captureScopeAsync(root, target, scope.type, process.platform, undefined, ignored, gitProtected)
+        const collected = await captureScopeAsync(root, target, scope.type, process.platform, undefined, filter)
         for (const file of collected.files) files.set(foldRel(file.path), file)
         for (const item of collected.exclusions) exclusions.set(`${foldRel(item.path)}|${item.reason}`, item)
       }
@@ -4748,7 +4754,7 @@ export class DotService {
     const captured = { files: [...files.values()], exclusions: [...exclusions.values()], empty: files.size === 0 }
     let outOfScopePaths: string[] = []
     try {
-      const outside = await scanScopeAsync(root, root, 'directory', process.platform, ignored, gitProtected)
+      const outside = await scanScopeAsync(root, root, 'directory', process.platform, filter)
       outOfScopePaths = [...outside.files, ...outside.exclusions.map(item => item.path)].filter(rel => !scopeContainsPath(writeScope, root, rel))
     } catch { /* outside observations do not decide closeout */ }
     const stem = artifactName(`sub-${change.id}-${change.currentRevision}-${this.store.work.revision}`)
@@ -4774,7 +4780,7 @@ export class DotService {
     let manifest: ReturnType<typeof saveSnapshot>
     try {
       manifest = saveSnapshot(join(this.options.homeDir, 'artifacts', id), [...captured.files, ...deleted], undefined, {
-        root, empty: captured.empty && deleted.length === 0, exclusions: captured.exclusions, gitIgnored: ignored, gitProtected,
+        root, empty: captured.empty && deleted.length === 0, exclusions: captured.exclusions, gitIgnored: ignored, gitProtected, gitOpenDirs,
       })
     } catch (error) {
       this.pendingArtifacts.delete(id)
@@ -4990,9 +4996,9 @@ export class DotService {
 
   private subjectLook(): SubjectLook {
     const root = join(this.options.homeDir, 'artifacts')
-    const scan = (workspaceRoot: string, scope?: import('./work.ts').WriteScope, gitIgnored?: readonly string[], gitProtected?: readonly string[]) => {
-      if (!scope || scope.kind === 'workspace-exclusive') return scanScope(workspaceRoot, workspaceRoot, 'directory', process.platform, gitIgnored, gitProtected)
-      const rows = scope.paths.map(item => scanScope(workspaceRoot, this.scopeTarget(workspaceRoot, item.path), item.type, process.platform, gitIgnored, gitProtected))
+    const scan = (workspaceRoot: string, scope: import('./work.ts').WriteScope | undefined, filter: import('./artifacts.ts').SnapshotFilter) => {
+      if (!scope || scope.kind === 'workspace-exclusive') return scanScope(workspaceRoot, workspaceRoot, 'directory', process.platform, filter)
+      const rows = scope.paths.map(item => scanScope(workspaceRoot, this.scopeTarget(workspaceRoot, item.path), item.type, process.platform, filter))
       return { files: [...new Set(rows.flatMap(row => row.files))], exclusions: [...new Map(rows.flatMap(row => row.exclusions).map(item => [`${foldRel(item.path)}|${item.reason}`, item])).values()] }
     }
     return {
@@ -5000,14 +5006,14 @@ export class DotService {
         if (!artifactName(ref) || artifactName(ref) !== ref) return undefined
         try {
           const manifest = readManifest(join(root, ref))
-          return { root: manifest.root, saved: manifest.saved, deleted: manifest.deleted, exclusions: manifest.exclusions, gitIgnored: manifest.gitIgnored, gitProtected: manifest.gitProtected }
+          return { root: manifest.root, saved: manifest.saved, deleted: manifest.deleted, exclusions: manifest.exclusions, gitIgnored: manifest.gitIgnored, gitProtected: manifest.gitProtected, gitOpenDirs: manifest.gitOpenDirs }
         } catch { return undefined }
       },
-      live: (workspaceRoot, scope, gitIgnored, gitProtected) => {
-        try { return [...scan(workspaceRoot, scope, gitIgnored, gitProtected).files] } catch { return undefined }
+      live: (workspaceRoot, scope, filter) => {
+        try { return [...scan(workspaceRoot, scope, filter).files] } catch { return undefined }
       },
-      boundaries: (workspaceRoot, scope, gitIgnored, gitProtected) => {
-        try { return [...scan(workspaceRoot, scope, gitIgnored, gitProtected).exclusions] } catch { return undefined }
+      boundaries: (workspaceRoot, scope, filter) => {
+        try { return [...scan(workspaceRoot, scope, filter).exclusions] } catch { return undefined }
       },
       body: (workspaceRoot, path) => {
         try { return new Uint8Array(readFileSync(join(workspaceRoot, ...path.split('/')))) } catch { return undefined }

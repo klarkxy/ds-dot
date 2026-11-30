@@ -3,6 +3,7 @@
  * Snapshots stay in the artifact store. This module only names and compares them.
  */
 import { createHash } from 'node:crypto'
+import type { SnapshotFilter } from './artifacts.ts'
 import { absoluteScopePath, canonicalPath, pathsOverlap, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WriteScope } from './work.ts'
 
 export interface DeliveryChange {
@@ -88,16 +89,17 @@ export interface SubjectSnapshot {
   /** Git-ignore list captured with this manifest; absent on legacy manifests. */
   readonly gitIgnored?: readonly string[]
   readonly gitProtected?: readonly string[]
+  readonly gitOpenDirs?: readonly string[]
 }
 
 /** Reads the artifact store and the live workspace. A missing read is a refusal, not a skip. */
 export interface SubjectLook {
   read(ref: string): SubjectSnapshot | undefined
   /** Relative paths in the workspace now. Undefined means the tree could not be read. */
-  live(workspaceRoot: string, scope?: WriteScope, gitIgnored?: readonly string[], gitProtected?: readonly string[]): readonly string[] | undefined
+  live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | undefined
   body(workspaceRoot: string, path: string): Uint8Array | undefined
   /** Scan-time exclusions currently in the workspace. Undefined means the tree could not be read. */
-  boundaries?(workspaceRoot: string, scope?: WriteScope, gitIgnored?: readonly string[], gitProtected?: readonly string[]): readonly SubjectExclusion[] | undefined
+  boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | undefined
 }
 
 /**
@@ -417,11 +419,12 @@ export function subjectMaterial(
     const gap = evidenceRefGap(ref)
     if (gap) return gap
   }
-  const live = look.live(subject.workspaceRoot, subject.writeScope, manifest.gitIgnored ?? [], manifest.gitProtected ?? [])
+  const filter = { ignored: manifest.gitIgnored ?? [], protected: manifest.gitProtected ?? [], openDirs: manifest.gitOpenDirs ?? [] }
+  const live = look.live(subject.workspaceRoot, subject.writeScope, filter)
   if (!live) return 'workspace could not be read'
   const deliveryLinks = snapshotExclusions.filter(item => isLinkReason(item.reason))
   if (look.boundaries) {
-    const liveBounds = look.boundaries(subject.workspaceRoot, subject.writeScope, manifest.gitIgnored ?? [], manifest.gitProtected ?? [])
+    const liveBounds = look.boundaries(subject.workspaceRoot, subject.writeScope, filter)
     if (!liveBounds) return 'workspace could not be read'
     const liveLinks = liveBounds.filter(item => isLinkReason(item.reason) && scoped(item.path))
     if (!sameExclusionSet(deliveryLinks, liveLinks, platform)) return 'source link appeared or changed'

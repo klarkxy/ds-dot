@@ -979,6 +979,59 @@ describe('run origin provenance', () => {
     expect(runStoppedByUser({ phase: 'active' }, { control: 'cancelled' })).toBe(true)
   })
 
+
+  it('deduplicates failed writer runs and their rework/unverified verifications', async () => {
+    const { book } = openBook()
+    const change = await book.createChange({ title: 'Rounds', cwd: '/proj', goal: 'Test', requirements: [{ requirementRef: 'R1', text: 'Test', required: true }], at: 1 })
+    const startRun = async (at: number) => {
+      const reserved = await book.reserveRun({ changeId: change.id, kind: 'work', cwd: '/proj', writeScope: { kind: 'paths', paths: [] }, at })
+      if (!reserved.ok) throw new Error(reserved.message)
+      await book.confirmSession(reserved.run.id, { sessionId: reserved.run.requestedSessionId, cwd: '/proj' }, at + 1)
+      const sent = await book.claimPrompt(reserved.run.id, 'go', at + 2)
+      if (!sent.ok) throw new Error(sent.message)
+      await book.settleDelivery(reserved.run.id, sent.deliveryId, 'accepted', undefined, at + 3)
+      return reserved.run.id
+    }
+    const finish = async (runId: string, phase: 'completed' | 'failed', at: number) => {
+      expect((await book.prepareFinish(runId, phase, at)).ok).toBe(true)
+      expect((await book.finishSettled(runId, at, phase, { queueCleared: true, agentIdle: true, jobsSettled: true }, at + 1)).ok).toBe(true)
+    }
+    const verify = async (runIds: readonly string[], verdict: 'fail' | 'pass', at: number) => {
+      const current = book.change(change.id)!
+      const row = await book.recordVerification(change.id, [{ requirementRef: 'R1', applicability: 'applicable', verdict, evidenceRefs: ['run:x'] }], runIds, at, { inputRef: current.currentInputRef, inputRevision: current.currentRevision })
+      if (!('id' in row)) throw new Error(row.message)
+      return row
+    }
+
+    const failedRun = await startRun(10)
+    await finish(failedRun, 'failed', 20)
+    await verify([failedRun], 'fail', 30)
+    expect(book.failedRounds(change.id)).toBe(1)
+
+    const passedRun = await startRun(40)
+    await finish(passedRun, 'completed', 50)
+    await verify([passedRun], 'fail', 60)
+    expect(book.failedRounds(change.id)).toBe(2)
+
+    {
+      const current = book.change(change.id)!
+      const row = await book.recordVerification(change.id, [], [], 70, { inputRef: current.currentInputRef, inputRevision: current.currentRevision })
+      if (!('id' in row)) throw new Error(row.message)
+      expect(row.verdict).toBe('unverified')
+    }
+    expect(book.failedRounds(change.id)).toBe(3)
+
+    const revised = await book.reviseChange(change.id, { goal: 'revision two', at: 80 })
+    if (!('id' in revised)) throw new Error('expected change')
+    expect(book.failedRounds(change.id)).toBe(0)
+    expect(book.failedRoundsAcrossInputs(change.id)).toBe(3)
+    const secondFailed = await startRun(90)
+    await finish(secondFailed, 'failed', 100)
+    await verify([secondFailed], 'fail', 110)
+    expect(book.failedRounds(change.id)).toBe(1)
+    expect(book.failedRoundsAcrossInputs(change.id)).toBe(4)
+  })
+
   it('settles watchdog-stopped runs with closeReason watchdog without incrementing failedRounds', async () => {
     const { book } = openBook()
     const change = await book.createChange({
@@ -1107,7 +1160,7 @@ describe('crash-safe prune ordering, orphan sweep, and change numbering', () => 
         list.push(call.failedRounds)
         byChange.set(call.changeId, list)
       }
-      const originalRounds: Record<string, number> = { 'c-1': 2, 'c-2': 1 }
+      const originalRounds: Record<string, number> = { 'c-1': 1, 'c-2': 1 }
       for (const [changeId, rounds] of byChange) {
         expect(new Set(rounds).size, `k=${k}: ${changeId} outcome failedRounds drifted across retries: ${rounds.join(',')}`).toBe(1)
         expect(rounds[0], `k=${k}: ${changeId} outcome failedRounds lost its original value`).toBe(originalRounds[changeId])

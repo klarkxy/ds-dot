@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { createHash, randomBytes } from 'node:crypto'
 import path, { isAbsolute, join, relative, resolve } from 'node:path'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
-import { canonicalPath } from './work.ts'
+import { canonicalPath, onDiskPath } from './work.ts'
 
 export const TASK_WORKTREES_DIR = 'worktrees'
 export const TASK_BRANCH_PREFIX = 'dot/task-'
@@ -411,11 +411,12 @@ export async function removeTaskWorktree(input: { readonly repoRoot: string; rea
 /** The `<homeDir>/worktrees` row this cwd belongs to, or undefined. */
 export function taskWorktreeRoot(cwd: string, homeDir: string, platform: NodeJS.Platform = process.platform): string | undefined {
   // Stored cwds are canonicalized like WorkBook paths (case-folded on win32
-  // only), so compare through canonicalPath — a `C:` vs `c:` mismatch must not
-  // silently miss rows, and Linux/macOS stay case-sensitive.
+  // only). Windows compares the on-disk spelling so 8.3 aliases still match;
+  // Linux/macOS stay case-sensitive.
   const api = platform === 'win32' ? path.win32 : path.posix
+  const spell = (value: string) => platform === 'win32' ? canonicalPath(onDiskPath(value, platform), platform) : canonicalPath(value, platform)
   const root = api.join(api.resolve(homeDir), TASK_WORKTREES_DIR)
-  const inside = api.relative(canonicalPath(root, platform), canonicalPath(cwd, platform))
+  const inside = api.relative(spell(root), spell(cwd))
   if (inside === '' || inside === '..' || inside.startsWith(`..${api.sep}`) || api.isAbsolute(inside)) return undefined
   const first = inside.split(api.sep)[0]
   return first ? api.join(root, first) : undefined

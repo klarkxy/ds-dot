@@ -876,23 +876,31 @@ export class WorkBook {
   failedRounds(changeId: string): number {
     const change = this.changes.get(changeId)
     if (!change) return 0
-    const failedRuns = [...this.runs.values()].filter(run =>
-      run.changeId === changeId && run.kind !== 'review' && run.phase === 'failed'
-      && run.inputRef === change.currentInputRef && run.inputRevision === change.currentRevision).length
-    const failedVerifications = [...this.verifications.values()].filter(row =>
-      row.changeId === changeId && row.inputRef === change.currentInputRef && row.inputRevision === change.currentRevision
-      && (row.verdict === 'rework' || row.verdict === 'unverified')).length
-    return failedRuns + failedVerifications
+    return this.countFailedRounds(changeId, true)
   }
 
   /** Failed rounds across every input revision, for whole-change outcome stats. */
   failedRoundsAcrossInputs(changeId: string): number {
     if (!this.changes.has(changeId)) return 0
+    return this.countFailedRounds(changeId, false)
+  }
+
+  /**
+   * A verification of a failed writer run is evidence for that same logical round,
+   * so it does not count again when its runIds overlap the failed writer rows.
+   */
+  private countFailedRounds(changeId: string, currentInput: boolean): number {
+    const change = this.changes.get(changeId)!
+    const sameInput = (row: { readonly inputRef: string; readonly inputRevision: number }) =>
+      !currentInput || (row.inputRef === change.currentInputRef && row.inputRevision === change.currentRevision)
     const failedRuns = [...this.runs.values()].filter(run =>
-      run.changeId === changeId && run.kind !== 'review' && run.phase === 'failed').length
+      run.changeId === changeId && run.kind !== 'review' && run.phase === 'failed' && sameInput(run))
+    const failedRunIds = new Set(failedRuns.map(run => run.id))
     const failedVerifications = [...this.verifications.values()].filter(row =>
-      row.changeId === changeId && (row.verdict === 'rework' || row.verdict === 'unverified')).length
-    return failedRuns + failedVerifications
+      row.changeId === changeId && sameInput(row)
+      && (row.verdict === 'rework' || row.verdict === 'unverified')
+      && !row.runIds.some(id => failedRunIds.has(id))).length
+    return failedRuns.length + failedVerifications
   }
 
   /** Read-only board projection. Done is derived from closeout plus released runs. */

@@ -68,8 +68,9 @@ async function setup() {
     prompt: async () => { calls.push('prompt') },
     stopActivity: async () => { calls.push('stop'); return { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true } },
   }
-  const service = new DotService({ host: host as never, store, homeDir: home, notes, approvalGraceMs: 0, timer: { set: (cb, ms) => setTimeout(cb, ms), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), now: () => Date.now() }, now: () => 1000 })
-  return { home, project, store, service, calls, sessions, host }
+  let nowValue = 1000
+  const service = new DotService({ host: host as never, store, homeDir: home, notes, approvalGraceMs: 0, timer: { set: (cb, ms) => setTimeout(cb, ms), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), now: () => Date.now() }, now: () => nowValue })
+  return { home, project, store, service, calls, sessions, host, advanceNow: (ms: number) => { nowValue += ms }, setNow: (ms: number) => { nowValue = ms } }
 }
 
 async function readyChange(h: Awaited<ReturnType<typeof setup>>, title = 'Ship', body = 'after', reviewNote = 'built') {
@@ -201,6 +202,40 @@ describe('work.* RPC contract', () => {
       expect(h.service.workBoard(change.id)?.blockers).toEqual([])
       expect(h.store.work.change(change.id)?.closeout).toBeUndefined()
     } finally { await h.service.dispose(); rmSync(h.project, { recursive: true, force: true }); rmSync(h.home, { recursive: true, force: true }) }
+  })
+
+
+  it('retries a settling closeout on a bounded backoff until stop is proven', async () => {
+    vi.useFakeTimers()
+    const h = await setup()
+    try {
+      h.service.startReminders()
+      const change = await h.service.createWorkChange({ title: 'Retry settling', cwd: h.project, goal: 'check it' })
+      const reserved = await h.service.reserveWorkRun({ changeId: change.id, kind: 'work', cwd: h.project, writeScope: { kind: 'workspace-exclusive' } })
+      if (!reserved.ok) throw new Error(reserved.message)
+      await h.service.captureWorkBaseline(reserved.run.id)
+      expect(await h.service.launchWorkRun(reserved.run.id, 'check it')).toMatchObject({ ok: true })
+      let stops = 0
+      h.host.stopActivity = async () => { stops += 1; return { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: 'unknown' } }
+      expect(await h.service.finishWorkRun(reserved.run.id, 'failed')).toMatchObject({ ok: false, code: 'unknown' })
+      expect(h.store.work.run(reserved.run.id)?.phase).toBe('settling')
+      expect(stops).toBe(1)
+      h.setNow(h.store.work.run(reserved.run.id)!.updatedAt + 31_000)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(stops).toBe(2)
+      h.advanceNow(30_000)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(stops).toBe(3)
+      h.advanceNow(30_000)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(stops).toBe(3)
+      h.host.stopActivity = async () => { stops += 1; return { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true } }
+      h.advanceNow(30_000)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(stops).toBe(4)
+      expect(h.store.work.run(reserved.run.id)?.phase).toBe('failed')
+      expect(h.store.work.occupying().some(row => row.id === reserved.run.id)).toBe(false)
+    } finally { await h.service.dispose(); vi.useRealTimers(); rmSync(h.project, { recursive: true, force: true }); rmSync(h.home, { recursive: true, force: true }) }
   })
 
   it('work.resume finishes a held review only when its closeout already landed', async () => {

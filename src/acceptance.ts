@@ -192,12 +192,6 @@ function pathKey(value: string, platform: NodeJS.Platform): string {
   return foldRel(value, platform)
 }
 
-function relUnder(parent: string, child: string, platform: NodeJS.Platform): boolean {
-  const folder = foldRel(parent, platform).replace(/\/+$/, '')
-  const rel = foldRel(child, platform)
-  return rel === folder || rel.startsWith(`${folder}/`)
-}
-
 function isIgnoredDirectoryReason(reason: string): boolean {
   return reason === 'ignored directory'
 }
@@ -210,8 +204,37 @@ function isLinkReason(reason: string): boolean {
   return reason === 'symlink' || reason.startsWith('symlink:')
 }
 
-function ignoreCovered(exclusions: readonly SubjectExclusion[], rel: string, platform: NodeJS.Platform): boolean {
-  return exclusions.some(item => isIgnoredDirectoryReason(item.reason) && relUnder(item.path, rel, platform))
+interface ExclusionIndex {
+  readonly ignoredDirs: ReadonlySet<string>
+  readonly ignoredFiles: ReadonlySet<string>
+}
+
+function indexExclusions(exclusions: readonly SubjectExclusion[], platform: NodeJS.Platform): ExclusionIndex {
+  const ignoredDirs = new Set<string>()
+  const ignoredFiles = new Set<string>()
+  for (const item of exclusions) {
+    const key = foldRel(item.path, platform)
+    if (isIgnoredDirectoryReason(item.reason)) ignoredDirs.add(key.replace(/\/+$/, ''))
+    if (isIgnoredFileReason(item.reason)) ignoredFiles.add(key)
+  }
+  return { ignoredDirs, ignoredFiles }
+}
+
+function pathAtOrUnder(paths: ReadonlySet<string>, rel: string, platform: NodeJS.Platform): boolean {
+  const folded = foldRel(rel, platform)
+  if (paths.has(folded)) return true
+  for (let index = folded.indexOf('/'); index !== -1; index = folded.indexOf('/', index + 1)) {
+    if (paths.has(folded.slice(0, index))) return true
+  }
+  return false
+}
+
+function ignoreCoveredAt(index: ExclusionIndex, rel: string, platform: NodeJS.Platform): boolean {
+  return pathAtOrUnder(index.ignoredDirs, rel, platform)
+}
+
+function ignoredFileAt(index: ExclusionIndex, rel: string, platform: NodeJS.Platform): boolean {
+  return index.ignoredFiles.has(foldRel(rel, platform))
 }
 
 function exclusionKey(item: SubjectExclusion, platform: NodeJS.Platform): string {
@@ -292,9 +315,10 @@ export function contributionGap(
   platform: NodeJS.Platform = process.platform,
 ): string | undefined {
   const exclusions = effectiveExclusions(manifest)
+  const exclusionIndex = indexExclusions(exclusions, platform)
   const earlier = new Map(prior.map(file => [pathKey(file.path, platform), file]))
   const saved = new Map(manifest.saved.map(file => [pathKey(file.path, platform), file]))
-  const excluded = (rel: string) => ignoreCovered(exclusions, rel, platform)
+  const excluded = (rel: string) => ignoreCoveredAt(exclusionIndex, rel, platform)
   const changeByPath = new Map<string, DeliveryChange>()
   for (const change of subject.changes) {
     const key = pathKey(change.path, platform)
@@ -362,6 +386,7 @@ export function subjectMaterial(
   if (subject.writeScope && scopeKey(subject.writeScope, subject.workspaceRoot, platform) !== scopeKey(deliveryScope(runs), subject.workspaceRoot, platform)) return 'delivery scope does not match the writer runs'
   if (manifest.saved.some(entry => !scoped(entry.path)) || manifest.deleted.some(name => !scoped(name))) return 'snapshot contains a path outside the delivery scope'
   const snapshotExclusions = effectiveExclusions(manifest)
+  const snapshotIndex = indexExclusions(snapshotExclusions, platform)
   if (!sameExclusionSet(subject.exclusions, snapshotExclusions, platform)) return 'delivery exclusions do not match the snapshot'
   const savedByPath = new Map<string, (typeof manifest.saved)[number]>()
   for (const item of manifest.saved) {
@@ -416,7 +441,7 @@ export function subjectMaterial(
     if (!baseline) continue
     for (const entry of baseline.saved) {
       if (!scoped(entry.path)) continue
-      if (ignoreCovered(snapshotExclusions, entry.path, platform)) continue
+      if (ignoreCoveredAt(snapshotIndex, entry.path, platform)) continue
       if (deliveryLinks.some(item => sameRel(item.path, entry.path, platform))) return `${entry.path} became a link`
       const key = foldRel(entry.path, platform)
       if (!savedByPath.has(key) && !deletedSet.has(key)) return `baseline file ${entry.path} is missing from the delivery`
@@ -425,8 +450,8 @@ export function subjectMaterial(
   const liveSet = new Set(live.map(rel => foldRel(rel, platform)))
   for (const rel of live) {
     if (!scoped(rel)) continue
-    if (ignoreCovered(snapshotExclusions, rel, platform)) continue
-    if (snapshotExclusions.some(item => isIgnoredFileReason(item.reason) && sameRel(item.path, rel, platform))) continue
+    if (ignoreCoveredAt(snapshotIndex, rel, platform)) continue
+    if (ignoredFileAt(snapshotIndex, rel, platform)) continue
     const key = foldRel(rel, platform)
     if (deletedSet.has(key)) return `deleted ${rel} is still in the workspace`
     const saved = savedByPath.get(key)
@@ -438,7 +463,7 @@ export function subjectMaterial(
     if (liveSet.has(foldRel(name, platform))) return `deleted ${name} is still in the workspace`
   }
   for (const entry of manifest.saved) {
-    if (ignoreCovered(snapshotExclusions, entry.path, platform)) continue
+    if (ignoreCoveredAt(snapshotIndex, entry.path, platform)) continue
     if (liveSet.has(foldRel(entry.path, platform))) continue
     return `snapshot file ${entry.path} is gone from the workspace`
   }

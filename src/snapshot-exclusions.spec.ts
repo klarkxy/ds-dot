@@ -325,6 +325,133 @@ describe.skipIf(!gitAvailable)('gitignore snapshot capture', () => {
     }
   })
 
+  it('ignores a large build artifact created after a clean baseline', async () => {
+    const h = workHarness()
+    const root = initGitRepo()
+    try {
+      writeFileSync(join(root, '.gitignore'), 'dist/\n')
+      const change = await h.service.createWorkChange({
+        title: 'Clean build', cwd: root, goal: 'build output', at: 1,
+        requirements: [{ requirementRef: 'r1', text: 'accepted', required: true }],
+      })
+      const reserved = await h.service.reserveWorkRun({
+        changeId: change.id, cwd: root, root: { workspaceRoot: root },
+        writeScope: { kind: 'workspace-exclusive' }, at: 2,
+      })
+      if (!reserved.ok) throw new Error(reserved.message)
+      expect(await h.service.captureWorkBaseline(reserved.run.id)).toMatchObject({ applied: true })
+
+      mkdirSync(join(root, 'dist'))
+      sparseFile(join(root, 'dist', 'app.bundle'), SNAPSHOT_MAX_FILE_BYTES + 1)
+      const subject = await h.service.captureWorkSubject(change.id)
+      expect(subject.changes).toEqual([])
+      const manifest = readSnapshot(join(h.home, 'artifacts', subject.artifactRef)).manifest
+      expect(manifest.gitIgnored).toEqual(['dist'])
+      expect(manifest.saved.some(item => item.path.startsWith('dist/'))).toBe(false)
+      expect(manifest.exclusions).toContainEqual({ path: 'dist', reason: 'ignored directory' })
+
+      const look = lookAt(join(h.home, 'artifacts'))
+      const current = h.store.work.change(change.id)!
+      const runs = h.store.work.listRuns().filter(run => run.changeId === change.id)
+      expect(subjectMaterial(subject, current.baselineRefs, runs, [], look)).toBeUndefined()
+    } finally {
+      h.cleanup()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps a previously baselined file visible after it becomes ignored', async () => {
+    const h = workHarness()
+    const root = initGitRepo()
+    try {
+      writeFileSync(join(root, 'local.json'), '{}')
+      const change = await h.service.createWorkChange({
+        title: 'Late ignore', cwd: root, goal: 'ignore local state', at: 1,
+        requirements: [{ requirementRef: 'r1', text: 'accepted', required: true }],
+      })
+      const first = await h.service.reserveWorkRun({
+        changeId: change.id, cwd: root, root: { workspaceRoot: root },
+        writeScope: { kind: 'workspace-exclusive' }, at: 2,
+      })
+      if (!first.ok) throw new Error(first.message)
+      expect(await h.service.captureWorkBaseline(first.run.id)).toMatchObject({ applied: true })
+      const firstRun = h.store.work.run(first.run.id)!
+      expect((await h.store.work.releaseUnsent(first.run.id, firstRun.updatedAt, 3)).ok).toBe(true)
+
+      writeFileSync(join(root, '.gitignore'), 'local.json\n')
+      const second = await h.service.reserveWorkRun({
+        changeId: change.id, cwd: root, root: { workspaceRoot: root },
+        writeScope: { kind: 'workspace-exclusive' }, at: 4,
+      })
+      if (!second.ok) throw new Error(second.message)
+      expect(await h.service.captureWorkBaseline(second.run.id)).toMatchObject({ applied: true })
+      const secondRef = h.store.work.run(second.run.id)!.baselineRefs[0]!.artifactRef
+      const secondBaseline = readSnapshot(join(h.home, 'artifacts', secondRef)).manifest
+      expect(secondBaseline.gitIgnored).toEqual(['local.json'])
+      expect(secondBaseline.saved.some(item => item.path === 'local.json')).toBe(false)
+
+      const subject = await h.service.captureWorkSubject(change.id)
+      expect(subject.changes.some(item => item.path === 'local.json')).toBe(false)
+      expect(subject.protectedDirty).toContain('local.json')
+      const manifest = readSnapshot(join(h.home, 'artifacts', subject.artifactRef)).manifest
+      expect(manifest.gitIgnored).toEqual([])
+      expect(manifest.saved.some(item => item.path === 'local.json')).toBe(true)
+
+      const look = lookAt(join(h.home, 'artifacts'))
+      const current = h.store.work.change(change.id)!
+      const runs = h.store.work.listRuns().filter(run => run.changeId === change.id)
+      expect(subjectMaterial(subject, current.baselineRefs, runs, [], look)).toBeUndefined()
+    } finally {
+      h.cleanup()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('records deletion of an explicitly scoped file inside an ignored directory', async () => {
+    const h = workHarness()
+    const root = initGitRepo()
+    try {
+      writeFileSync(join(root, '.gitignore'), 'dist/\n')
+      mkdirSync(join(root, 'dist'))
+      writeFileSync(join(root, 'dist', 'keep.txt'), 'before')
+      writeFileSync(join(root, 'dist', 'other.txt'), 'other')
+      const change = await h.service.createWorkChange({
+        title: 'Explicit ignored file', cwd: root, goal: 'delete keep', at: 1,
+        requirements: [{ requirementRef: 'r1', text: 'accepted', required: true }],
+      })
+      const reserved = await h.service.reserveWorkRun({
+        changeId: change.id, cwd: root, root: { workspaceRoot: root },
+        writeScope: { kind: 'paths', paths: [
+          { path: root, type: 'directory' },
+          { path: join(root, 'dist', 'keep.txt'), type: 'file' },
+        ] }, at: 2,
+      })
+      if (!reserved.ok) throw new Error(reserved.message)
+      expect(await h.service.captureWorkBaseline(reserved.run.id)).toMatchObject({ applied: true })
+      const baselineRef = h.store.work.run(reserved.run.id)!.baselineRefs[0]!.artifactRef
+      const baseline = readSnapshot(join(h.home, 'artifacts', baselineRef)).manifest
+      expect(baseline.saved.map(item => item.path)).toEqual(expect.arrayContaining(['dist/keep.txt', 'dist/other.txt']))
+
+      rmSync(join(root, 'dist', 'keep.txt'))
+      const subject = await h.service.captureWorkSubject(change.id)
+      expect(subject.changes).toContainEqual({ path: 'dist/keep.txt', kind: 'deleted' })
+      const manifest = readSnapshot(join(h.home, 'artifacts', subject.artifactRef)).manifest
+      expect(manifest.deleted).toContain('dist/keep.txt')
+      expect(manifest.saved.map(item => item.path)).toContain('dist/other.txt')
+
+      const look = lookAt(join(h.home, 'artifacts'))
+      const current = h.store.work.change(change.id)!
+      const runs = h.store.work.listRuns().filter(run => run.changeId === change.id)
+      expect(subjectMaterial(subject, current.baselineRefs, runs, [], look)).toBeUndefined()
+
+      writeFileSync(join(root, 'dist', 'keep.txt'), 'restored differently')
+      expect(subjectMaterial(subject, current.baselineRefs, runs, [], look)).toMatch(/deleted dist\/keep\.txt is still in the workspace/)
+    } finally {
+      h.cleanup()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('ignores nothing when the scan root itself is ignored by a parent repository', () => {
     const outer = initGitRepo()
     const inner = join(outer, 'inner')

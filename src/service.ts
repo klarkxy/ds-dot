@@ -15,7 +15,7 @@ import { APPROVAL_DETAIL_LIMIT, approvalNotice } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, parseEvidenceRef, reportBullet, deliveryScope, scopeContainsPath, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, relativePath, saveSnapshot, scanScope, scanScopeAsync, baselineCaptures, wipeArtifacts, type SnapshotExclusion, type SnapshotSource } from './artifacts.ts'
+import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, relativePath, saveSnapshot, scanScope, scanScopeAsync, baselineCaptures, wipeArtifacts, withoutIgnoredCovering, type SnapshotExclusion, type SnapshotSource } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -4666,7 +4666,11 @@ export class DotService {
         if (cover) throw new DotError('dot/invalid', `explicit ${scope.type} target ${rel} is a default-ignored path/file (${cover}) and is not supported by delivery capture`)
       }
     }
-    const ignored = [...await gitIgnoredPathsAsync(root)].sort()
+    const explicitTargets = run.writeScope.kind === 'paths'
+      ? run.writeScope.paths.map(scope => relativePath(root, this.scopeTarget(root, scope.path)))
+      : []
+    const currentIgnored = [...await gitIgnoredPathsAsync(root)].sort()
+    const ignored = [...withoutIgnoredCovering(currentIgnored, explicitTargets, process.platform)].sort()
     const files: SnapshotSource[] = []
     const exclusions: SnapshotExclusion[] = []
     const seen = new Set<string>()
@@ -4712,12 +4716,23 @@ export class DotService {
     const writeScope = deliveryScope(runs)
     const scopes = writeScope.kind === 'workspace-exclusive' ? [{ path: root, type: 'directory' as const }] : writeScope.paths
     const baselineIgnored = new Set<string>()
+    const baselineSaved: string[] = []
     for (const ref of change.baselineRefs) {
       try {
-        for (const item of readManifest(join(this.options.homeDir, 'artifacts', ref.artifactRef)).gitIgnored ?? []) baselineIgnored.add(item)
+        const manifest = readManifest(join(this.options.homeDir, 'artifacts', ref.artifactRef))
+        for (const item of manifest.gitIgnored ?? []) baselineIgnored.add(item)
+        for (const item of manifest.saved) baselineSaved.push(item.path)
       } catch { /* writerPrior below reports the missing or incomplete baseline */ }
     }
-    const ignored = [...baselineIgnored].sort()
+    const explicitTargets = writeScope.kind === 'paths'
+      ? writeScope.paths.map(scope => relativePath(root, this.scopeTarget(root, scope.path)))
+      : []
+    const currentIgnored = await gitIgnoredPathsAsync(root)
+    const unionIgnored = [...new Set([...baselineIgnored, ...currentIgnored])].sort()
+    // Removing a covering entry is all-or-nothing: when `dist` covers a saved
+    // or explicit path, the rest of `dist` is walked too. That extra scan is
+    // deliberate; hiding either protected path would corrupt deletion accounting.
+    const ignored = [...withoutIgnoredCovering(unionIgnored, [...baselineSaved, ...explicitTargets], process.platform)].sort()
     const files = new Map<string, SnapshotSource>()
     const exclusions = new Map<string, SnapshotExclusion>()
     try {

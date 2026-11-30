@@ -438,6 +438,35 @@ function gitIgnoredAt(ignored: ReadonlySet<string> | undefined, rel: string, pla
   return false
 }
 
+function foldedIgnorePath(value: string, platform: NodeJS.Platform): string {
+  return foldRel(value, platform).replace(/\/+$/, '')
+}
+
+function addPathAndAncestors(paths: Set<string>, rel: string, platform: NodeJS.Platform): void {
+  const folded = foldedIgnorePath(rel, platform)
+  if (!folded) return
+  paths.add(folded)
+  for (let index = folded.indexOf('/'); index !== -1; index = folded.indexOf('/', index + 1)) {
+    paths.add(folded.slice(0, index))
+  }
+}
+
+/**
+ * Drop ignore entries that cover any protected relative path. Coverage is exact
+ * or ancestral, so removing one directory entry can make the rest of that tree
+ * visible too; callers accept that scan cost to keep protected paths visible.
+ */
+export function withoutIgnoredCovering(ignored: readonly string[], covered: readonly string[], platform: NodeJS.Platform = process.platform): readonly string[] {
+  if (ignored.length === 0 || covered.length === 0) return ignored
+  const coveredPrefixes = new Set<string>()
+  for (const rel of covered) addPathAndAncestors(coveredPrefixes, rel, platform)
+  if (coveredPrefixes.size === 0) return ignored
+  return ignored.filter(item => {
+    const key = foldedIgnorePath(item, platform)
+    return key === '' || !coveredPrefixes.has(key)
+  })
+}
+
 function scanIgnored(root: string, scope: string, ignored: readonly string[] | undefined, platform: NodeJS.Platform): ReadonlySet<string> | undefined {
   if (!ignored || ignored.length === 0) return undefined
   const active = new Set(ignored.map(item => foldRel(item, platform).replace(/\/+$/, '')))

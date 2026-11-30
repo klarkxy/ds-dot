@@ -6,7 +6,7 @@
 
 The bundled `src/model-arena.json` is generated from **LMArena's official `lmarena-ai/leaderboard-dataset`**, licensed **CC BY 4.0**. It records the full source revision, per-file SHA-256 hashes, and each board's publication date. Runtime recommendation code performs no network requests.
 
-The current document uses Text (style control), WebDev, Vision (style control), Document (style control), Search (style control), and Agent Capability data. Reasoning-effort variants of one base model collapse to the best-ranked configuration per board, retaining the top 20 configurations per board while preserving the full board size as the percentile denominator. API routes with no conservative identity match stay unranked; no score or alias is invented.
+The current document uses Text (style control), WebDev, Vision (style control), Document (style control), Search (style control), and Agent Capability data. Reasoning-effort variants of one base model collapse to the best-ranked configuration per board, retaining the top 20 configurations per board while preserving the full board size as the percentile denominator. API routes with no conservative identity match stay unranked; no score or alias is invented. Gateway or router prefixes are tried after the exact route id, followed by `:thinking`/`:free`-style suffix removal and a trailing `-latest` fallback.
 
 ## Aggregate
 

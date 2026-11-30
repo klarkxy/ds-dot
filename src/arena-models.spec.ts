@@ -33,6 +33,28 @@ describe('Arena model identity', () => {
     expect(arenaModelId('DeepSeek-V4.1-Flash-20260910')).toBe('deepseekv41flash20260910')
     expect(arenaModelId('DeepSeek-V4.1-Flash-20261017')).not.toBe(arenaModelId('DeepSeek-V4.1-Flash-20260910'))
   })
+
+  it('matches gateway prefixes and routing suffixes only as fallback candidates', () => {
+    const bundled = loadArenaDocument()
+    const routes = [
+      'gateway/claude-fable-5.2',
+      'openrouter/anthropic/claude-fable-5.2',
+      'anthropic/claude-fable-5.2:thinking',
+      'claude-fable-5.2:free',
+      'claude-fable-5.2-latest',
+    ]
+    for (const route of routes) {
+      expect(rankArenaModels([{ provider: 'p', model: route, name: route }], { tags: 'coding' }, bundled), route).toHaveLength(1)
+    }
+    const latestFixture: ArenaDocument = {
+      schemaVersion: 1,
+      source: document.source,
+      boards: {},
+      models: [{ id: 'chatgpt4olatest20250326', name: 'ChatGPT 4o latest', organization: 'OpenAI', license: 'Proprietary', evidence: [evidence('text', 'coding', 2, 20, 5000)] }],
+    }
+    expect(rankArenaModels([{ provider: 'p', model: 'chatgpt-4o-latest-20250326', name: 'latest' }], { tags: 'coding' }, latestFixture)).toHaveLength(1)
+    expect(rankArenaModels([{ provider: 'p', model: 'gateway/not-a-real-model:free', name: 'unknown' }], { tags: 'coding' }, bundled)).toHaveLength(0)
+  })
 })
 
 describe('aggregate Arena ranking', () => {

@@ -1,5 +1,5 @@
 /** Read-only aggregate recommendations over the pinned LMArena document. */
-import { readFileSync } from 'node:fs'
+import arenaJson from './model-arena.json' with { type: 'json' }
 
 export interface ArenaCatalogModel { readonly provider: string; readonly model: string; readonly name: string }
 export interface ArenaModelQuery { readonly tags?: string; readonly limit?: number }
@@ -89,13 +89,26 @@ function baseArenaModelId(id: string): string {
 }
 
 /** Dated host routes match only that revision; an undated alias may follow a unique dated board row. */
-function documentModelFor(model: ArenaCatalogModel, document: ArenaDocument, byId: Map<string, ArenaDocumentModel>): ArenaDocumentModel | undefined {
-  const id = arenaModelId(model.model)
+function lookupDocumentModel(raw: string, document: ArenaDocument, byId: Map<string, ArenaDocumentModel>): ArenaDocumentModel | undefined {
+  const id = arenaModelId(raw)
   const exact = byId.get(id)
   if (exact) return exact
   if (DATE_SUFFIX.test(id)) return undefined
   const matches = document.models.filter(row => baseArenaModelId(row.id) === id)
   return matches.length === 1 ? matches[0] : undefined
+}
+
+/** Try gateway prefixes and routing suffixes without weakening the primary exact id first. */
+function documentModelFor(model: ArenaCatalogModel, document: ArenaDocument, byId: Map<string, ArenaDocumentModel>): ArenaDocumentModel | undefined {
+  const original = model.model.trim()
+  const afterSlash = original.slice(original.lastIndexOf('/') + 1)
+  const beforeColon = afterSlash.split(':', 1)[0]!
+  const withoutLatest = beforeColon.replace(/-latest$/i, '')
+  for (const candidate of [original, afterSlash, beforeColon, withoutLatest]) {
+    const found = lookupDocumentModel(candidate, document, byId)
+    if (found) return found
+  }
+  return undefined
 }
 
 export class ArenaQueryError extends Error {
@@ -107,7 +120,7 @@ let cachedDocument: ArenaDocument | undefined
 /** Load only from the package; recommendations never perform network I/O. */
 export function loadArenaDocument(): ArenaDocument {
   if (cachedDocument) return cachedDocument
-  const parsed = JSON.parse(readFileSync(new URL('../src/model-arena.json', import.meta.url), 'utf8')) as ArenaDocument
+  const parsed = arenaJson as unknown as ArenaDocument
   if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.models) || typeof parsed.source?.revision !== 'string') {
     throw new ArenaQueryError('the bundled Arena document has an unsupported shape')
   }

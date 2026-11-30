@@ -84,7 +84,7 @@ import { dotOwnedCredentialRefs, mcpCredentialRefs } from './contracts.ts'
 import { MCP_CATALOG } from './mcp-catalog.ts'
 import { sharedDotMcp } from './mcp-shared.ts'
 import type { GateVerdict } from './tool-scope.ts'
-import { RunLifecycleTracker } from './run-lifecycle.ts'
+import { RunLifecycleTracker, type FakeRunningCandidate } from './run-lifecycle.ts'
 import type { WorkRunRetryStatus } from './contracts.ts'
 import type { WorkBoardItem } from './work-board.ts'
 import {
@@ -334,6 +334,13 @@ export class DotService {
         return run !== undefined && !runIsTerminal(run)
       },
       onJobsActivity: () => this.armIdleCheck(),
+      activeRuns: () => this.store.work.occupying().flatMap(run => {
+        const sessionId = run.sessionId ?? run.requestedSessionId
+        return run.phase === 'active' && sessionId ? [{ runId: run.id, changeId: run.changeId, sessionId, startedAt: run.createdAt }] : []
+      }),
+      isSessionRunning: sessionId => this.host.isRunning(sessionId),
+      pendingWaitIntervals: (sessionId, now) => this.pending.waitIntervals(sessionId, now),
+      hasOpenPending: sessionId => this.pending.forSession(sessionId).length > 0,
       now: () => this.now(),
     })
     this.pending = new PendingHub(this.now)
@@ -362,11 +369,34 @@ export class DotService {
     this.lifecycle.onRetryChange(() => {
       this.armIdleCheck()
     })
+    this.store.work.onProgress((runId) => {
+      const run = this.store.work.run(runId)
+      const sessionId = run?.sessionId ?? run?.requestedSessionId
+      if (sessionId) this.lifecycle.noteRunProgress(sessionId, this.now())
+      this.armIdleCheck()
+    })
     this.lifecycle.ensureBackgroundJobsSubscription()
     this.idleChecker = new IdleChecker(
-      () => this.canIdleCheck()
-        ? idleCandidates(this.store.list(), this.pending.list(), this.store.workIdle(), this.retryingSessionIds(), this.backgroundBusySessionIds())
-        : [],
+      () => {
+        if (!this.canIdleCheck()) return []
+        const ordinary = idleCandidates(this.store.list(), this.pending.list(), this.store.workIdle(), this.retryingSessionIds(), this.backgroundBusySessionIds())
+        const fake = this.lifecycle.fakeRunningCandidates(this.now())
+        const combine = (found: readonly FakeRunningCandidate[]) => [...ordinary, ...found.map(candidate => {
+          const change = this.store.work.change(candidate.changeId)
+          const waited = candidate.deductedWaitMinutes
+          const tool = candidate.hasTimedOutOpenToolCall ? ' A foreground tool call has been open for over 1 hour.' : ''
+          return {
+            id: candidate.changeId,
+            title: change?.title ?? candidate.changeId,
+            status: 'active',
+            reason: `run ${candidate.runId} is still marked running but has had no events, tool activity, or delivery progress for ${candidate.silentMinutes} minutes (${waited} minutes of legitimate retry, approval, question, or quiet waiting deducted).${tool} Use dot_task to inspect or stop this run.`,
+            dedupeKey: `fake-running:${candidate.runId}:${candidate.lastActivityAt}`,
+          }
+        })]
+        return typeof (fake as Promise<readonly FakeRunningCandidate[]>).then === 'function'
+          ? (fake as Promise<readonly FakeRunningCandidate[]>).then(combine)
+          : combine(fake as readonly FakeRunningCandidate[])
+      },
       candidates => {
         this.emit({ event: DOT_TRACE.idleFired, message: 'Routine check fired.', data: { candidates: candidates.map(row => `${row.id}:${row.reason}`).join('; ') } })
         this.notify({ sessionId: this.store.dotSessionId!, kind: 'idle-check', text: `Routine check: ${candidates.map(row => `${row.id} "${row.title}": ${row.reason}`).join('; ')}\n  ${IDLE_SILENCE_HINT}`, at: this.now() })
@@ -639,6 +669,7 @@ export class DotService {
       if (sourceKind !== 'tool-jobs') this.lifecycle.clearQuietWaitAbandoned(sessionId)
     }
     this.lifecycle.observeSessionEvent(sessionId, event)
+    this.armIdleCheck()
   }
 
   onAgentCreated(sessionId: string, status: 'idle' | 'running', events: readonly RawEvent[]): void {

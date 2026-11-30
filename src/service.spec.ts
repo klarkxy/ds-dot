@@ -2435,6 +2435,42 @@ describe('idle delivery and reconciliation', () => {
     expect(h.delays()).toContain(480_000)
     await h.service.dispose()
   })
+  it('wakes Dorothy once for a fake-running run, then again only after new activity', async () => {
+    const h = setup({ idleCheckMinutes: 1 })
+    try {
+      await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Fake running', cwd: '/fake-running', goal: 'g', at: 1 })
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'go' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      const sid = h.store.work.run(runId)!.sessionId!
+      h.running.add(sid)
+      await h.service.flushNotices()
+      h.advance(15 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      const first = h.relayed.filter(item => item.text.includes('still marked running'))
+      expect(first).toHaveLength(1)
+      expect(first[0]?.text).toContain('no events, tool activity, or delivery progress for 15 minutes')
+      expect(first[0]?.text).toContain('Use dot_task to inspect or stop this run')
+
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      expect(h.relayed.filter(item => item.text.includes('still marked running'))).toHaveLength(1)
+
+      h.service.onSessionEvent(sid, { type: 'assistant/message', seq: 1, time: 901_000, data: { turn: 1, step: 1 } } as never)
+      h.advance(15 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      expect(h.relayed.filter(item => item.text.includes('still marked running'))).toHaveLength(2)
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+
   it('tells a routine check to stay silent when the human has nothing to see', async () => {
     const h = setup({ idleCheckMinutes: 10 })
     const dot = await h.service.ensureDot()
@@ -8270,4 +8306,5 @@ describe('crash-safe prune recovery at service level', () => {
       rmSync(cwd, { recursive: true, force: true })
     }
   })
+
 })

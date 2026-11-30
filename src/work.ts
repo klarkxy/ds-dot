@@ -790,8 +790,20 @@ export class WorkBook {
   private readonly liveSessionClaims = new Set<string>()
   /** In-process relay/peer followups currently awaiting host completion. */
   private readonly liveRelayClaims = new Set<string>()
+  private readonly progressListeners = new Set<(runId: string, at: number) => void>()
 
   constructor(private readonly persist: WorkPersist, private readonly platform: NodeJS.Platform = process.platform) {}
+
+  onProgress(listener: (runId: string, at: number) => void): () => void {
+    this.progressListeners.add(listener)
+    return () => { this.progressListeners.delete(listener) }
+  }
+
+  private emitProgress(runId: string, at: number): void {
+    for (const listener of [...this.progressListeners]) {
+      try { listener(runId, at) } catch { /* observer only */ }
+    }
+  }
 
   get revision(): number { return this.currentRevision }
   get recoveryError(): string | undefined { return [this.recovery, this.verificationProblems].filter(Boolean).join('; ') || undefined }
@@ -1361,6 +1373,7 @@ export class WorkBook {
       await this.commit('runs', next.id, next)
       this.runs.set(next.id, next)
       this.currentRevision += 1
+      this.emitProgress(next.id, at)
       return next
     })
   }
@@ -2025,6 +2038,7 @@ export class WorkBook {
       await this.commit('runs', next.id, next)
       this.runs.set(next.id, next)
       this.currentRevision += 1
+      this.emitProgress(next.id, at)
       return { ok: true, phase: next.phase, run: next }
     })
   }
@@ -2060,6 +2074,7 @@ export class WorkBook {
       await this.commit('runs', next.id, next)
       this.runs.set(next.id, next)
       this.currentRevision += 1
+      if (typeof cursor.seq === 'number' && (run.cursor?.seq === undefined || cursor.seq > run.cursor.seq)) this.emitProgress(next.id, at)
       return { ok: true, phase: next.phase }
     })
   }

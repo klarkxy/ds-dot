@@ -459,9 +459,15 @@ export function subscribeJobsEvents(
  * `AbortController`s, abandoned 30-min timeouts, and accumulated wait duration
  * (`quietWaitMs` for Watchdog netActiveMs).
  */
+export interface QuietWaitInterval {
+  readonly start: number
+  readonly end: number
+}
+
 export class QuietWaitTracker {
   private readonly active = new Map<string, { readonly controller: AbortController; readonly startedAt: number }>()
   private readonly accumulated = new Map<string, number>()
+  private readonly closedIntervals = new Map<string, QuietWaitInterval[]>()
   private readonly abandoned = new Set<string>()
 
   has(sessionId: string): boolean {
@@ -478,6 +484,20 @@ export class QuietWaitTracker {
     return past + (current ? Math.max(0, now - current.startedAt) : 0)
   }
 
+  waitIntervals(sessionId: string, now = Date.now()): readonly QuietWaitInterval[] {
+    const out = [...(this.closedIntervals.get(sessionId) ?? [])]
+    const current = this.active.get(sessionId)
+    if (current) out.push({ start: current.startedAt, end: Math.max(current.startedAt, now) })
+    return out
+  }
+
+  private close(sessionId: string, startedAt: number, now: number): void {
+    this.accumulated.set(sessionId, (this.accumulated.get(sessionId) ?? 0) + Math.max(0, now - startedAt))
+    const rows = this.closedIntervals.get(sessionId) ?? []
+    rows.push({ start: startedAt, end: Math.max(startedAt, now) })
+    this.closedIntervals.set(sessionId, rows)
+  }
+
   begin(sessionId: string, now: number): AbortController {
     this.abort(sessionId, now, 'superseded')
     this.abandoned.delete(sessionId)
@@ -490,14 +510,14 @@ export class QuietWaitTracker {
     const entry = this.active.get(sessionId)
     if (!entry || entry.controller !== controller) return
     this.active.delete(sessionId)
-    this.accumulated.set(sessionId, (this.accumulated.get(sessionId) ?? 0) + Math.max(0, now - entry.startedAt))
+    this.close(sessionId, entry.startedAt, now)
   }
 
   abort(sessionId: string, now: number, reason?: string): boolean {
     const entry = this.active.get(sessionId)
     if (!entry) return false
     this.active.delete(sessionId)
-    this.accumulated.set(sessionId, (this.accumulated.get(sessionId) ?? 0) + Math.max(0, now - entry.startedAt))
+    this.close(sessionId, entry.startedAt, now)
     if (!entry.controller.signal.aborted) entry.controller.abort(reason)
     return true
   }
@@ -524,11 +544,13 @@ export class QuietWaitTracker {
     this.abort(sessionId, now, 'removed')
     this.abandoned.delete(sessionId)
     this.accumulated.delete(sessionId)
+    this.closedIntervals.delete(sessionId)
   }
 
   clearAll(now = Date.now()): void {
     this.abortAll(now, 'reset')
     this.abandoned.clear()
     this.accumulated.clear()
+    this.closedIntervals.clear()
   }
 }

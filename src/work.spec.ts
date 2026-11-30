@@ -33,6 +33,28 @@ function unknownState(): Error {
 }
 
 describe('work records', () => {
+  it('emits run progress for deliveries, host receipts, and advancing cursor watermarks', async () => {
+    const { book } = openBook()
+    const seen: Array<readonly [string, number]> = []
+    book.onProgress((runId, at) => { seen.push([runId, at]) })
+    const change = await book.createChange({ title: 'Progress', cwd: 'H:\proj', goal: 'g', at: 1 })
+    const reserved = await book.reserveRun({ changeId: change.id, writeScope: { kind: 'paths', paths: [] }, at: 2 })
+    if (!reserved.ok) throw new Error(reserved.message)
+    const runId = reserved.run.id
+    expect(seen).toEqual([])
+
+    const delivery = await book.addDelivery(runId, { kind: 'initial', targetSessionId: reserved.run.requestedSessionId, inputRevision: 1, contentRef: 'c', source: 'dot', status: 'intent', at: 3 })
+    if (!('id' in delivery)) throw new Error('expected delivery')
+    expect(seen).toEqual([[runId, 3]])
+    await book.settleDelivery(runId, delivery.deliveries[0]!.id, 'accepted', undefined, 4)
+    expect(seen).toEqual([[runId, 3], [runId, 4]])
+
+    await book.noteCursor(runId, { seq: 4, queue: 'empty' }, 5)
+    await book.noteCursor(runId, { seq: 4, queue: 'empty' }, 6)
+    await book.noteCursor(runId, { seq: 5, queue: 'empty' }, 7)
+    expect(seen).toEqual([[runId, 3], [runId, 4], [runId, 5], [runId, 7]])
+  })
+
   it('publishes an input before the change points at it, and drops nothing on a failed change write', async () => {
     let writes = 0
     const rows = new Map<string, unknown>()

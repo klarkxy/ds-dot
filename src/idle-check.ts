@@ -18,6 +18,7 @@ export interface IdleCandidate {
   readonly title: string
   readonly status: string
   readonly reason: string
+  readonly dedupeKey?: string
 }
 
 export function idleCandidates(
@@ -47,21 +48,28 @@ export function idleCandidates(
 }
 
 export function idleFingerprint(candidates: readonly IdleCandidate[]): string {
-  return candidates.map(row => `${row.id}:${row.status}:${row.reason}`).sort().join('|')
+  return candidates.map(row => row.dedupeKey ?? `${row.id}:${row.status}:${row.reason}`).sort().join('|')
 }
 
 export class IdleChecker {
   private handle: unknown
   private previous = ''
-  constructor(private readonly check: () => readonly IdleCandidate[], private readonly notify: (candidates: readonly IdleCandidate[]) => void, private readonly timer: Timer = realTimer, private readonly onRepeat?: () => void) {}
+  constructor(private readonly check: () => readonly IdleCandidate[] | Promise<readonly IdleCandidate[]>, private readonly notify: (candidates: readonly IdleCandidate[]) => void, private readonly timer: Timer = realTimer, private readonly onRepeat?: () => void) {}
   cancel(): void { if (this.handle !== undefined) this.timer.clear(this.handle); this.handle = undefined }
   arm(minutes: number, elapsedMs = 0): void {
     this.cancel()
     if (minutes <= 0) return
     this.handle = this.timer.set(() => { this.handle = undefined; this.run() }, Math.max(0, minutes * 60_000 - elapsedMs))
   }
-  run(): void {
-    const candidates = this.check()
+  run(): void | Promise<void> {
+    const checked = this.check()
+    if (typeof (checked as Promise<readonly IdleCandidate[]>).then === 'function') {
+      return (checked as Promise<readonly IdleCandidate[]>).then(candidates => this.finish(candidates)).catch(() => undefined)
+    }
+    this.finish(checked as readonly IdleCandidate[])
+  }
+
+  private finish(candidates: readonly IdleCandidate[]): void {
     const fingerprint = idleFingerprint(candidates)
     if (!fingerprint || fingerprint === this.previous) {
       if (fingerprint && fingerprint === this.previous) this.onRepeat?.()

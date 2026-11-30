@@ -405,9 +405,10 @@ export class GhCli {
   }
 
   /**
-   * Repository-scoped fetch with `--include` headers on page 1. When the Link
-   * header says another page exists, page 1 is reused and `--paginate --slurp`
-   * starts at page=2, so the first page is never requested twice.
+   * Repository-scoped fetch with `--include` headers on page 1. When another
+   * page exists, the probe body is discarded and `--paginate --slurp` re-reads
+   * the whole list in one pagination sequence: reusing a separately fetched
+   * first page could miss rows if ordering shifts between the two requests.
    */
   async repoPagesWithHeaders<T>(
     schema: z.ZodType<T>,
@@ -420,6 +421,10 @@ export class GhCli {
     const path = repoPath(repo, subPath)
     const first = await this.apiWithHeaders(path, extraArgs, signal)
     if (first.notModified) return { notModified: true, headers: first.headers }
+    if (first.headers.hasNext) {
+      const items = await this.pages(schema, path, tally, signal)
+      return { notModified: false, headers: first.headers, items }
+    }
     let parsed: unknown
     try {
       parsed = first.body.trim() ? JSON.parse(first.body) : []
@@ -429,12 +434,7 @@ export class GhCli {
     if (!Array.isArray(parsed)) {
       throw new CliError('Expected JSON array from gh api list endpoint')
     }
-    const firstItems = validItems(schema, parsed, tally)
-    if (first.headers.hasNext) {
-      const rest = await this.pages(schema, pathWithPage(path, 2), tally, signal)
-      return { notModified: false, headers: first.headers, items: [...firstItems, ...rest] }
-    }
-    return { notModified: false, headers: first.headers, items: firstItems }
+    return { notModified: false, headers: first.headers, items: validItems(schema, parsed, tally) }
   }
 
   async repoApi<T>(schema: z.ZodType<T>, repo: string, subPath = '', extraArgs: readonly string[] = [], signal?: AbortSignal): Promise<T> {
@@ -446,11 +446,6 @@ export class GhCli {
   }
 }
 
-function pathWithPage(path: string, page: number): string {
-  const pageRe = /(^|[?&])page=[^&]*/
-  if (pageRe.test(path)) return path.replace(pageRe, `$1page=${page}`)
-  return `${path}${path.includes('?') ? '&' : '?'}page=${page}`
-}
 
 const authHostsSchema = z.object({
   hosts: z.record(z.string(), z.array(z.object({

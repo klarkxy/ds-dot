@@ -88,6 +88,8 @@ export function computeRateBudget(params: {
   readonly userIntervalSec: number
   readonly xPollIntervalSec?: number
   readonly rateLimitRemaining?: number
+  readonly rateLimitResetAt?: number
+  readonly nowMs?: number
 }): {
   readonly effectiveIntervalSec: number
   readonly hourlyRequests: number
@@ -120,6 +122,11 @@ export function computeRateBudget(params: {
   while (params.rateLimitRemaining > 2 && Math.round(requests * (3600 / minInterval)) >= budgetLimit) {
     minInterval += 1
   }
+  const nowMs = params.nowMs ?? Date.now()
+  if (params.rateLimitResetAt !== undefined && params.rateLimitResetAt > nowMs) {
+    minInterval = Math.max(baseInterval, Math.ceil((params.rateLimitResetAt - nowMs) / 1000))
+  }
+  minInterval = Math.min(3600, minInterval)
   const adjustedHourly = Math.round(requests * (3600 / minInterval))
   return {
     effectiveIntervalSec: minInterval,
@@ -223,7 +230,7 @@ export class GithubPoller {
       void this.pollNow().finally(() => {
         if (!this.disposed) this.scheduleNext()
       })
-    }, Math.max(0, delay))
+    }, Math.min(2_147_483_647, Math.max(0, delay)))
   }
 
   async testConnection(override?: { readonly ghPath?: string; readonly hostname?: string; readonly repos?: readonly string[] }): Promise<GithubPollTestResult> {
@@ -259,6 +266,8 @@ export class GithubPoller {
       userIntervalSec: settings.intervalSec,
       ...(xPollMax !== undefined ? { xPollIntervalSec: xPollMax } : {}),
       ...(remainingMin !== undefined ? { rateLimitRemaining: remainingMin } : {}),
+      ...(resetAt !== undefined ? { rateLimitResetAt: resetAt } : {}),
+      nowMs,
     })
     const maxRepoFailures = repoStates.reduce((max, item) => Math.max(max, item.state?.consecutiveFailures ?? 0), 0)
     const effectiveFailures = Math.max(this.consecutiveFailures, maxRepoFailures)
@@ -398,7 +407,7 @@ export class GithubPoller {
             ...(rateLimit.limit !== undefined ? { rateLimitLimit: rateLimit.limit } : {}),
             signal: ac.signal,
           })
-          this.availabilityCache = avail.ghFound && avail.authenticated
+          this.availabilityCache = avail.ok === true
             ? { key: availabilityKey, checkedAt: this.now, result: avail }
             : undefined
         }

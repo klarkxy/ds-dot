@@ -298,15 +298,15 @@ describe('gh-cli & upstream commands/read contracts', () => {
               'X-Poll-Interval': '180',
               'X-Ratelimit-Remaining': '4200',
               Link: '<https://api.github.com/repos/acme/widgets/issues?page=2>; rel="next"',
-            }, [{ id: 1 }]),
+            }, [{ bad: 'probe page is discarded' }]),
             stderr: '',
           }
         }
         expect(args).toContain('--paginate')
         expect(args).toContain('--slurp')
         expect(args).not.toContain('--include')
-        expect(args[1]).toBe('repos/acme/widgets/issues?state=all&page=2')
-        return { stdout: JSON.stringify([[{ id: 2 }], [{ id: 3 }, { bad: true }]]), stderr: '' }
+        expect(args[1]).toBe('repos/acme/widgets/issues?state=all')
+        return { stdout: JSON.stringify([[{ id: 1 }, { id: 2 }], [{ id: 3 }, { bad: true }]]), stderr: '' }
       },
     })
     const tally = { skipped: 0 }
@@ -327,7 +327,7 @@ describe('gh-cli & upstream commands/read contracts', () => {
     }
     expect(tally.skipped).toBe(1)
     expect(calls).toHaveLength(2)
-    expect(calls.filter(args => args[1] === 'repos/acme/widgets/issues?state=all')).toHaveLength(1)
+    expect(calls.filter(args => args[1] === 'repos/acme/widgets/issues?state=all')).toHaveLength(2)
   })
 
   it('covers upstream triggers, ciSummary, pullChecks deduplication, and reviewThread ordering', async () => {
@@ -494,6 +494,27 @@ describe('gh transport cache and probe invalidation', () => {
       h.cleanup()
     }
   })
+
+  it('does not cache an authenticated probe when rate_limit fails', async () => {
+    const calls: string[][] = []
+    const h = makeHarness(async (_bin, args) => {
+      calls.push([...args])
+      if (args[0] === '--version') return { stdout: 'gh version 2.102.0\n', stderr: '' }
+      if (args[0] === 'auth') return { stdout: authSuccessStdout(), stderr: '' }
+      if (args[1] === 'rate_limit') throw Object.assign(new Error('gh failed'), { code: 1, stderr: 'rate limit unavailable' })
+      if (args[1]?.startsWith('repos/acme/widgets/issues?')) return { stdout: httpInclude({}, []), stderr: '' }
+      return { stdout: '[]', stderr: '' }
+    })
+    try {
+      await enablePolling(h)
+      expect(await h.service.pollGithubNow()).toEqual({ ok: true, events: 0 })
+      expect(await h.service.pollGithubNow()).toEqual({ ok: true, events: 0 })
+      expect(probeCounts(calls)).toEqual({ version: 2, auth: 2, rateLimit: 2 })
+    } finally {
+      await h.service.dispose()
+      h.cleanup()
+    }
+  })
 })
 
 describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', () => {  it('1 & 3: cold-start baseline prevents historical flood, and HTTP 304 produces zero state/UI writes', async () => {
@@ -551,6 +572,46 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
       await h.service.dispose()
       h.cleanup()
     }
+  })
+
+  it('caps low-quota backoff at one hour, honors reset time, and clamps timer delays', () => {
+    const now = 1_700_000_000_000
+    const requestsPerRound = 43 * pollRequestsPerRepoRound({ issues: true, pulls: true, comments: true, ci: true }, 0)
+    const capped = computeRateBudget({ requestsPerRound, userIntervalSec: 120, rateLimitRemaining: 3, nowMs: now })
+    expect(capped.effectiveIntervalSec).toBeLessThanOrEqual(3600)
+    expect(capped.effectiveIntervalSec).toBe(3600)
+
+    const reset = computeRateBudget({
+      requestsPerRound,
+      userIntervalSec: 120,
+      rateLimitRemaining: 3,
+      rateLimitResetAt: now + 1234_000,
+      nowMs: now,
+    })
+    expect(reset.effectiveIntervalSec).toBe(1234)
+
+    const delays: number[] = []
+    const poller = new GithubPoller({
+      settings: () => ({
+        enabled: true,
+        repos: ['acme/widgets'],
+        webhookRepos: [],
+        ghPath: 'gh',
+        intervalSec: 10_000_000,
+        streams: { issues: true, pulls: true, comments: true, ci: true },
+        ignoredActors: [],
+      }),
+      cursorStore: new GithubPollCursorStore(undefined),
+      adapter: {} as GithubPollSourceAdapter,
+      links: () => [],
+      putLink: async () => {},
+      changes: () => new Map(),
+      runs: () => [],
+      timer: { set: (_fn, ms) => { delays.push(ms); return 1 }, clear() {}, now: () => now },
+      now: () => now,
+    })
+    ;(poller as unknown as { scheduleNext(): void }).scheduleNext()
+    expect(delays).toEqual([2_147_483_647])
   })
 
   it('2 & 8: honors X-Poll-Interval backoff and auto-raises interval when rate-limit budget >= 50% remaining', async () => {

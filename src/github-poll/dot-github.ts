@@ -91,8 +91,8 @@ function parseReadCommand(input: string | undefined): ReadCommand | undefined {
 
 function redactOutput(stdout: string): string {
   for (const key of TOKEN_ENV_KEYS) {
-    const token = process.env[key]
-    if (token) stdout = stdout.replaceAll(token, '[REDACTED]')
+    const token = process.env[key]?.trim()
+    if (token && token.length >= 6) stdout = stdout.replaceAll(token, '[REDACTED]')
   }
   return redactGithubTokens(stdout)
 }

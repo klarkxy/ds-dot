@@ -55,13 +55,15 @@ describe('dot_github', () => {
   })
 
   it('redacts credentials before truncation, always closes the fence, and discards stderr', async () => {
-    vi.stubEnv('GH_TOKEN', 'fixture-value-not-in-token-patterns')
+    vi.stubEnv('GH_TOKEN', '  fixture-value-not-in-token-patterns  ')
+    vi.stubEnv('GITHUB_TOKEN', ' short ')
     try {
       const cli = new GhCli({ exec: async () => ({
-        stdout: 'ghp_fixture987 github_pat_fixture456 fixture-value-not-in-token-patterns\n' + 'x'.repeat(18_000) + 'end of original',
+        stdout: 'ghp_fixture987 github_pat_fixture456 fixture-value-not-in-token-patterns\nshort\n' + 'x'.repeat(18_000) + 'end of original',
         stderr: 'discarded stderr',
       }) })
       const output = await readDotGithub(json('api', 'user'), () => cli)
+      expect(output).toContain('\nshort\n')
       expect(output).toMatch(/^<(dot-inbox-untrusted-[^>]+)>\n\[REDACTED\] \[REDACTED\] \[REDACTED\][\s\S]+<\/\1>\n[^\n]*truncated/i)
       for (const text of ['ghp_fixture987', 'github_pat_fixture456', 'fixture-value-not-in-token-patterns', 'discarded stderr', 'end of original']) {
         expect(output).not.toContain(text)

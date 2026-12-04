@@ -1142,7 +1142,7 @@ function GithubSettingsSection({ locale, api, settings, onSave }: {
 
 const LOCK_SETTING_FIELDS: readonly SettingField[] = [
   'model', 'reflection', 'scope', 'approvals', 'questions', 'taskPermission', 'taskModels', 'idleCheckMinutes',
-  'capabilities', 'address', 'persona', 'agreements', 'defaultTaskPreset', 'watchdogMode', 'watchdogModel',
+  'capabilities', 'address', 'persona', 'agreements', 'watchdogMode', 'watchdogModel',
   'mcpServers',
 ]
 

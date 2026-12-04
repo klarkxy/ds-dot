@@ -72,7 +72,7 @@ describe('routine check setting', () => {
   })
 
   it('locks settings from the advanced checklist instead of inline lock buttons', async () => {
-    let current: DotSettings = { ...DEFAULT_SETTINGS }
+    let current: DotSettings = { ...DEFAULT_SETTINGS, locks: { defaultTaskPreset: true } }
     const api = {
       models: async () => ({ groups: [] }), settings: async () => current, proposals: async () => [], decideProposal: async () => 'ok',
       keepalive: async () => ({ provider: 'p', model: 'base', minutes: 5, defaultMinutes: 5 }),
@@ -94,12 +94,12 @@ describe('routine check setting', () => {
     expect(lockRows.map(row => row.textContent)).toEqual([
       'Model', 'Background reflection', 'Scope', 'Approvals', 'Questions', 'Task permissions', 'Available models',
       'Routine check interval', 'Tool access', 'What she calls you', 'Voice & personality', 'Agreements',
-      'Task preset', 'Stall detection', 'Review model', 'MCP servers',
+      'Stall detection', 'Review model', 'MCP servers',
     ])
     const lock = lockRows.find(row => row.textContent?.includes('Routine check interval'))!
     expect(lock).toBeDefined()
     await act(async () => lock.click())
-    expect(current.locks).toEqual({ idleCheckMinutes: true })
+    expect(current.locks).toEqual({ defaultTaskPreset: true, idleCheckMinutes: true })
     expect(document.querySelector('.dsh-dot-lock')).toBeNull()
     await act(async () => root.unmount())
   })

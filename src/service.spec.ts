@@ -4896,18 +4896,18 @@ describe('task recipes', () => {
     await h.service.dispose()
   })
 
-  it('records notices for saving from a task, revising and restoring without a proposal', async () => {
+  it('reports saving from a task, revising and restoring without queuing duplicate notices', async () => {
     const h = setup()
-    const notices = vi.spyOn(h.service['batcher'], 'hold')
     const cwd = dir()
     try {
       const task = await h.service.createWorkChange({ title: 'Weekly triage', goal: 'triage the queue', cwd })
       const save = await h.service.manageRecipe({ action: 'save', name: 'triage', from_task: task.id })
       const revise = await h.service.manageRecipe({ action: 'revise', recipe: 'triage', goal: 'triage the backlog', reason: 'queue moved' })
       const restore = await h.service.manageRecipe({ action: 'restore', recipe: 'triage', revision: 1, reason: 'queue restored' })
-      for (const summary of [save, revise, restore]) {
-        expect(notices).toHaveBeenCalledWith(expect.objectContaining({ kind: 'result', display: expect.objectContaining({ summary }) }))
-      }
+      expect(save).toContain('Saved recipe')
+      expect(revise).toContain('Revised recipe')
+      expect(restore).toContain('Restored recipe')
+      expect(h.service['batcher'].take()).toEqual([])
       expect(h.store.recipe('triage')).toMatchObject({ revision: 3, goal: 'triage the queue' })
       expect(h.store.proposals).toEqual([])
     } finally {

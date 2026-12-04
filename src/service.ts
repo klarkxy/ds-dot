@@ -2979,11 +2979,7 @@ export class DotService {
   private async manageRecipeAction(args: Record<string, unknown>): Promise<string> {
     const action = typeof args.action === 'string' ? args.action : ''
     if (action === 'list') return this.recipeListText()
-    if (action === 'save') {
-      const text = await this.recipeSave(args)
-      this.holdRecipeNotice(text, 'result')
-      return text
-    }
+    if (action === 'save') return this.recipeSave(args)
     if (action === 'read' || action === 'revise' || action === 'restore' || action === 'remove') {
       const recipe = this.requireRecipe(typeof args.recipe === 'string' ? args.recipe : '')
       if (action === 'read') return this.recipeReadText(recipe)
@@ -2991,9 +2987,7 @@ export class DotService {
         await this.store.deleteRecipe(recipe.id)
         return `Removed recipe ${recipe.id} "${recipe.name}".`
       }
-      const text = await (action === 'revise' ? this.recipeRevise(recipe, args) : this.recipeRestore(recipe, args))
-      this.holdRecipeNotice(text, 'result')
-      return text
+      return action === 'revise' ? this.recipeRevise(recipe, args) : this.recipeRestore(recipe, args)
     }
     throw new DotError('dot/invalid', `unknown recipe action ${action}`)
   }
@@ -3177,17 +3171,14 @@ export class DotService {
     // a proposal without its recipe is an orphan that survives restart.
     if (!this.store.recipes.some(row => row.id === input.recipe.id)) return undefined
     await this.store.putProposal(proposal)
-    this.queueRecipeNotice(`Recipe proposal ${proposal.id} for ${input.recipe.id} "${input.recipe.name}" (${input.kind}, ${input.origin}): ${input.reason} Review it and decide with dot_recipe action=decide.`, 'recipe-proposal', true)
+    this.queueRecipeNotice(`Recipe proposal ${proposal.id} for ${input.recipe.id} "${input.recipe.name}" (${input.kind}, ${input.origin}): ${input.reason} Review it and decide with dot_recipe action=decide.`, true)
     return proposal
   }
 
-  private holdRecipeNotice(text: string, kind: 'recipe-proposal' | 'result' = 'recipe-proposal'): void {
-    this.queueRecipeNotice(text, kind)
-  }
-
-  private queueRecipeNotice(text: string, kind: 'recipe-proposal' | 'result', wake = false): void {
+  private queueRecipeNotice(text: string, wake = false): void {
+    const kind = 'recipe-proposal'
     const sessionId = this.store.dotSessionId ?? ''
-    const notice = {
+    const notice: Notice = {
       sessionId, kind, text, at: this.now(),
       display: { kind, sessionId, summary: text },
     }
@@ -3253,7 +3244,7 @@ export class DotService {
     const decider = actor === 'dot' ? 'Dorothy' : 'the human'
     if (!allow) {
       await this.store.putProposal({ ...proposal, status: 'declined', decidedAt })
-      this.holdRecipeNotice(`Recipe proposal ${proposal.id} for ${target.recipeId} was declined by ${decider}.`)
+      this.queueRecipeNotice(`Recipe proposal ${proposal.id} for ${target.recipeId} was declined by ${decider}.`)
       return `Declined recipe proposal ${proposal.id}.`
     }
     const recipe = this.store.recipes.find(row => row.id === target.recipeId)
@@ -3279,7 +3270,7 @@ export class DotService {
       text = await this.recipeRevise(recipe, patchArgs)
     }
     await this.store.putProposal({ ...proposal, status: 'approved', decidedAt })
-    this.holdRecipeNotice(`Recipe proposal ${proposal.id} for ${recipe.id} "${recipe.name}" was approved by ${decider}. ${text}`)
+    this.queueRecipeNotice(`Recipe proposal ${proposal.id} for ${recipe.id} "${recipe.name}" was approved by ${decider}. ${text}`)
     return `${text} Proposal ${proposal.id} approved.`
   }
 

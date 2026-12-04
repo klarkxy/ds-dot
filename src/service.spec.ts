@@ -6484,6 +6484,28 @@ describe('recipe proposals', () => {
     return h.store.proposal('rpp-old')!
   }
 
+  it('drains admitted recipe edits and refuses new recipe operations during reset', async () => {
+    const h = setup()
+    const recipe = await regressed(h)
+    let release!: () => void
+    const hold = h.service.serialSettings(() => new Promise<void>(resolve => { release = resolve }))
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    const revise = h.service.manageRecipe({ action: 'revise', recipe: recipe.id, goal: 'new goal', reason: 'update' })
+    const reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+    const blocked = [
+      h.service.manageRecipe({ action: 'list' }),
+      h.service.reflectionRecipePropose({ recipe: recipe.id, action: 'revise', goal: 'other', reason: 'update' }),
+    ].map(operation => expect(operation).rejects.toMatchObject({ code: 'dot/reset-busy' }))
+    release()
+    await Promise.all(blocked)
+    await expect(revise).resolves.toContain('rev 3')
+    await hold
+    await reset
+    expect(h.store.recipes).toEqual([])
+    expect(h.store.proposals).toEqual([])
+    await h.service.dispose()
+  })
+
   it('raises no automatic proposal for a regressed recipe on the periodic tick', async () => {
     const h = setup()
     await h.service.ensureDot()

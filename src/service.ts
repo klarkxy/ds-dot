@@ -2972,8 +2972,10 @@ export class DotService {
       }
       return this.decideProposal(args.proposal_id.trim(), args.allow, 'dot')
     }
-    if (action === 'read' || action === 'list') await this.captureRunUsage()
-    return this.serial(() => this.manageRecipeAction(args))
+    return this.track(async () => {
+      if (action === 'read' || action === 'list') await this.captureRunUsage()
+      return this.serial(() => this.manageRecipeAction(args))
+    })
   }
 
   private async manageRecipeAction(args: Record<string, unknown>): Promise<string> {
@@ -3192,7 +3194,7 @@ export class DotService {
    * requirements/constraints as JSON strings like the tool schema declares.
    */
   async reflectionRecipePropose(args: Record<string, unknown>): Promise<string> {
-    return this.serial(async () => {
+    return this.track(() => this.serial(async () => {
       const recipe = this.requireRecipe(typeof args.recipe === 'string' ? args.recipe : '')
       const reason = (typeof args.reason === 'string' ? args.reason : '').trim()
       if (!reason) throw new DotError('dot/invalid', 'propose requires reason')
@@ -3229,7 +3231,7 @@ export class DotService {
       }
       const proposal = await this.newRecipeProposal({ recipe, kind: 'revise', patch, reason, origin: 'reflection' })
       return `Proposed revising recipe ${recipe.id} "${recipe.name}" (proposal ${proposal!.id}); Dorothy will review it.`
-    })
+    }))
   }
 
   /**

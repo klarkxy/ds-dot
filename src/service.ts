@@ -5674,9 +5674,21 @@ export class DotService {
         const finished = await finishWork(this.store.work, this.runHost(), run.id, 'stopped', this.now(), 'fake-running')
         this.store.workChanged()
         if (!finished.ok) throw new DotError('dot/unknown', `${finished.message}. Do not re-dispatch until the stop is confirmed.`)
+        const merge = this.taskMerges.get(run.id)
         this.taskMerges.delete(run.id)
         await this.captureRunReport(run.id).catch(() => undefined)
-        return `stopped ${run.id} on ${changeId}; if still needed dispatch the same task with expected_input_revision=${run.inputRevision}, then tell the human what you did.`
+        if (merge) {
+          return `stopped ${run.id} on ${changeId}; if the merge is still needed on this revision, use action=merge to verify the PR again before retrying. Tell the human what you did.`
+        }
+        const retry = {
+          action: 'dispatch', task_id: changeId, expected_input_revision: run.inputRevision,
+          role: run.kind, access: scopeWrites(run.writeScope) && run.kind !== 'review' ? 'write' : 'read',
+          ...(run.writeScope.kind === 'paths' && run.writeScope.paths.length ? { paths: run.writeScope.paths } : {}),
+          step_refs: run.stepRefs,
+          ...(run.expectedPreset ? { preset: run.expectedPreset } : {}),
+          message: 'Continue the stored work order after the previous run stalled. Check the current state before repeating any action.',
+        }
+        return `stopped ${run.id} on ${changeId}; to retry, use these dispatch arguments and preserve any explicitly chosen model. Tell the human what you did.\n${JSON.stringify(retry)}`
       }
       const cancelled = await this.cancelWorkChange(changeId)
       if (!cancelled.ok) throw new DotError('dot/invalid', cancelled.message)

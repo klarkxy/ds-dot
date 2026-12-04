@@ -2478,7 +2478,7 @@ describe('idle delivery and reconciliation', () => {
     try {
       await h.service.ensureDot()
       const change = await h.service.createWorkChange({ title: 'Recover', cwd: dir, goal: 'g', at: 1 })
-      const dispatch = { action: 'dispatch', task_id: change.id, access: 'write', message: 'go', expected_input_revision: change.currentRevision }
+      const dispatch = { action: 'dispatch', task_id: change.id, access: 'write', paths: [{ path: 'a.ts', type: 'file' }], message: 'go', expected_input_revision: change.currentRevision }
       const runId = /started (run-\d+)/.exec(await h.service.manageTask(dispatch))![1]!
       const current = h.store.work.run(runId)!
       const sid = current.sessionId!
@@ -2496,18 +2496,24 @@ describe('idle delivery and reconciliation', () => {
 
       const settle = vi.spyOn(h.host, 'stopActivity').mockImplementationOnce(async () => {
         expect(h.store.work.occupying().map(run => run.id)).toContain(runId)
-        await expect(h.service.manageTask(dispatch)).rejects.toThrow(/already has 1 open runs/)
+        await expect(h.service.manageTask(dispatch)).rejects.toThrow(/has no reserved run for that scope/)
         h.running.delete(sid)
         return { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true }
       })
-      await expect(h.service.manageTask(cancel)).resolves.toContain(`expected_input_revision=${change.currentRevision}`)
+      const stopped = await h.service.manageTask(cancel)
+      expect(stopped).toContain(`stopped ${runId}`)
+      const retry = JSON.parse(stopped.split('\n').at(-1)!) as Record<string, unknown>
+      expect(retry).toMatchObject({
+        action: 'dispatch', task_id: change.id, expected_input_revision: change.currentRevision,
+        role: 'work', access: 'write', paths: dispatch.paths, message: expect.any(String),
+      })
       expect(settle).toHaveBeenCalledWith(sid)
       expect(h.store.work.run(runId)).toMatchObject({ phase: 'stopped', closeReason: 'fake-running' })
       expect(h.store.work.change(change.id)).toMatchObject({ control: 'open', currentInputRef: current.inputRef })
       expect(h.store.work.occupying()).toHaveLength(0)
       expect(h.store.work.failedRounds(change.id)).toBe(0)
       await expect(h.service.manageTask({ ...dispatch, expected_input_revision: change.currentRevision + 1 })).rejects.toMatchObject({ code: 'dot/stale' })
-      const replacement = /started (run-\d+)/.exec(await h.service.manageTask(dispatch))![1]!
+      const replacement = /started (run-\d+)/.exec(await h.service.manageTask(retry))![1]!
       expect(replacement).not.toBe(runId)
       expect(h.store.work.run(replacement)).toMatchObject({ changeId: change.id, inputRef: current.inputRef, inputRevision: current.inputRevision, writeScope: current.writeScope })
     } finally { await h.service.dispose(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }

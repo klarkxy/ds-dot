@@ -5469,6 +5469,13 @@ export class DotService {
     }))
   }
 
+  private worktreeScopePaths(cwd: string, paths: string): string {
+    const listed = pathScope(paths)
+    return listed ? JSON.stringify(listed.map(entry => isAbsolute(entry.path)
+      ? entry
+      : { ...entry, path: this.scopeTarget(cwd, entry.path) })) : paths
+  }
+
   /** Open a dot/task-* worktree for `dir`; a git failure reads as dot/invalid like create reports it. */
   private async taskWorktreeFor(dir: string, base?: { readonly ref: string; readonly remote?: string }): Promise<TaskWorktree> {
     try {
@@ -6104,7 +6111,8 @@ export class DotService {
     if (input.checkOnly) {
       const cwd = change?.cwd ?? workspace?.path ?? input.cwd ?? (await this.homeWorkspace()).path
       if (!cwd || !isAbsolute(cwd)) throw new DotError('dot/invalid', 'directory must be absolute')
-      const candidate = plannedOccupant(cwd, plannedScope(role, input.access, input.paths, cwd), this.rootHint(cwd))
+      const paths = input.paths && change?.isolation ? this.worktreeScopePaths(cwd, input.paths) : input.paths
+      const candidate = plannedOccupant(cwd, plannedScope(role, input.access, paths, cwd), this.rootHint(cwd))
       return (await this.scopeReport(cwd, change?.id ?? '', candidate)).text
     }
     let paths = input.paths
@@ -6148,6 +6156,7 @@ export class DotService {
         paths = this.remapSelfScopePaths(change.isolation.repoRoot, change.isolation.worktree, paths)
       }
     }
+    if (paths && role !== 'review' && change.isolation) paths = this.worktreeScopePaths(change.cwd, paths)
     // Each revision gets the same limit; only the recovery advice depends on history.
     if (role !== 'review') {
       const failed = this.store.work.failedRounds(change.id)
@@ -6160,7 +6169,7 @@ export class DotService {
     }
     const preset = this.taskPreset(await this.taskPresetCatalog(), input.preset)
     const model = await this.taskModel(input.model)
-    const selected = input.taskMerge ? undefined : this.pickReserved(change.id, role, input)
+    const selected = input.taskMerge ? undefined : this.pickReserved(change.id, role, { runId: input.runId, paths })
     if (selected && input.expectedInputRevision !== undefined && selected.inputRef !== change.currentInputRef) {
       throw new DotError('dot/stale', `${selected.id} is reserved on an earlier input; it cannot be used for this revision`)
     }
@@ -6189,7 +6198,7 @@ export class DotService {
         throw new DotError('dot/locked', `${report.text}\n${messageOf(error)}. Ask the human for one recommended next step; do not dispatch in the shared directory.`)
       })
       try {
-        if (paths) paths = this.remapSelfScopePaths(original.cwd, worktree.cwd, paths)
+        if (paths) paths = this.worktreeScopePaths(worktree.cwd, this.remapSelfScopePaths(original.cwd, worktree.cwd, paths))
         this.assertOpen()
         const moved = await this.store.work.isolateUnstartedChange(original, worktree.cwd, {
           kind: 'worktree', repoRoot: worktree.repoRoot, worktree: worktree.worktree,

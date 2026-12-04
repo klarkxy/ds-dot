@@ -6125,6 +6125,28 @@ async function finishIsolated(h: ReturnType<typeof setup>, changeId: string, wri
 }
 
 describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_000 }, () => {
+  it('captures relative write paths under the isolated task subdirectory, not the worktree root', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-human-subdir-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    const dir = join(repo, 'src')
+    try {
+      mkdirSync(dir)
+      writeFileSync(join(dir, 'a.ts'), 'nested')
+      await runGit(['add', 'src/a.ts'], repo)
+      await runGit(['commit', '-m', 'nested file'], repo)
+      h.host.listSessions = async () => [{ sessionId: 'human', cwd: dir, running: true, updatedAt: 1, blank: false, subagent: false, archived: false }]
+      const dispatch = { action: 'dispatch', access: 'write', paths: [{ path: 'a.ts', type: 'file' }] }
+      const result = await h.service.manageTask({ ...dispatch, dir, goal: 'land' })
+      const runId = /reserved (run-\d+)/.exec(result)![1]!
+      const run = h.store.work.run(runId)!
+      expect(run.workspaceRoot).not.toBe(run.cwd)
+      expect(run.writeScope).toEqual({ kind: 'paths', paths: [{ path: join(run.cwd, 'a.ts'), type: 'file' }] })
+      const baseline = readSnapshot(join(home, 'artifacts', run.baselineRefs[0]!.artifactRef))
+      expect(baseline.manifest.saved.map(item => item.path)).toEqual(['src/a.ts'])
+      await expect(h.service.manageTask({ ...dispatch, run_id: runId, message: 'go' })).resolves.toContain(`started ${runId}`)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.each(['existing', 'quick'])('dispatches a %s writer to a new worktree when the human is running in the checkout', async mode => {
     const { repo, home, cleanup } = makeSpecRepo('dot-human-iso-')
     const h = setup(undefined, undefined, home, { git: runGit })

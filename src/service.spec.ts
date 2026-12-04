@@ -3092,6 +3092,18 @@ describe('DotService.relayRequest', () => {
           const run = h.store.work.listRuns().find(row => row.changeId === task.id)
           expect(run?.sessionId).toBeTruthy()
           expect(h.service['taskMerges'].has(run!.id)).toBe(true)
+          if (scenario === 'ready') {
+            const request = { kind: 'approval' as const, sessionId: run!.sessionId!, subject: 'bash', toolName: 'bash',
+              arguments: JSON.stringify({ command: `gh pr merge 42 --repo github.com/acme/widgets --match-head-commit ${head} --merge` }) }
+            for (const currentBase of [base, 'main']) {
+              read.mockResolvedValueOnce(fenceUntrustedBlock(JSON.stringify({ headRefOid: head, baseRefName: currentBase })))
+              const verifiedMergeTarget = await h.service.verifyMergeTarget(request)
+              const routed = h.service.relayRequest({ ...request, ...(verifiedMergeTarget ? { verifiedMergeTarget } : {}) })
+              if (routed.decided !== 'pending') throw new Error('expected pending merge approval')
+              expect(h.service.pending.get(routed.id)?.humanRequired === true).toBe(currentBase !== base)
+              routed.withdraw()
+            }
+          }
           await h.service.manageTask({ action: 'cancel', task_id: task.id })
           expect(h.calls).toContain(`stop-activity ${run!.sessionId}`)
           expect(h.store.work.run(run!.id)?.phase).toBe('stopped')

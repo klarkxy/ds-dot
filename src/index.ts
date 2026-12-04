@@ -624,14 +624,17 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       intendedPermission: service.runTaskPermission(origin.id),
     })) return next()
     const args = callArguments(req.agent as AgentLike, req.callId)
-    const verifiedPushBranch = await service.verifiedPushBranch({
+    const approval = {
       sessionId: origin.id,
       toolName: req.toolName,
       ...(args !== undefined ? { arguments: args } : {}),
       ...(origin.via ? { viaSubagent: true } : {}),
       ...(origin.cwd ? { cwd: origin.cwd } : {}),
       ...(req.signal ? { signal: req.signal } : {}),
-    })
+    }
+    const [verifiedPushBranch, verifiedMergeTarget] = await Promise.all([
+      service.verifiedPushBranch(approval), service.verifyMergeTarget(approval),
+    ])
     const routed = service.relayRequest({
       kind: 'approval',
       sessionId: origin.id,
@@ -643,6 +646,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       ...(origin.cwd ? { cwd: origin.cwd } : {}),
       ...(req.signal ? { signal: req.signal } : {}),
       ...(verifiedPushBranch ? { verifiedPushBranch } : {}),
+      ...(verifiedMergeTarget ? { verifiedMergeTarget } : {}),
     })
     if (routed.decided === 'skip') return next()
     if (routed.decided === 'deny') {

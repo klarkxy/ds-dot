@@ -11,7 +11,7 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
-import { APPROVAL_DETAIL_LIMIT, approvalNotice, taskMergeCommand, taskPushRemote, type TaskMerge } from './approval-risk.ts'
+import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCommand, taskPushRemote, type TaskMerge } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, parseEvidenceRef, reportBullet, deliveryScope, scopeContainsPath, type DeliverySubject, type SubjectLook } from './acceptance.ts'
@@ -3913,7 +3913,22 @@ export class DotService {
     } catch { return undefined }
   }
 
-  relayRequest(input: { kind: PendingKind; sessionId: string; subject: string; detail?: string; cwd?: string; questions?: readonly PendingQuestionItem[]; signal?: AbortSignal; toolName?: string; reason?: string; arguments?: string; viaSubagent?: boolean; verifiedPushBranch?: string }): RelayOutcome {
+  async verifyMergeTarget(input: { sessionId: string; toolName: string; arguments?: string; viaSubagent?: boolean; signal?: AbortSignal }): Promise<TaskMerge | undefined> {
+    if (input.viaSubagent || this.rules.approvals !== 'dot' || effectiveGithubPollSettings(this.store.settings).hostname) return undefined
+    const run = this.store.work.sessionRun(input.sessionId)
+    const merge = run && !runIsTerminal(run) ? this.taskMerges.get(run.id) : undefined
+    if (!merge || !isTaskMergeCommand(input.toolName, input.arguments, merge)) return undefined
+    const signal = AbortSignal.any([AbortSignal.timeout(10_000), ...(input.signal ? [input.signal] : [])])
+    try {
+      const output = await this.readGithub(JSON.stringify(['pr', 'view', String(merge.number), '--repo', merge.repo,
+        '--json', 'headRefOid,baseRefName']), signal)
+      const current = githubJson(output) as { headRefOid?: unknown; baseRefName?: unknown } | undefined
+      if (!signal.aborted && current?.headRefOid === merge.head && current.baseRefName === merge.base) return merge
+    } catch { return undefined }
+    return undefined
+  }
+
+  relayRequest(input: { kind: PendingKind; sessionId: string; subject: string; detail?: string; cwd?: string; questions?: readonly PendingQuestionItem[]; signal?: AbortSignal; toolName?: string; reason?: string; arguments?: string; viaSubagent?: boolean; verifiedPushBranch?: string; verifiedMergeTarget?: TaskMerge }): RelayOutcome {
     if (this.closing || this.isDot(input.sessionId) || !this.store.dotSessionId) return { decided: 'skip' }
     const tracked = this.liveTask(input.sessionId) !== undefined
     if (!tracked && this.rules.scope === 'tracked') return { decided: 'skip' }
@@ -3936,7 +3951,7 @@ export class DotService {
           ...(run?.access === 'read' ? { readOnly: true } : {}),
           ...(isolation ? { ownWorktree: true } : {}),
           ...(isolation && input.verifiedPushBranch === isolation.branch ? { pushBranch: isolation.branch } : {}),
-          ...(taskMerge ? { taskMerge } : {}),
+          ...(taskMerge && taskMerge === input.verifiedMergeTarget ? { taskMerge } : {}),
           mcpServers: this.mcpServerNames(),
         })
       : undefined
@@ -4062,7 +4077,7 @@ export class DotService {
       || current.currentInputRef !== change.currentInputRef || current.control !== change.control) {
       throw new DotError('dot/invalid', 'Merge not dispatched: the task or PR link changed during verification.')
     }
-    const merge = { repo, number, head: evidence.head, method: evidence.method }
+    const merge = { repo, number, head: evidence.head, base: evidence.base, method: evidence.method }
     return this.startWorkSession({
       title: `Merge ${repo}#${number}`,
       taskId: changeId, access: 'write',

@@ -12,6 +12,7 @@ export const APPROVAL_NOTICE_LIMIT = 600
 export const APPROVAL_DETAIL_LIMIT = 40
 
 export interface TaskMerge {
+  readonly base: string
   readonly repo: string
   readonly number: number
   readonly head: string
@@ -20,6 +21,10 @@ export interface TaskMerge {
 
 export function taskMergeCommand(merge: TaskMerge): string {
   return `gh pr merge ${merge.number} --repo github.com/${merge.repo} --match-head-commit ${merge.head} --${merge.method}`
+}
+
+export function isTaskMergeCommand(toolName: string, raw: string | undefined, merge: TaskMerge): boolean {
+  return SHELLS.has(toolName.trim().toLowerCase()) && approvalCommand(raw, true) === taskMergeCommand(merge)
 }
 
 export type ApprovalRiskCode =
@@ -191,10 +196,9 @@ export function assessApprovalRisk(input: {
   const destroyOther = DESTROY.test(haystack)
   const command = approvalCommand(input.arguments)
   const publish = publishes(haystack) || publishes(command) || MCP_MERGE.test(normalizedTool)
-  const exactCommand = approvalCommand(input.arguments, true)
   const softPublish = SHELLS.has(normalizedTool) && !input.readOnly && !input.viaSubagent && !publishes(input.reason ?? '') && !GIT_RETARGET.test(haystack) && (
     (input.ownWorktree && input.pushBranch !== undefined && taskPushRemote(normalizedTool, input.arguments, input.pushBranch) !== undefined)
-    || (input.taskMerge !== undefined && exactCommand === taskMergeCommand(input.taskMerge))
+    || (input.taskMerge !== undefined && isTaskMergeCommand(input.toolName, input.arguments, input.taskMerge))
   )
   if (sandbox) cautions.push('sandbox-escalation')
   if (publish) (softPublish ? cautions : reasons).push('publish')

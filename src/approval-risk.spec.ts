@@ -3,7 +3,7 @@ import { approvalNotice, assessApprovalRisk, credentialLikePath, fenceUntrusted,
 
 describe('approval risk', () => {
   const branch = 'dot/task-abc123'
-  const merge = { repo: 'acme/widgets', number: 42, head: 'a'.repeat(40), method: 'squash' as const }
+  const merge = { repo: 'acme/widgets', number: 42, head: 'a'.repeat(40), base: 'dev', method: 'squash' as const }
 
   it('cautions only on an explicit, non-force push to the verified task branch', () => {
     const assess = (command: string, ownWorktree = true) => assessApprovalRisk({

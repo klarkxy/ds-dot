@@ -21,6 +21,7 @@ import type { SelfSettings } from './self-settings.ts'
 import { DotError, messageOf, type DotService } from './service.ts'
 import { DEV_INDEX_TOOLS, installDotDevIndex } from './dev-index-scope.ts'
 import { dotReadRefusal, expandHome, CREDENTIAL_READ_REFUSAL } from './read-guard.ts'
+import { readSearch, READ_SEARCH_TOOLS } from './read-search.ts'
 import { gateToolExecution } from './tool-scope.ts'
 import { installDotWeb } from './web-scope.ts'
 import { toolDisplay } from './chat-format.ts'
@@ -28,7 +29,7 @@ import { toolDisplay } from './chat-format.ts'
 /** Host tool names from `@deepseek-ai/dsh-tool-web` (0.2.2-rc.1). Absent names are not an error. */
 export const HOST_WEB_TOOLS = ['web_search', 'web_fetch'] as const
 export { DEV_INDEX_TOOLS }
-export const DOT_INHERITED_ALLOW = [...Object.values(TOOL), 'show_view', 'read', 'read_image', 'office_render', 'office_convert', ...HOST_WEB_TOOLS, ...DEV_INDEX_TOOLS]
+export const DOT_INHERITED_ALLOW = [...Object.values(TOOL), 'show_view', 'read', 'read_image', 'office_render', 'office_convert', ...READ_SEARCH_TOOLS, ...HOST_WEB_TOOLS, ...DEV_INDEX_TOOLS]
 
 export const name = 'dsh-dot-tools'
 export const inject = ['tools', 'systemPrompt', SERVICE_NAME] as const
@@ -92,7 +93,6 @@ export const TASK_ACTIONS = ['create', 'revise', 'dispatch', 'check', 'read', 'l
 const CREDENTIAL_GUARD_TOOLS: ReadonlySet<string> = new Set(['read', 'read_image', 'office_render', 'office_convert', 'office_recalculate'])
 const CREDENTIAL_GUARD_KEYS = ['file_path', 'path', 'input', 'output_dir', 'output'] as const
 const CREDENTIAL_GUARD_REASON = CREDENTIAL_READ_REFUSAL
-export const DIRECTORY_SEARCH_REFUSAL = 'Directory search belongs to task runs; dispatch a dot_task instead.'
 
 function guardArgs(args: unknown): Record<string, unknown> | undefined {
   if (typeof args === 'string') {
@@ -129,7 +129,6 @@ function credentialBases(args: Record<string, unknown>, key: string, baseDir?: s
 }
 
 export function credentialToolGuard(exec: { readonly name: string; readonly arguments?: unknown }, baseDir: string | undefined, roots: readonly string[] | (() => readonly string[])): string | undefined {
-  if (exec.name === 'glob' || exec.name === 'grep') return DIRECTORY_SEARCH_REFUSAL
   if (!CREDENTIAL_GUARD_TOOLS.has(exec.name)) return undefined
   const args = guardArgs(exec.arguments)
   if (!args) return CREDENTIAL_GUARD_REASON
@@ -173,6 +172,22 @@ export function apply(ctx: Context): void {
   const tool = (definition: ToolInput, readOnly = false) => {
     const made = (defineTool as unknown as (input: ToolInput) => Record<string, unknown>)(definition)
     ctx.effect(() => host.tools.register(readOnly ? { ...made, hostEffect: 'read-only' as const } : made))
+  }
+
+  for (const name of READ_SEARCH_TOOLS) {
+    tool(defineToolInput({
+      name,
+      description: name === 'glob'
+        ? 'Find files by a glob inside your readable roots. Credential paths and symlinks are excluded; results are capped.'
+        : 'Find matching lines inside your readable roots using a JavaScript regular expression. Credential paths and symlinks are excluded; results are capped.',
+      parameters: {
+        pattern: { type: 'string', required: true, description: name === 'glob' ? 'Relative glob (e.g. **/*.ts).' : 'Regular expression to match in each line.' },
+        path: { type: 'string', description: name === 'glob' ? 'Search directory, relative to your home or an absolute readable path.' : 'File or directory, relative to your home or an absolute readable path.' },
+        ...(name === 'grep' ? { include: { type: 'string', description: 'Optional relative glob for files to search (e.g. *.{ts,tsx}).' } } : {}),
+      },
+      execute: async (args, exec) => readSearch(name, args, dot().homeDir, dot().readRoots(), exec.signal),
+      title: name === 'glob' ? 'Find files' : 'Search file contents',
+    }), true)
   }
 
   // ── show_view (dot scope, single-step) ────────────────────────────────────

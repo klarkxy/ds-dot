@@ -31,6 +31,13 @@ function hasParentSegment(value: string): boolean {
   return value.split(/[/\\]/).includes('..')
 }
 
+export function dotGlobPatternRefusal(pattern: string): string | undefined {
+  if (win32.isAbsolute(pattern) || /^[a-z]:/i.test(pattern) || /^(?:~$|~[/\\])/.test(pattern) || hasParentSegment(pattern)) return OUTSIDE_READ_REFUSAL
+  if (windowsHostilePath(pattern)) return HOSTILE_READ_REFUSAL
+  if (credentialLikePath(pattern)) return CREDENTIAL_READ_REFUSAL
+  return undefined
+}
+
 function missingSegment(error: unknown): boolean {
   const code = (error as { readonly code?: unknown } | null)?.code
   return code === 'ENOENT' || code === 'ENOTDIR'

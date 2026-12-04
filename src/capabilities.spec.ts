@@ -29,7 +29,7 @@ describe('capabilities setting', () => {
     // A grant on a task-only tool is refused; an already-stored row carried
     // unchanged is a no-op, and removing it stays allowed.
     expect(() => patchSettings(settingsWith({}), { capabilities: { grants: { 'tool:bash': 'auto' } } })).toThrow(/task runs/)
-    for (const name of ['glob', 'grep']) {
+    for (const name of ['pwsh', 'write', 'edit', 'apply_patch', 'plugin_manager']) {
       expect(() => patchSettings(settingsWith({}), { capabilities: { grants: { [`tool:${name}`]: 'auto' } } })).toThrow(/task runs/)
     }
     const stored = settingsWith({ 'tool:bash': 'auto' })
@@ -185,8 +185,8 @@ describe('capability catalog', () => {
     expect(prefix?.tools.find(tool => tool.name === 'plugin_market')?.taskOnly).toBeUndefined()
     expect(host?.tools.find(tool => tool.name === 'plain_tool')?.taskOnly).toBeUndefined()
     expect(TASK_ONLY_TOOLS.has('apply_patch')).toBe(true)
-    expect(TASK_ONLY_TOOLS.has('glob')).toBe(true)
-    expect(TASK_ONLY_TOOLS.has('grep')).toBe(true)
+    expect(TASK_ONLY_TOOLS.has('glob')).toBe(false)
+    expect(TASK_ONLY_TOOLS.has('grep')).toBe(false)
     expect(TASK_ONLY_TOOLS.has('plugin_market')).toBe(false)
   })
 

@@ -387,7 +387,7 @@ async function continueClose(book: WorkBook, host: RunSessionHost, runId: string
       const resumed = await book.resumeCloseout(current.changeId, at)
       return { ok: true, action: resumed.ok && resumed.released ? 'closed' : 'held', created: false, prompted: false }
     }
-    if (change?.control !== 'cancelled') {
+    if (change?.control !== 'cancelled' && !(current.closeIntent === 'stopped' && current.closeReason === 'fake-running')) {
       // A review waiting for accept keeps the workspace. Generic finish must not release it.
       if (current.creation !== 'confirmed') return { ok: true, action: 'held', created: false, prompted: false }
       const sessionId = current.sessionId ?? current.requestedSessionId

@@ -2128,7 +2128,8 @@ export class WorkBook {
       if (run.updatedAt !== seenUpdatedAt) return { ok: false, code: 'stale', message: `${runId} changed while it was stopping` }
       if (run.phase !== 'settling') return { ok: false, code: 'closed-run', message: `${runId} is ${run.phase}` }
       const owner = this.changes.get(run.changeId)
-      if (run.kind === 'review' && owner && owner.control !== 'cancelled' && !owner.closeout) {
+      if (run.kind === 'review' && owner && owner.control !== 'cancelled' && !owner.closeout &&
+        !(phase === 'stopped' && run.closeReason === 'fake-running')) {
         return { ok: false, code: 'unknown', message: `${runId} stays reserved until closeout` }
       }
       if (run.closeIntent !== phase) return { ok: false, code: 'unknown', message: `${runId} has no persisted ${phase} close` }

@@ -2513,6 +2513,38 @@ describe('idle delivery and reconciliation', () => {
     } finally { await h.service.dispose(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
   })
 
+  it('releases a reported fake-running review only after a verified stop', async () => {
+    const h = setup({ idleCheckMinutes: 1 })
+    try {
+      await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Review', cwd: '/fake-review', goal: 'g', at: 1 })
+      const dispatch = { action: 'dispatch', task_id: change.id, role: 'review', message: 'review' }
+      const runId = /started (run-\d+)/.exec(await h.service.manageTask(dispatch))![1]!
+      const sid = h.store.work.run(runId)!.sessionId!
+      h.running.add(sid)
+      await h.service.flushNotices()
+      h.advance(15 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      const stop = vi.spyOn(h.host, 'stopActivity').mockImplementationOnce(async () => {
+        expect(h.store.work.occupying().map(run => run.id)).toContain(runId)
+        return { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: 'unknown' }
+      }).mockImplementationOnce(async () => {
+        expect(h.store.work.occupying().map(run => run.id)).toContain(runId)
+        h.running.delete(sid)
+        return { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true }
+      })
+      await expect(h.service.manageTask({ action: 'cancel', task_id: change.id, run_id: runId })).rejects.toThrow(/not confirmed stopped/)
+      expect(stop).toHaveBeenCalledWith(sid)
+      expect(h.store.work.run(runId)?.phase).toBe('settling')
+      await expect(h.service.reconcileWorkRun(runId)).resolves.toMatchObject({ ok: true, action: 'closed' })
+      expect(h.store.work.run(runId)).toMatchObject({ phase: 'stopped', closeReason: 'fake-running' })
+      expect(h.store.work.occupying()).toHaveLength(0)
+      expect(await h.service.manageTask(dispatch)).toMatch(/started run-\d+/)
+    } finally { await h.service.dispose() }
+  })
+
 
   it('schedules a follow-up check exactly when a run crosses the fake-running threshold', async () => {
     const h = setup({ idleCheckMinutes: 10 })

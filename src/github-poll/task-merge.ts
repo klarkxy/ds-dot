@@ -26,7 +26,7 @@ const Reviews = z.array(z.object({
   state: z.string(),
   commit_id: z.string().regex(SHA).nullable(),
 })).max(99)
-const Checks = z.array(z.object({ bucket: z.literal('pass') })).min(1)
+const Checks = z.array(z.object({ bucket: z.enum(['pass', 'skipping']) })).refine(checks => checks.some(check => check.bucket === 'pass'))
 const Rules = z.array(z.object({ type: z.string(), parameters: z.object({
   allowed_merge_methods: z.array(z.string()).optional(),
 }).optional() }))
@@ -63,12 +63,14 @@ export async function verifyTaskMerge(input: {
     return { refusal: 'the linked PR is not owned by this task branch and GitHub login' }
   }
   if (data.additions + data.deletions >= lineLimit) return { refusal: `the diff is not under ${lineLimit} changed lines` }
+  const reviews = Reviews.safeParse(await readJson(['api', `repos/${repo}/pulls/${number}/reviews?per_page=100`, '--review-fields']))
+  if (!reviews.success) return { refusal: 'GitHub did not verify the PR reviews' }
+  const decisive = new Map<string, { state: string; commit_id: string | null }>()
+  for (const review of reviews.data) {
+    if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) decisive.set(review.user.login.toLowerCase(), review)
+  }
+  if ([...decisive.values()].some(review => review.state === 'CHANGES_REQUESTED')) return { refusal: 'a reviewer has unresolved changes requested' }
   if (data.reviewDecision === 'APPROVED') {
-    const reviews = Reviews.safeParse(await readJson(['api', `repos/${repo}/pulls/${number}/reviews?per_page=100`, '--review-fields']))
-    const decisive = new Map<string, { state: string; commit_id: string | null }>()
-    if (reviews.success) for (const review of reviews.data) {
-      if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) decisive.set(review.user.login.toLowerCase(), review)
-    }
     const approvals = [...decisive.values()].filter(review => review.state === 'APPROVED')
     if (!approvals.length || approvals.some(review => review.commit_id !== data.headRefOid)) {
       return { refusal: 'required approvals could not be verified on the current head' }

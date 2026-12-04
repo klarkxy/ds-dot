@@ -3040,7 +3040,7 @@ describe('DotService.relayRequest', () => {
     routed.withdraw()
   })
 
-  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'stale approval', '200 lines', 'changed head', 'changed base', 'paused', 'linear history', 'unspecified methods', 'release base', 'unicode base', 'ready'] as const)(
+  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'only skipped checks', 'stale approval', 'changes requested', '200 lines', 'changed head', 'changed base', 'paused', 'linear history', 'unspecified methods', 'release base', 'unicode base', 'ready'] as const)(
     'dispatches a linked task PR merge only with complete evidence: %s', async scenario => {
       const home = mkdtempSync(join(tmpdir(), 'dot-merge-service-'))
       const h = setup({}, undefined, home)
@@ -3063,7 +3063,7 @@ describe('DotService.relayRequest', () => {
           author: { login: scenario === 'wrong author' ? 'someone' : 'dot' },
           headRefName: scenario === 'wrong branch' ? 'feature' : branch,
           headRepositoryOwner: { login: 'acme' }, headRepository: { name: 'widgets' },
-          reviewDecision: 'APPROVED', additions: 180, deletions: scenario === '200 lines' ? 20 : 19,
+          reviewDecision: scenario === 'changes requested' ? '' : 'APPROVED', additions: 180, deletions: scenario === '200 lines' ? 20 : 19,
         }
         const read = vi.spyOn(h.service, 'readGithub').mockImplementation(async raw => {
           const args = JSON.parse(raw!) as string[]
@@ -3072,8 +3072,10 @@ describe('DotService.relayRequest', () => {
               : args[1]?.includes('/rules/branches/') ? scenario === 'linear history' ? [{ type: 'required_linear_history' }]
                 : [{ type: 'pull_request', parameters: scenario === 'unspecified methods' ? {} : { allowed_merge_methods: ['merge'] } }]
               : args[3] === 'merge_methods' ? { allow_merge_commit: true, allow_squash_merge: scenario !== 'linear history', allow_rebase_merge: true }
-              : [{ user: { login: 'reviewer' }, state: 'APPROVED', commit_id: scenario === 'stale approval' ? 'b'.repeat(40) : head }]
-            : args[1] === 'checks' ? scenario === 'missing checks' ? [] : [{ bucket: scenario === 'failed checks' ? 'fail' : 'pass' }]
+              : [{ user: { login: 'reviewer' }, state: scenario === 'changes requested' ? 'CHANGES_REQUESTED' : 'APPROVED', commit_id: scenario === 'stale approval' ? 'b'.repeat(40) : head }]
+            : args[1] === 'checks' ? scenario === 'missing checks' ? [] : [
+              { bucket: 'skipping' }, ...(scenario === 'only skipped checks' ? [] : [{ bucket: scenario === 'failed checks' ? 'fail' : 'pass' }]),
+            ]
             : args.at(-1)?.startsWith('headRefOid,')
               ? { ...pr, headRefOid: scenario === 'changed head' ? 'b'.repeat(40) : head, baseRefName: scenario === 'changed base' ? 'main' : base }
               : pr

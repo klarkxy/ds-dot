@@ -9,7 +9,7 @@ const REPO_FIELDS = {
   default_branch: '{default_branch}',
   merge_methods: '{allow_merge_commit,allow_squash_merge,allow_rebase_merge}',
 } as const
-const REVIEW_FIELDS = 'map(select(.user != null) | {user: {login: .user.login}, state, commit_id})'
+const REVIEW_FIELDS = 'if length < 100 then map(select(.user != null) | {user: {login: .user.login}, state, commit_id}) else {} end'
 
 interface ReadCommand {
   argv(hostname?: string): string[]

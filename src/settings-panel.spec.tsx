@@ -369,6 +369,7 @@ describe('sectioned settings, switches, and help tips', () => {
   it('renders each settings section in isolation and toggles reflection via Switch', async () => {
     let current: DotSettings = { ...DEFAULT_SETTINGS, taskModels: { mode: 'allow', list: [] } }
     const decisions: Array<{ id: string; allow: boolean }> = []
+    const onProposalCount = vi.fn()
     const api = {
       models: async () => ({ groups: [] }),
       settings: async () => current,
@@ -376,6 +377,7 @@ describe('sectioned settings, switches, and help tips', () => {
         { id: 'p-1', target: { kind: 'setting' as const, field: 'reflection' as const }, before: true, after: false, reason: 'save turns', createdAt: 1 },
         { id: 'rpp-1', target: { kind: 'recipe' as const, recipeId: 'rcp-1', baseRevision: 2, action: 'restore' as const }, before: null, after: { targetRevision: 1 }, reason: 'regressed', createdAt: 2, recipeName: 'Weekly' },
         { id: 'inst-1', target: { kind: 'install' as const, name: '@x/pkg', version: '1.2.3', spec: '@x/pkg@1.2.3', description: 'Useful package' }, before: null, after: '@x/pkg@1.2.3', reason: 'need it', createdAt: 3 },
+        { id: 'rpp-2', status: 'approved', target: { kind: 'recipe' as const, recipeId: 'rcp-2', baseRevision: 2, action: 'restore' as const }, before: null, after: { targetRevision: 1 }, reason: 'better baseline', createdAt: 4, recipeName: 'Monthly' },
       ],
       decideProposal: async (id: string, allow: boolean) => { decisions.push({ id, allow }); return 'ok' },
       keepalive: async () => ({ provider: 'p', model: 'base', minutes: 60, defaultMinutes: 60 }),
@@ -388,7 +390,7 @@ describe('sectioned settings, switches, and help tips', () => {
     }
     function Harness({ section }: { section: 'general' | 'takeover' | 'dispatch' | 'capabilities' | 'proposals' }) {
       const [settings, setSettings] = useState<DotSettings>(current)
-      return <SettingsPanel locale="en" api={api as never} section={section} settings={settings} onSaved={setSettings} />
+      return <SettingsPanel locale="en" api={api as never} section={section} settings={settings} onSaved={setSettings} onProposalCount={onProposalCount} />
     }
     const root = createRoot(document.getElementById('root')!)
 
@@ -445,9 +447,37 @@ describe('sectioned settings, switches, and help tips', () => {
     expect(document.body.textContent).toContain('Restore to rev 1')
     expect(document.body.textContent).toContain('@x/pkg@1.2.3')
     expect(document.body.textContent).toContain('Useful package')
+    const decided = [...document.querySelectorAll('.dsh-dot-proposal')].find(row => row.textContent?.includes('Monthly — restore'))
+    expect(decided?.textContent).toContain('Approved')
+    expect(decided?.querySelector('button')).toBeNull()
+    expect(onProposalCount).toHaveBeenLastCalledWith(3)
     await act(async () => document.querySelector<HTMLButtonElement>('.dsh-dot-proposal button')!.click())
     expect(decisions).toEqual([{ id: 'p-1', allow: true }])
 
+    await act(async () => root.unmount())
+  })
+
+  it.each([[true, 'Approved'], [false, 'Declined']] as const)('keeps the last reflection recipe proposal visible after deciding (%s)', async (allow, status) => {
+    const onProposalCount = vi.fn()
+    const row = {
+      id: 'rpp-one', source: 'reflection', status: 'pending', recipeName: 'Weekly',
+      target: { kind: 'recipe', recipeId: 'rcp-one', baseRevision: 2, action: 'restore' },
+      before: null, after: { targetRevision: 1 }, reason: 'try prior results', createdAt: 1,
+    }
+    const api = {
+      models: async () => ({ groups: [] }),
+      proposals: vi.fn().mockResolvedValueOnce([row]).mockImplementation(() => new Promise(() => {})),
+      settings: async () => DEFAULT_SETTINGS,
+      decideProposal: vi.fn().mockResolvedValue('ok'),
+    }
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(<SettingsPanel locale="en" api={api as never} section="proposals" settings={DEFAULT_SETTINGS} onSaved={() => {}} onProposalCount={onProposalCount} />))
+    expect(onProposalCount).toHaveBeenLastCalledWith(0)
+    const proposal = () => document.querySelector('.dsh-dot-proposal')
+    await act(async () => proposal()!.querySelectorAll('button')[allow ? 0 : 1]!.click())
+    expect(api.decideProposal).toHaveBeenCalledWith(row.id, allow)
+    expect(proposal()?.textContent).toContain(status)
+    expect(proposal()?.querySelector('button')).toBeNull()
     await act(async () => root.unmount())
   })
 

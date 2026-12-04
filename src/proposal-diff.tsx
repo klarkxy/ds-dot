@@ -10,7 +10,8 @@ export function requirementSummary(row: import('./work.ts').Requirement): string
 
 /** Old→new for one text field; added/removed/changed lines for the lists — always diffed against the body approve would save. */
 export function ProposalDiff({ locale, proposal }: { locale: CopyLocale; proposal: RecipeProposalView }) {
-  const base = proposal.base ?? { goal: '', requirementsFromGoal: false, requirements: [], constraints: [] }
+  const base = proposal.base
+  if (!base) return null
   const merged = mergedRecipeBody(base, proposal.patch ?? {})
   const rows: { label: string; before?: string; after?: string; added?: readonly string[]; removed?: readonly string[]; changed?: readonly { before: string; after: string }[] }[] = []
   if (merged.goal !== base.goal) rows.push({ label: t(locale, 'proposalGoal'), before: base.goal, after: merged.goal })

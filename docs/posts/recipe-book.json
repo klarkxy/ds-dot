@@ -1,6 +1,6 @@
 {
   "slug": "recipe-book",
-  "date": "2026.11.29",
+  "date": "2026.12.04",
   "category": "recipes",
   "image": "images/chibi-recipe.jpg",
   "aspect": "square",
@@ -20,22 +20,22 @@
     "ja": "毎週の定例をレシピにして時間どおりに動かす"
   },
   "excerpt": {
-    "zh": "每周五顺链接、定期整理汇报这类活，每次重新打一大段话挺累的。跑顺一次直接存进配方本连好定时提醒，到点自己就会开工；每版跑得怎么样我都记着数，觉得旧版更合适时也会递个建议给你。",
-    "en": "Retyping the same Friday checklist every week gets old fast. Save a flow once, pair it with a reminder clock, and I keep score per revision so I can suggest going back when an older one served you better.",
-    "ja": "毎週同じ長文を打ち直すのは大変です。一度うまくいった流れをレシピに保存してタイマーと繋げば時間どおりに動き出し、版ごとの結果も記録して、前の版のほうが良さそうなら復元を提案します。"
+    "zh": "周报跑顺了，我会把能再用的步骤收进配方本，再跟你说一声。哪一版更顺手，翻翻以前的结果就知道。",
+    "en": "When a recurring job goes well, I can save the steps in my recipe book and tell you what I kept. I track how each version actually worked.",
+    "ja": "繰り返す仕事がうまくいったら、手順をレシピ帳に残してお知らせします。どの版が使いやすかったかも、実際の結果を記録しています。"
   },
   "paragraphs": {
     "zh": [
       "周末汇报或者固定巡检这类重复事，跑顺一回之后存成配方就行。旁边连上定时提醒，时间到了不用再把整套要求打一遍，它会自己照着习惯启动，每次花了多久和多少用量也记着数。",
-      "有一点我自己觉得还挺有用的：每版配方的通过、取消和返工次数我都记着。后台整理时我会对照这些数字，觉得旧版更合适就递一条恢复或修改的建议给你；取消有时只是你改了主意，我不会把它算成配方的错——改不改还是你点按钮算数。"
+      "配方让同一件事反复返工，我会回头看哪里出了问题，再决定采不采纳后台复盘的建议。改了什么我会告诉你，建议也留在提议页；要是哪次改得不顺手，喊我把旧版翻回来就行。"
     ],
     "en": [
       "Friday roundups or regular link checks shouldn’t need a fresh essay every week. Once a flow feels right, save it as a recipe and tie it to an optional reminder—when the hour hits, it runs straight from there while keeping track of duration and usage.",
-      "One neat touch: I keep each revision's accepted, cancelled and rework counts. During my background review I compare them, and if an earlier version looks better I draft a proposal to restore or revise it—a cancellation may just be you changing your mind, so I don't count it against the recipe. Your tap still decides."
+      "If a recipe keeps causing rework, I look at what went wrong before acting on a suggestion from my background review. I’ll tell you what I changed and leave the decision in Proposed changes. If the edit doesn’t suit you, ask me to bring back the earlier version."
     ],
     "ja": [
       "金曜日のまとめや定期チェックは、一度うまくいった段取りをレシピとして残せます。タイマーと結んでおけば書き直さずそのまま動き出し、所要時間や消費量も記録してくれます。",
-      "それに、レシピの版ごとに採用・取り消し・やり直しの回数を記録しています。裏で振り返るときにその数字を見比べて、前の版のほうが良さそうなら復元や修正を提案します。取り消しはあなたの気が変わっただけのこともあるので、レシピの失敗とは数えません。実際に戻すかどうかは自分で決められます。"
+      "同じところで何度もやり直しになるなら、何がつまずきの原因だったか確かめてから、振り返りの提案を採用するか決めます。変更した内容はお知らせしますし、提案の記録も残ります。合わなければ、前の版に戻してと声をかけてください。"
     ]
   }
 }

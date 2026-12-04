@@ -1346,7 +1346,9 @@ export class DotService {
 
   async releaseRemovedMcpCredentials(previous: DotSettings, next: DotSettings): Promise<void> {
     const removed = Object.entries(previous.mcpServers ?? {}).filter(([name]) => !Object.hasOwn(next.mcpServers ?? {}, name))
+    const retained = new Set(Object.values(this.store.settings.mcpServers ?? {}).flatMap(mcpCredentialRefs))
     for (const ref of dotOwnedCredentialRefs(removed.map(([, row]) => row))) {
+      if (retained.has(ref)) continue
       try { await this.options.credentials?.unset?.(ref) } catch { /* best effort */ }
     }
   }

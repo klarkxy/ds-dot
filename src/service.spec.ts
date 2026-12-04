@@ -3093,6 +3093,7 @@ describe('DotService.relayRequest', () => {
           expect(run?.sessionId).toBeTruthy()
           expect(h.service['taskMerges'].has(run!.id)).toBe(true)
           if (scenario === 'ready') {
+            await h.service.ensureDot()
             const request = { kind: 'approval' as const, sessionId: run!.sessionId!, subject: 'bash', toolName: 'bash',
               arguments: JSON.stringify({ command: `gh pr merge 42 --repo github.com/acme/widgets --match-head-commit ${head} --merge` }) }
             for (const currentBase of [base, 'main']) {

@@ -3889,13 +3889,16 @@ export class DotService {
       if (!isSameOrChildPath(worktreeRoot, actualCwd)) return undefined
       const topLevel = await this.git()(['rev-parse', '--show-toplevel'], actualCwd)
       if (canonicalPath(realpathSync(topLevel)) !== canonicalPath(worktreeRoot)) return undefined
-      const [urls, ref, tags] = await Promise.all([
+      const [urls, ref, tags, pushSubmodules, recurseSubmodules] = await Promise.all([
         this.git()(['remote', 'get-url', '--push', '--all', remote], actualCwd),
         this.git()(['symbolic-ref', 'HEAD'], actualCwd),
-        this.git()(['config', '--type=bool', '--get', 'push.followTags'], actualCwd).catch(() => ''),
+        this.git()(['config', '--type=bool', '--default', 'false', '--get', 'push.followTags'], actualCwd),
+        this.git()(['config', '--default', 'false', '--get', 'push.recurseSubmodules'], actualCwd),
+        this.git()(['config', '--type=bool', '--default', 'false', '--get', 'submodule.recurse'], actualCwd),
       ])
       const repo = githubRemoteRepo(urls)
-      if (!repo || ref !== `refs/heads/${isolation.branch}` || tags === 'true') return undefined
+      if (!repo || ref !== `refs/heads/${isolation.branch}` || tags === 'true'
+        || !['false', 'no'].includes(pushSubmodules.toLowerCase()) || recurseSubmodules === 'true') return undefined
       const read = async (path: string, ...flags: string[]) => githubJson(await this.readGithub(JSON.stringify(['api', path, ...flags]), input.signal))
       const root = `repos/${repo}`
       const [metadata, rules, protectedBranches] = await Promise.all([

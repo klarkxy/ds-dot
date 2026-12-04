@@ -3114,10 +3114,14 @@ describe('DotService.relayRequest', () => {
     const worktree = join(home, 'worktree')
     const nested = join(worktree, 'nested')
     mkdirSync(nested, { recursive: true })
+    let pushSubmodules = 'false'
+    let recurseSubmodules = 'false'
     const git = vi.fn<typeof runGit>(async (args, cwd) => {
       if (args[0] === 'rev-parse') return cwd
       if (args[0] === 'remote') return 'https://github.com/acme/widgets.git'
       if (args[0] === 'symbolic-ref') return 'refs/heads/dot/task-test'
+      if (args.at(-1) === 'push.recurseSubmodules') return pushSubmodules
+      if (args.at(-1) === 'submodule.recurse') return recurseSubmodules
       return ''
     })
     const h = setup({}, undefined, home, { git })
@@ -3135,6 +3139,13 @@ describe('DotService.relayRequest', () => {
       await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command, workdir: 'nested' }) })).resolves.toBeUndefined()
       expect(read).not.toHaveBeenCalled()
       await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command }) })).resolves.toBe('dot/task-test')
+      for (const value of ['on-demand', 'only']) {
+        pushSubmodules = value
+        await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command }) })).resolves.toBeUndefined()
+      }
+      pushSubmodules = 'false'
+      recurseSubmodules = 'true'
+      await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command }) })).resolves.toBeUndefined()
     } finally {
       await h.service.dispose()
       rmSync(home, { recursive: true, force: true })

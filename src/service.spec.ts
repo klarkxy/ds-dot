@@ -21,7 +21,7 @@ import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
 import { openCompatibleDomain } from '@klarkxy/dsh-plugin-kit/domain'
 import { dotDomain, parseInboxRecord } from './storage.ts'
-import { InboxLedger } from './inbox.ts'
+import { fenceUntrustedBlock, InboxLedger } from './inbox.ts'
 import { DotStore, type DotDomainHandle } from './store.ts'
 import { TASK_BRANCH_PREFIX, TASK_WORKTREES_DIR, listTaskWorktrees, runGit } from './git-worktree.ts'
 import { killProcessTree, libHashOf, runSelfBuild, selfUpgradeJournalPath } from './self-root.ts'
@@ -3039,6 +3039,51 @@ describe('DotService.relayRequest', () => {
     expect(h.relayed.at(-1)!.text).toContain('human-required: publish')
     routed.withdraw()
   })
+
+  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'stale approval', '200 lines', 'changed head', 'ready'] as const)(
+    'dispatches a linked task PR merge only with complete evidence: %s', async scenario => {
+      const home = mkdtempSync(join(tmpdir(), 'dot-merge-service-'))
+      const h = setup({}, undefined, home)
+      const head = 'a'.repeat(40)
+      const branch = 'dot/task-test'
+      const ref = 'https://github.com/acme/widgets/pull/42'
+      try {
+        const task = await h.service.createWorkChange({
+          title: 'Task delivery', cwd: home, goal: 'g',
+          isolation: { kind: 'worktree', repoRoot: home, worktree: home, branch, baseSha: head, state: 'active', at: 1 },
+        })
+        await h.service.manageTask({ action: 'link', task_id: task.id, ref })
+        expect(h.store.linksFor(task.id)).toMatchObject([{ repo: 'acme/widgets', number: 42, targetKind: 'pr' }])
+        const pr = {
+          state: 'OPEN', isDraft: scenario === 'draft', mergeStateStatus: 'CLEAN', headRefOid: head,
+          author: { login: scenario === 'wrong author' ? 'someone' : 'dot' },
+          headRefName: scenario === 'wrong branch' ? 'feature' : branch,
+          headRepositoryOwner: { login: 'acme' }, headRepository: { name: 'widgets' },
+          reviewDecision: 'APPROVED', additions: 180, deletions: scenario === '200 lines' ? 20 : 19,
+        }
+        const read = vi.spyOn(h.service, 'readGithub').mockImplementation(async raw => {
+          const args = JSON.parse(raw!) as string[]
+          const value = args[0] === 'api'
+            ? args[1] === 'user' ? { login: 'dot' } : [{ user: { login: 'reviewer' }, state: 'APPROVED', commit_id: scenario === 'stale approval' ? 'b'.repeat(40) : head }]
+            : args[1] === 'checks' ? scenario === 'missing checks' ? [] : [{ bucket: scenario === 'failed checks' ? 'fail' : 'pass' }]
+            : scenario === 'changed head' && args.at(-1)?.startsWith('headRefOid,') ? { ...pr, headRefOid: 'b'.repeat(40) } : pr
+          return fenceUntrustedBlock(JSON.stringify(value))
+        })
+        const dispatch = h.service.manageTask({ action: 'merge', task_id: task.id, ref })
+        if (scenario === 'ready') {
+          await expect(dispatch).resolves.toMatch(/^started /)
+          expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo acme/widgets --match-head-commit ${head} --squash`)
+        } else {
+          await expect(dispatch).rejects.toThrow('Merge not dispatched:')
+          expect(h.calls.some(call => call.startsWith('create ') || call.startsWith('prompt '))).toBe(false)
+        }
+        expect(read).toHaveBeenCalled()
+      } finally {
+        await h.service.dispose()
+        rmSync(home, { recursive: true, force: true })
+      }
+    },
+  )
 
   it('lets a write run judge a git reset inside its own task worktree but forces one aimed elsewhere', async () => {
     const h = setup()

@@ -2,6 +2,35 @@ import { describe, expect, it } from 'vitest'
 import { approvalNotice, assessApprovalRisk, credentialLikePath, fenceUntrusted, mcpToolMayWrite } from './approval-risk.ts'
 
 describe('approval risk', () => {
+  const branch = 'dot/task-abc123'
+  const merge = { repo: 'acme/widgets', number: 42, head: 'a'.repeat(40) }
+
+  it('cautions only on an explicit, non-force push to the verified task branch', () => {
+    const assess = (command: string, ownWorktree = true) => assessApprovalRisk({
+      toolName: 'bash', arguments: JSON.stringify({ command }), ownWorktree, pushBranch: branch,
+    })
+    expect(assess(`git push -u origin ${branch}`)).toEqual({ forced: false, reasons: [], cautions: ['publish'] })
+    expect(assess(`git push origin HEAD:refs/heads/${branch}`).cautions).toContain('publish')
+    expect(assess(`git push origin ${branch}`, false).reasons).toContain('publish')
+    for (const command of [
+      'git push origin main', 'git push origin protected', 'git push origin', 'git push --all origin',
+      ...['-f', '--force', '--force-with-lease'].map(flag => `git push ${flag} origin ${branch}`),
+      `git push origin +${branch}`, `git push origin ${branch}; npm publish`,
+    ]) expect(assess(command).reasons, command).toContain('publish')
+  })
+
+  it('cautions on the exact verified merge, not an unpinned, retargeted or bypass merge', () => {
+    const assess = (command: string) => assessApprovalRisk({ toolName: 'bash', arguments: command, taskMerge: merge })
+    const base = 'gh pr merge 42 --repo acme/widgets'
+    const command = `${base} --match-head-commit ${merge.head} --squash`
+    expect(assess(command)).toEqual({ forced: false, reasons: [], cautions: ['publish'] })
+    expect(assessApprovalRisk({ toolName: 'bash', arguments: command }).reasons).toContain('publish')
+    for (const request of [
+      base, command.replace('42', '43'), command.replace(merge.head, 'b'.repeat(40)),
+      `${command} --admin`, 'gh api -X PUT repos/acme/widgets/pulls/42/merge', 'gh release create v1', 'pnpm publish',
+    ]) expect(assess(request).reasons, request).toContain('publish')
+  })
+
   it('leaves a routine command to the model', () => {
     expect(assessApprovalRisk({ toolName: 'pwsh', arguments: '{"command":"echo hi"}' })).toEqual({ forced: false, reasons: [], cautions: [] })
   })

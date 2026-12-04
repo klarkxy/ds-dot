@@ -11,7 +11,7 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
-import { APPROVAL_DETAIL_LIMIT, approvalNotice } from './approval-risk.ts'
+import { APPROVAL_DETAIL_LIMIT, approvalNotice, taskMergeCommand, taskPushRemote, type TaskMerge } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, parseEvidenceRef, reportBullet, deliveryScope, scopeContainsPath, type DeliverySubject, type SubjectLook } from './acceptance.ts'
@@ -108,6 +108,7 @@ import {
   redactGithubTokens,
   type ExecFileRunner,
 } from './github-poll/index.ts'
+import { githubJson, verifyTaskMerge } from './github-poll/task-merge.ts'
 import { effectiveGithubPollSettings, normalizeGithubRepo } from './settings.ts'
 import type { GithubPollStatusView, GithubPollTestResult } from './contracts.ts'
 import { WatchdogRunner } from './watchdog.ts'
@@ -302,6 +303,7 @@ export class DotService {
   readonly githubPollCursorStore: GithubPollCursorStore
   private readonly githubPollAdapter: GithubPollSourceAdapter
   private readonly githubPoller: GithubPoller
+  private readonly taskMerges = new Map<string, TaskMerge>()
   readonly watchdog: WatchdogRunner
   private readonly watchdogListeners = new Set<() => void>()
   private settlingTimer?: ReturnType<typeof setInterval>
@@ -1700,6 +1702,7 @@ export class DotService {
     // confirmFactoryReset closed the usage gate before the independent drain;
     // it reopens only after this body succeeds or fails.
     this.resetGeneration += 1
+    this.taskMerges.clear()
     try {
       const archiveIds = factoryResetArchiveIds(this.store)
       // The ownership list includes confirmed and uncertain host calls, but not
@@ -2406,7 +2409,7 @@ export class DotService {
 
   manageTask(args: Record<string, unknown>): Promise<string> {
     const action = typeof args.action === 'string' ? args.action : ''
-    const awaitsHost = ['create', 'finish', 'cancel', 'supplement', 'dispatch', 'check', 'closeout', 'reject'].includes(action)
+    const awaitsHost = ['create', 'finish', 'cancel', 'supplement', 'dispatch', 'check', 'closeout', 'reject', 'merge'].includes(action)
     const origin = this.activeTurnOrigin ?? DEFAULT_RUN_ORIGIN
     const work = awaitsHost
       ? this.manageWorkAction(args, { origin })
@@ -2464,6 +2467,7 @@ export class DotService {
     if (!changeId && action !== 'step') throw new DotError('dot/invalid', 'task_id is required')
     if (action === 'step') return this.stepFromTool(args)
     if (!changeId) throw new DotError('dot/invalid', 'task_id is required')
+    if (action === 'merge') return this.dispatchTaskMerge(changeId, args, internal?.origin)
     if (action === 'closeout') return this.closeoutFromTool(args)
     if (action === 'read') return this.readWork(changeId, typeof args.input_ref === 'string' ? args.input_ref : undefined)
     if (action === 'link' || action === 'unlink') return this.linkFromTool(args, action === 'unlink')
@@ -3858,7 +3862,45 @@ export class DotService {
    * every request whose kind the settings leave to the host (`off`);
    * skipped requests reach their own answerer unchanged.
    */
-  relayRequest(input: { kind: PendingKind; sessionId: string; subject: string; detail?: string; cwd?: string; questions?: readonly PendingQuestionItem[]; signal?: AbortSignal; toolName?: string; reason?: string; arguments?: string; viaSubagent?: boolean }): RelayOutcome {
+  private approvalWorktree(input: { sessionId: string; cwd?: string; arguments?: string; viaSubagent?: boolean }): TaskIsolation | undefined {
+    const run = this.store.work.sessionRun(input.sessionId)
+    const isolation = run && this.store.work.change(run.changeId)?.isolation
+    const dirs = approvalArgCwds(input.arguments, input.cwd ?? run?.cwd)
+    return input.viaSubagent !== true && run?.access === 'write' && !runIsTerminal(run)
+      && isolation?.kind === 'worktree' && isolation.state === 'active'
+      && dirs !== null && [run.cwd, input.cwd ?? run.cwd, ...dirs].every(dir => isSameOrChildPath(isolation.worktree, dir))
+      ? isolation : undefined
+  }
+
+  async verifiedPushBranch(input: { sessionId: string; toolName: string; arguments?: string; cwd?: string; viaSubagent?: boolean; signal?: AbortSignal }): Promise<string | undefined> {
+    if (this.rules.approvals !== 'dot') return undefined
+    const isolation = this.approvalWorktree(input)
+    if (!isolation || effectiveGithubPollSettings(this.store.settings).hostname) return undefined
+    const remote = taskPushRemote(input.toolName, input.arguments, isolation.branch)
+    if (!remote) return undefined
+    try {
+      const [urls, ref, tags] = await Promise.all([
+        this.git()(['remote', 'get-url', '--push', '--all', remote], isolation.worktree),
+        this.git()(['symbolic-ref', 'HEAD'], isolation.worktree),
+        this.git()(['config', '--type=bool', '--get', 'push.followTags'], isolation.worktree).catch(() => ''),
+      ])
+      const repo = githubRemoteRepo(urls)
+      if (!repo || ref !== `refs/heads/${isolation.branch}` || tags === 'true') return undefined
+      const read = async (path: string) => githubJson(await this.readGithub(JSON.stringify(['api', path]), input.signal))
+      const root = `repos/${repo}`
+      const [metadata, rules, protectedBranches] = await Promise.all([
+        read(root) as Promise<{ default_branch?: unknown } | undefined>,
+        read(`${root}/rules/branches/${encodeURIComponent(isolation.branch)}`),
+        read(`${root}/branches?protected=true&per_page=100`),
+      ])
+      if (typeof metadata?.default_branch !== 'string' || metadata.default_branch === isolation.branch
+        || !Array.isArray(rules) || rules.length !== 0 || !Array.isArray(protectedBranches) || protectedBranches.length >= 100
+        || protectedBranches.some(row => typeof row?.name !== 'string' || row.name === isolation.branch)) return undefined
+      return isolation.branch
+    } catch { return undefined }
+  }
+
+  relayRequest(input: { kind: PendingKind; sessionId: string; subject: string; detail?: string; cwd?: string; questions?: readonly PendingQuestionItem[]; signal?: AbortSignal; toolName?: string; reason?: string; arguments?: string; viaSubagent?: boolean; verifiedPushBranch?: string }): RelayOutcome {
     if (this.closing || this.isDot(input.sessionId) || !this.store.dotSessionId) return { decided: 'skip' }
     const tracked = this.liveTask(input.sessionId) !== undefined
     if (!tracked && this.rules.scope === 'tracked') return { decided: 'skip' }
@@ -3869,16 +3911,8 @@ export class DotService {
     const runChange = run ? this.store.work.change(run.changeId) : undefined
     // A git reset/clean is dot's call only when the requester's write run lives
     // inside its own active task worktree and the command points nowhere else.
-    const isolation = runChange?.isolation
-    const argCwds = approvalArgCwds(input.arguments, input.cwd ?? run?.cwd)
-    const ownWorktree = input.viaSubagent !== true
-      && run?.access === 'write'
-      && isolation?.kind === 'worktree'
-      && isolation.state === 'active'
-      && isSameOrChildPath(isolation.worktree, run.cwd)
-      && (input.cwd === undefined || isSameOrChildPath(isolation.worktree, input.cwd))
-      && argCwds !== null
-      && argCwds.every(dir => isSameOrChildPath(isolation.worktree, dir))
+    const isolation = this.approvalWorktree(input)
+    const taskMerge = !input.viaSubagent && run && !runIsTerminal(run) ? this.taskMerges.get(run.id) : undefined
     const notice = input.kind === 'approval'
       ? approvalNotice({
           toolName: input.toolName ?? input.subject,
@@ -3887,7 +3921,9 @@ export class DotService {
           ...(input.arguments !== undefined ? { arguments: input.arguments } : {}),
           ...(input.viaSubagent ? { viaSubagent: true } : {}),
           ...(run?.access === 'read' ? { readOnly: true } : {}),
-          ...(ownWorktree ? { ownWorktree: true } : {}),
+          ...(isolation ? { ownWorktree: true } : {}),
+          ...(isolation && input.verifiedPushBranch === isolation.branch ? { pushBranch: isolation.branch } : {}),
+          ...(taskMerge ? { taskMerge } : {}),
           mcpServers: this.mcpServerNames(),
         })
       : undefined
@@ -3981,6 +4017,41 @@ export class DotService {
 
   readGithub(args: string | undefined, signal?: AbortSignal): Promise<string> {
     return this.githubPoller.readGithub(args, signal)
+  }
+
+  private async dispatchTaskMerge(changeId: string, args: Record<string, unknown>, origin?: RunOrigin): Promise<string> {
+    const change = this.store.work.change(changeId)
+    const isolation = change?.isolation
+    const target = typeof args.ref === 'string' ? parseLinkRef(args.ref) : undefined
+    const number = target?.number
+    const link = target && this.store.link(taskLinkId(changeId, target))
+    if (!change || isolation?.kind !== 'worktree' || isolation.state !== 'active' || !link || link.targetKind !== 'pr'
+      || link.state !== 'open' || number === undefined || !Number.isSafeInteger(number) || number <= 0
+      || !target || effectiveGithubPollSettings(this.store.settings).hostname) {
+      throw new DotError('dot/invalid', 'Merge requires an open GitHub PR linked to an active task worktree.')
+    }
+    const lineLimit = args.merge_line_limit ?? 200
+    if (typeof lineLimit !== 'number' || !Number.isSafeInteger(lineLimit) || lineLimit < 1) {
+      throw new DotError('dot/invalid', 'merge_line_limit must be a positive integer.')
+    }
+    const { repo } = target
+    const signal = AbortSignal.timeout(30_000)
+    const evidence = await verifyTaskMerge({ repo, number, branch: isolation.branch, lineLimit,
+      read: argv => this.readGithub(JSON.stringify(argv), signal) })
+    if ('refusal' in evidence) throw new DotError('dot/invalid', `Merge not dispatched: ${evidence.refusal}.`)
+    const current = this.store.work.change(changeId)
+    if (this.store.link(link.id)?.state !== 'open' || current?.isolation !== isolation
+      || current.currentInputRef !== change.currentInputRef || current.control !== change.control) {
+      throw new DotError('dot/invalid', 'Merge not dispatched: the task or PR link changed during verification.')
+    }
+    const merge = { repo, number, head: evidence.head }
+    return this.startWorkSession({
+      title: `Merge ${repo}#${number}`,
+      cwd: isolation.worktree, access: 'write',
+      instruction: `Run exactly this command without other flags or commands: ${taskMergeCommand(merge)}. If it fails, stop and report the error; do not retry unpinned, bypass protection, or enable auto-merge. Report the PR URL and outcome.`,
+      taskMerge: merge,
+      ...(origin ? { origin } : {}),
+    })
   }
 
   recordGithubEcho(repo: string, id: string, kind: 'issue_comment' | 'review_comment' | 'review'): Promise<void> {
@@ -4425,7 +4496,10 @@ export class DotService {
     const run = this.store.work.run(runId)
     this.abortQuietWait(run?.sessionId ?? run?.requestedSessionId, 'finish', true)
     const finished = await finishWork(this.store.work, this.runHost(), runId, phase, this.now())
-    if (finished.ok) await this.captureRunReport(runId)
+    if (finished.ok) {
+      this.taskMerges.delete(runId)
+      await this.captureRunReport(runId)
+    }
     return finished
   }
   observeWorkRun(runId: string) {
@@ -5913,7 +5987,7 @@ export class DotService {
     return released.ok === true
   }
 
-  private async startWorkSession(input: { workspaceId?: string; cwd?: string; title: string; instruction: string; startFromWorkOrder?: boolean; goal?: string; model?: string; taskId?: string; role?: RunKind; access?: RunAccess; priority?: ChangePriority; preset?: string; checkOnly?: boolean; paths?: string; runId?: string; stepRefs?: readonly string[]; origin?: RunOrigin }): Promise<string> {
+  private async startWorkSession(input: { workspaceId?: string; cwd?: string; title: string; instruction: string; startFromWorkOrder?: boolean; goal?: string; model?: string; taskId?: string; role?: RunKind; access?: RunAccess; priority?: ChangePriority; preset?: string; checkOnly?: boolean; paths?: string; runId?: string; stepRefs?: readonly string[]; origin?: RunOrigin; taskMerge?: TaskMerge }): Promise<string> {
     const role = input.role ?? 'work'
     if (role !== 'work' && role !== 'rework' && role !== 'review') throw new DotError('dot/invalid', 'invalid role')
     let changeId = input.taskId
@@ -6050,7 +6124,10 @@ export class DotService {
       notes: instruction,
       ...(change.isolation?.kind === 'worktree' ? { isolation: change.isolation } : {}),
     })
-    const launched = await this.launchWorkRun(runId, brief, preset.named ? preset.id : undefined, model)
+    if (input.taskMerge) this.taskMerges.set(runId, input.taskMerge)
+    const launched = await this.launchWorkRun(runId, brief, preset.named ? preset.id : undefined, model).finally(() => {
+      if (input.taskMerge && this.store.work.run(runId)?.phase === 'reserved') this.taskMerges.delete(runId)
+    })
     if (!launched.ok) return `reserved ${runId} on ${changeId}; not started: ${launched.message}${note}`
     return `started ${runId} on ${changeId}${note}`
   }
@@ -6374,6 +6451,12 @@ export class DotService {
 }
 
 /** Extract explicit working-directory overrides from JSON tool arguments so retargeted shell calls cannot masquerade as in-worktree commands. */
+function githubRemoteRepo(url: string): string | undefined {
+  const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([a-z0-9][a-z0-9_.-]*\/[a-z0-9_.-]+)$/i.exec(url)
+  const repo = match?.[1]?.replace(/\.git$/i, '').toLowerCase()
+  return repo && !/\/(?:\.|\.\.)?$/.test(repo) ? repo : undefined
+}
+
 function approvalArgCwds(rawArgs: string | undefined, baseCwd: string | undefined): readonly string[] | null {
   if (!rawArgs) return []
   let parsed: unknown

@@ -87,7 +87,7 @@ const num = (args: unknown, key: string): number | undefined => {
 const bool = (args: unknown, key: string): boolean =>
   (args as Record<string, unknown> | null)?.[key] === true
 
-export const TASK_ACTIONS = ['create', 'revise', 'dispatch', 'check', 'read', 'list', 'supplement', 'finish', 'step', 'closeout', 'pause', 'resume', 'cancel', 'decide', 'reject', 'link', 'unlink'] as const
+export const TASK_ACTIONS = ['create', 'revise', 'dispatch', 'check', 'read', 'list', 'supplement', 'finish', 'step', 'closeout', 'pause', 'resume', 'cancel', 'decide', 'reject', 'link', 'unlink', 'merge'] as const
 
 const CREDENTIAL_GUARD_TOOLS: ReadonlySet<string> = new Set(['read', 'read_image', 'office_render', 'office_convert', 'office_recalculate'])
 const CREDENTIAL_GUARD_KEYS = ['file_path', 'path', 'input', 'output_dir', 'output'] as const
@@ -317,7 +317,8 @@ export function apply(ctx: Context): void {
     parameters: {
       action: { type: 'string', enum: [...TASK_ACTIONS], required: true, description: 'Lifecycle action to perform.' },
       task_id: { type: 'string', description: 'Change id (required except on create, list, or initial dispatch of a new change).' },
-      ref: { type: 'string', description: 'link/unlink: the GitHub target the task works on — a pull/issue URL, owner/repo#N, or owner/repo@branch — so follow-up events reach you with task context.' },
+      ref: { type: 'string', description: 'link/unlink: the GitHub target the task works on — a pull/issue URL, owner/repo#N, or owner/repo@branch. merge: the task-owned PR URL, already linked to the task; dispatches a short pinned merge run only after read-only GitHub verification.' },
+      merge_line_limit: { type: 'integer', description: 'merge: exclusive changed-line limit; omit for 200. Override only when the human has set a different limit in a repository agreement.' },
       title: { type: 'string', description: 'create/revise/dispatch: concise human-facing change title.' },
       goal: { type: 'string', description: 'create/revise/dispatch: one English sentence stating what the finished delivery must achieve.' },
       dir: { type: 'string', description: 'create/dispatch/check: absolute project directory.' },

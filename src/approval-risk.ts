@@ -11,6 +11,22 @@ import { APPROVAL_FENCE_PREFIX, mcpPrefix, mcpServerOf } from './contracts.ts'
 export const APPROVAL_NOTICE_LIMIT = 600
 export const APPROVAL_DETAIL_LIMIT = 40
 
+export interface TaskMerge {
+  readonly base: string
+  readonly repo: string
+  readonly number: number
+  readonly head: string
+  readonly method: 'merge' | 'squash' | 'rebase'
+}
+
+export function taskMergeCommand(merge: TaskMerge): string {
+  return `gh pr merge ${merge.number} --repo github.com/${merge.repo} --match-head-commit ${merge.head} --${merge.method}`
+}
+
+export function isTaskMergeCommand(toolName: string, raw: string | undefined, merge: TaskMerge): boolean {
+  return SHELLS.has(toolName.trim().toLowerCase()) && approvalCommand(raw, true) === taskMergeCommand(merge)
+}
+
 export type ApprovalRiskCode =
   | 'truncated'
   | 'sandbox-escalation'
@@ -92,10 +108,42 @@ export function mcpToolMayWrite(toolName: string, servers?: readonly string[]): 
 }
 
 const SANDBOX = /danger-full-access|sandbox_permissions/i
-const PUBLISH = /\b(?:npm|pnpm|yarn|bun|cargo)(?:\s+--?[A-Za-z0-9-]+(?:=\S+|\s+(?!publish\b)[^-\s]\S*)?)*\s+publish\b|\bgit(?:\s+(?:-[Cc]\s+\S+|--?[A-Za-z0-9-]+(?:=\S+|\s+(?!push\b)[^-\s]\S*)?))*\s+push\b|\bgh(?:\s+--?[A-Za-z0-9-]+(?:=\S+|\s+(?!release\b|pr\b)[^-\s]\S*)?)*\s+(?:release\b|pr\s+merge\b)|\btwine\s+upload\b/i
+const PACKAGE_PUBLISH = /\b(?:npm|pnpm|yarn|bun|cargo)(?:\s+--?[A-Za-z0-9-]+(?:=\S+|\s+(?!publish\b)[^-\s]\S*)?)*\s+publish\b|\btwine\s+upload\b/i
+const MCP_MERGE = /^mcp__[^\s]+__merge_?(?:pull_?request|pr)(?:_[a-f0-9]{12})?$/i
+
+function approvalCommand(raw: string | undefined, exact = false, allowPushCwd = false): string {
+  if (!raw) return ''
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
+    const keys = ['command', 'cmd', 'script', 'CommandLine'].filter(key => Object.hasOwn(parsed, key))
+    if (keys.length !== 1) return ''
+    if (exact && Object.keys(parsed).some(key => ![keys[0], 'description', 'timeout', 'timeoutMs', 'timeout_ms', 'sandbox_permissions', 'justification'].includes(key)
+      && !(allowPushCwd && (key === 'workdir' || key === 'cwd') && typeof parsed[key] === 'string' && (parsed[key] as string).trim()))) return ''
+    const command = parsed[keys[0]!]
+    return typeof command === 'string' ? command.trim() : ''
+  } catch { return raw.trim() }
+}
+
+export function taskPushRemote(toolName: string, raw: string | undefined, branch: string): string | undefined {
+  if (!SHELLS.has(toolName.trim().toLowerCase()) || !/^dot\/task-[a-z0-9-]+$/.test(branch)) return undefined
+  const command = approvalCommand(raw, true, true)
+  const match = /^git[ \t]+push[ \t]+(?:--set-upstream[ \t]+|-u[ \t]+)?([a-zA-Z0-9][a-zA-Z0-9._-]*)[ \t]+([^ \t]+)$/.exec(command)
+  if (!match) return undefined
+  const ref = `refs/heads/${branch}`
+  return [`${ref}:${ref}`, `HEAD:${ref}`].includes(match[2]!) ? match[1] : undefined
+}
 const SHELL_TOKEN = String.raw`\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|\S+`
 const NON_FLAG_VALUE = String.raw`\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|[^-\s]\S*`
 const GIT_OTHER_FLAG = String.raw`--[A-Za-z0-9-]+(?:=(?:${SHELL_TOKEN})|\s+(?!reset\b|clean\b)(?:${NON_FLAG_VALUE}))?|-[A-BD-Za-z0-9][A-Za-z0-9-]*(?:=(?:${SHELL_TOKEN})|\s+(?!reset\b|clean\b)(?:${NON_FLAG_VALUE}))?`
+const GIT_PUSH = new RegExp(String.raw`\bgit(?:\s+(?:-[Cc]\s*(?:${SHELL_TOKEN})|${GIT_OTHER_FLAG}))*\s+push\b`, 'i')
+const GH_FLAG = String.raw`(?:--?[A-Za-z0-9-]+(?:=(?:${SHELL_TOKEN})|\s+(?!release\b|pr\b|api\b|merge\b)(?:${NON_FLAG_VALUE}))?|-[A-Za-z0-9](?:${SHELL_TOKEN}))`
+const GH_PUBLISH = new RegExp(String.raw`\bgh(?:\s+${GH_FLAG})*\s+(?:release\b|pr(?:\s+${GH_FLAG})*\s+merge\b|api\b[^\r\n]*(?:\bpulls/\d+/merge\b|\b(?:mergePullRequest|enablePullRequestAutoMerge)\b))`, 'i')
+
+function publishes(text: string): boolean {
+  const command = text.replace(/\\\r?\n/g, '')
+  return PACKAGE_PUBLISH.test(command) || GIT_PUSH.test(command) || GH_PUBLISH.test(command)
+}
 const DESTROY_GIT = new RegExp(
   String.raw`\bgit(?:\s+(?:-[Cc]\s*(?:${SHELL_TOKEN})|${GIT_OTHER_FLAG}))*\s+(?:reset\s+--hard|clean\s+-[A-Za-z]*f[A-Za-z]*)\b`,
   'i',
@@ -135,6 +183,8 @@ export function assessApprovalRisk(input: {
   readonly readOnly?: boolean
   /** The requester's run writes inside its own active task worktree. */
   readonly ownWorktree?: boolean
+  readonly pushBranch?: string
+  readonly taskMerge?: TaskMerge
   /** Known MCP server names used to attribute the raw tool name before judging it. */
   readonly mcpServers?: readonly string[]
 }): { readonly forced: boolean; readonly reasons: readonly ApprovalRiskCode[]; readonly cautions: readonly ApprovalRiskCode[] } {
@@ -145,9 +195,14 @@ export function assessApprovalRisk(input: {
   const sandbox = SANDBOX.test(haystack)
   const destroyGit = DESTROY_GIT.test(haystack)
   const destroyOther = DESTROY.test(haystack)
-  const publish = PUBLISH.test(haystack)
+  const command = approvalCommand(input.arguments)
+  const publish = publishes(haystack) || publishes(command) || MCP_MERGE.test(normalizedTool)
+  const softPublish = SHELLS.has(normalizedTool) && !input.readOnly && !input.viaSubagent && !publishes(input.reason ?? '') && !GIT_RETARGET.test(haystack) && (
+    (input.ownWorktree && input.pushBranch !== undefined && taskPushRemote(normalizedTool, input.arguments, input.pushBranch) !== undefined)
+    || (input.taskMerge !== undefined && isTaskMergeCommand(input.toolName, input.arguments, input.taskMerge))
+  )
   if (sandbox) cautions.push('sandbox-escalation')
-  if (publish) reasons.push('publish')
+  if (publish) (softPublish ? cautions : reasons).push('publish')
   // A git reset/clean inside the run's own worktree is dot's call; a pointer at
   // another checkout or any other destructive shape stays with the human.
   if (destroyOther) reasons.push('destroy')
@@ -185,6 +240,8 @@ export function approvalNotice(input: {
   readonly viaSubagent?: boolean
   readonly readOnly?: boolean
   readonly ownWorktree?: boolean
+  readonly pushBranch?: string
+  readonly taskMerge?: TaskMerge
   readonly mcpServers?: readonly string[]
 }): { readonly text: string; readonly truncated: boolean; readonly forced: boolean; readonly reasons: readonly ApprovalRiskCode[]; readonly cautions: readonly ApprovalRiskCode[] } {
   const lines: string[] = []
@@ -200,6 +257,8 @@ export function approvalNotice(input: {
     ...(input.viaSubagent ? { viaSubagent: true } : {}),
     ...(input.readOnly ? { readOnly: true } : {}),
     ...(input.ownWorktree ? { ownWorktree: true } : {}),
+    ...(input.pushBranch ? { pushBranch: input.pushBranch } : {}),
+    ...(input.taskMerge ? { taskMerge: input.taskMerge } : {}),
     ...(input.mcpServers ? { mcpServers: input.mcpServers } : {}),
   })
   const cautions = [...risk.cautions]

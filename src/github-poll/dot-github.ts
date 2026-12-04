@@ -5,6 +5,11 @@ import { CliError, type GhCli, isGhAuthenticationError, redactGithubTokens } fro
 const MAX_OUTPUT = 16_000
 const FALLBACK = 'Use web_fetch for public data or dispatch a task.'
 const TOKEN_ENV_KEYS = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'] as const
+const REPO_FIELDS = {
+  default_branch: '{default_branch}',
+  merge_methods: '{allow_merge_commit,allow_squash_merge,allow_rebase_merge}',
+} as const
+const REVIEW_FIELDS = 'if length < 100 then map(select(.user != null) | {user: {login: .user.login}, state, commit_id}) else {} end'
 
 interface ReadCommand {
   argv(hostname?: string): string[]
@@ -17,8 +22,12 @@ function isRestEndpoint(endpoint: string): boolean {
   const path = endpoint.split('?', 1)[0]!
   try {
     const parts = path.split('/').map(segment => decodeURIComponent(segment))
-    return parts[0]?.toLowerCase() !== 'graphql' && parts.every(part =>
-      part && part !== '.' && part !== '..' && !/[/\\\x00-\x1f\x7f]|%[a-f0-9]{2}/i.test(part))
+    const branchSegment = /^repos\/[^/]+\/[^/]+\/rules\/branches\/[^/]+$/.test(path) ? 5
+      : /^repos\/[^/]+\/[^/]+\/branches\/[^/]+(?:\/protection)?$/.test(path) ? 4 : -1
+    return parts[0]?.toLowerCase() !== 'graphql' && parts.every((part, index) =>
+      part && !/[\\\x00-\x1f\x7f]|%[a-f0-9]{2}/i.test(part)
+      && (!part.includes('/') || index === branchSegment)
+      && part.split('/').every(piece => piece && piece !== '.' && piece !== '..'))
   } catch {
     return false
   }
@@ -34,11 +43,26 @@ function parseReadCommand(input: string | undefined): ReadCommand | undefined {
   if (!Array.isArray(args) || !args.every(arg => typeof arg === 'string' && !/[\x00-\x1f\x7f]/.test(arg))) return undefined
   const [command, subcommand, target, ...flags] = args as string[]
   if (command === 'api') {
-    if (args.length !== 2 || !subcommand) return undefined
+    if (!subcommand) return undefined
     const endpoint = subcommand.replace(/^\//, '')
     if (!isRestEndpoint(endpoint)) return undefined
+    let jq: string | undefined
+    if (args.length !== 2) {
+      if (args.length === 3 && target === '--review-fields'
+        && /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pulls\/[1-9]\d*\/reviews\?per_page=100$/.test(endpoint)) {
+        jq = REVIEW_FIELDS
+      } else if (args.length === 4 && target === '--protected-task-branch'
+        && /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/branches\?protected=true&per_page=100$/.test(endpoint)
+        && /^dot\/task-[a-z0-9-]+$/.test(flags[0]!)) {
+        jq = `length >= 100 or any(.[]; .name == ${JSON.stringify(flags[0])})`
+      } else {
+        if (args.length !== 4 || target !== '--repo-fields' || !/^repos\/[^/]+\/[^/]+$/.test(endpoint)
+          || !GITHUB_REPO_RE.test(endpoint.slice(6)) || !Object.hasOwn(REPO_FIELDS, flags[0]!)) return undefined
+        jq = REPO_FIELDS[flags[0] as keyof typeof REPO_FIELDS]
+      }
+    }
     return {
-      argv: hostname => ['api', ...(hostname ? ['--hostname', hostname] : []), '--method', 'GET', endpoint],
+      argv: hostname => ['api', ...(hostname ? ['--hostname', hostname] : []), '--method', 'GET', endpoint, ...(jq ? ['--jq', jq] : [])],
     }
   }
 

@@ -2,6 +2,65 @@ import { describe, expect, it } from 'vitest'
 import { approvalNotice, assessApprovalRisk, credentialLikePath, fenceUntrusted, mcpToolMayWrite } from './approval-risk.ts'
 
 describe('approval risk', () => {
+  const branch = 'dot/task-abc123'
+  const merge = { repo: 'acme/widgets', number: 42, head: 'a'.repeat(40), base: 'dev', method: 'squash' as const }
+
+  it('cautions only on an explicit, non-force push to the verified task branch', () => {
+    const assess = (command: string, ownWorktree = true) => assessApprovalRisk({
+      toolName: 'bash', arguments: JSON.stringify({ command }), ownWorktree, pushBranch: branch,
+    })
+    expect(assess(`git push -u origin refs/heads/${branch}:refs/heads/${branch}`)).toEqual({ forced: false, reasons: [], cautions: ['publish'] })
+    expect(assess(`git push origin HEAD:refs/heads/${branch}`).cautions).toContain('publish')
+    expect(assess(`git push origin ${branch}`, false).reasons).toContain('publish')
+    for (const command of [
+      'git push origin main', 'git push origin protected', 'git push origin', 'git push --all origin',
+      `git push origin ${branch}`, `git push origin refs/heads/${branch}`,
+      ...['-f', '--force', '--force-with-lease'].map(flag => `git push ${flag} origin ${branch}`),
+      `git push origin +${branch}`, `git push origin ${branch}; npm publish`,
+    ]) expect(assess(command).reasons, command).toContain('publish')
+  })
+
+  it('cautions on the exact verified merge, not an unpinned, retargeted or bypass merge', () => {
+    const assess = (command: string) => assessApprovalRisk({ toolName: 'bash', arguments: command, taskMerge: merge })
+    const base = 'gh pr merge 42 --repo github.com/acme/widgets'
+    const command = `${base} --match-head-commit ${merge.head} --squash`
+    expect(assess(command)).toEqual({ forced: false, reasons: [], cautions: ['publish'] })
+    expect(assess(JSON.stringify({ command, timeoutMs: 20_000, description: 'Merge the verified PR' })).cautions).toContain('publish')
+    expect(assess(JSON.stringify({ command, cwd: '/other' })).reasons).toContain('publish')
+    expect(assessApprovalRisk({ toolName: 'bash', ownWorktree: true, pushBranch: branch,
+      arguments: JSON.stringify({ command: `git push origin HEAD:refs/heads/${branch}`, timeoutMs: 20_000 }),
+    }).cautions).toContain('publish')
+    expect(assessApprovalRisk({ toolName: 'bash', arguments: command }).reasons).toContain('publish')
+    for (const request of [
+      base, command.replace('42', '43'), command.replace(merge.head, 'b'.repeat(40)),
+      `${command} --admin`, 'gh api -X PUT repos/acme/widgets/pulls/42/merge', 'gh release create v1', 'pnpm publish',
+      'gh pr -R acme/widgets merge 42', 'gh pr --repo=acme/widgets merge 42',
+      'git -C "/another checkout" push origin main', 'git -C"/another checkout" push origin main',
+      'gh api graphql -f query="mutation { mergePullRequest(input: {}) { clientMutationId } }"',
+      'gh api graphql -f query="mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }"',
+      ['gh api -X PUT \\', '  repos/acme/widgets/pulls/42/merge'].join('\n'),
+      JSON.stringify({ command, env: { GH_HOST: 'example.org' } }),
+    ]) expect(assess(request).reasons, request).toContain('publish')
+    for (const toolName of ['mcp__github__mergePullRequest', 'mcp__github__merge_pull_request_0123456789ab']) {
+      expect(assessApprovalRisk({ toolName }).reasons).toContain('publish')
+    }
+    expect(assessApprovalRisk({
+      toolName: 'bash', ownWorktree: true, pushBranch: branch,
+      arguments: JSON.stringify({ command: `git push origin HEAD:refs/heads/${branch}`, env: { GIT_DIR: '/other/.git' } }),
+    }).reasons).toContain('publish')
+  })
+
+  it.each(['-Rowner/repo', "-R'owner/repo'"])('forces PR merges with an attached repo flag (%s)', flag => {
+    const argumentsJson = JSON.stringify({ command: `gh pr ${flag} merge 1` })
+    expect(assessApprovalRisk({ toolName: 'bash', arguments: argumentsJson }).reasons).toContain('publish')
+  })
+
+  it.each(['create', 'comment 1'])('does not flag gh pr %s as publishing', action => {
+    const argumentsJson = JSON.stringify({ command: `gh pr -Rowner/repo ${action}` })
+    const risk = assessApprovalRisk({ toolName: 'bash', arguments: argumentsJson })
+    expect([...risk.reasons, ...risk.cautions]).not.toContain('publish')
+  })
+
   it('leaves a routine command to the model', () => {
     expect(assessApprovalRisk({ toolName: 'pwsh', arguments: '{"command":"echo hi"}' })).toEqual({ forced: false, reasons: [], cautions: [] })
   })

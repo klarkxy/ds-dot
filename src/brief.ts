@@ -138,7 +138,8 @@ export function renderBrief(input: {
     const base = input.isolation.base === undefined
       ? `commit ${input.isolation.baseSha.slice(0, 7)}`
       : `${input.isolation.base.ref}${baseRemote !== undefined ? ` from ${baseRemote}` : ''} (commit ${input.isolation.baseSha.slice(0, 7)})`
-    out.push(`Isolation: you run in an isolated git worktree on branch ${input.isolation.branch} based on ${base}. Uncommitted changes in the original checkout are not present here; install dependencies if needed. This worktree shares its repository's .git with the human's checkout and other runs: never change git config, remotes, or any branch other than your task branch, and never push. Commit on your task branch only when the work order requires it (for example a merge); otherwise leave your changes uncommitted — Dorothy commits the accepted delivery.`)
+    out.push(`Isolation: you run in an isolated git worktree on branch ${input.isolation.branch} based on ${base}. Uncommitted changes in the original checkout are not present here; install dependencies if needed. This worktree shares its repository's .git with the human's checkout and other runs: never change git config, remotes, or any branch other than your task branch. Commit on your task branch only when the work order requires it (for example a merge or PR delivery); otherwise leave your changes uncommitted — Dorothy commits the accepted delivery.`)
+    if (run.access === 'write') out.push(`When PR delivery is in the work order, push only your task branch (for example, git push origin HEAD:refs/heads/${input.isolation.branch} after verifying the remote), then open a PR and report its URL. Reply to review on that PR when asked by Dorothy. Never force-push, push directly to a default or protected branch, or merge the PR on your own.`)
   }
   out.push('')
   out.push(roleLine(run))

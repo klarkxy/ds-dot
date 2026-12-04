@@ -21,7 +21,7 @@ import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
 import { openCompatibleDomain } from '@klarkxy/dsh-plugin-kit/domain'
 import { dotDomain, parseInboxRecord } from './storage.ts'
-import { InboxLedger } from './inbox.ts'
+import { fenceUntrustedBlock, InboxLedger } from './inbox.ts'
 import { DotStore, type DotDomainHandle } from './store.ts'
 import { TASK_BRANCH_PREFIX, TASK_WORKTREES_DIR, listTaskWorktrees, runGit } from './git-worktree.ts'
 import { killProcessTree, libHashOf, runSelfBuild, selfUpgradeJournalPath } from './self-root.ts'
@@ -3038,6 +3038,143 @@ describe('DotService.relayRequest', () => {
     await h.service.flushNotices()
     expect(h.relayed.at(-1)!.text).toContain('human-required: publish')
     routed.withdraw()
+  })
+
+  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'only skipped checks', 'stale approval', 'stale approval with empty decision', 'too few approvals with empty decision', 'changes requested', '200 lines', 'unapproved limit', 'agreed limit', 'changed head', 'changed base', 'paused', 'linear history', 'classic linear history', 'unknown classic protection', 'unspecified methods', 'release base', 'unicode base', 'ready'] as const)(
+    'dispatches a linked task PR merge only with complete evidence: %s', async scenario => {
+      const home = mkdtempSync(join(tmpdir(), 'dot-merge-service-'))
+      const h = setup({}, undefined, home)
+      const worktree = join(home, 'worktree')
+      mkdirSync(worktree)
+      const head = 'a'.repeat(40)
+      const branch = 'dot/task-test'
+      const ref = 'https://github.com/acme/widgets/pull/42'
+      const base = scenario === 'release base' ? 'release/1.2+hotfix' : scenario === 'unicode base' ? '发布' : 'dev'
+      try {
+        const task = await h.service.createWorkChange({
+          title: 'Task delivery', cwd: worktree, goal: 'g',
+          isolation: { kind: 'worktree', repoRoot: home, worktree, branch, baseSha: head, state: 'active', at: 1 },
+        })
+        await h.service.manageTask({ action: 'link', task_id: task.id, ref })
+        if (scenario === 'agreed limit') await h.store.setAgreementEntries([{ id: 'a1', text: 'merge_line_limit acme/widgets 300', createdAt: 1, updatedAt: 1 }])
+        if (scenario === 'paused') await h.service.manageTask({ action: 'pause', task_id: task.id })
+        expect(h.store.linksFor(task.id)).toMatchObject([{ repo: 'acme/widgets', number: 42, targetKind: 'pr' }])
+        const pr = {
+          state: 'OPEN', isDraft: scenario === 'draft', mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: base,
+          author: { login: scenario === 'wrong author' ? 'someone' : 'dot' },
+          headRefName: scenario === 'wrong branch' ? 'feature' : branch,
+          headRepositoryOwner: { login: 'acme' }, headRepository: { name: 'widgets' },
+          reviewDecision: scenario === 'changes requested' || scenario.endsWith('empty decision') ? '' : 'APPROVED', additions: 180, deletions: ['200 lines', 'unapproved limit', 'agreed limit'].includes(scenario) ? 20 : 19,
+        }
+        let hookState = 'ready'
+        const read = vi.spyOn(h.service, 'readGithub').mockImplementation(async raw => {
+          const args = JSON.parse(raw!) as string[]
+          const rebase = scenario === 'linear history' || scenario === 'classic linear history' || scenario === 'unknown classic protection'
+          const value = args[0] === 'api'
+            ? args[1] === 'user' ? { login: 'dot' }
+              : args[1]?.includes('/rules/branches/') ? scenario === 'linear history' ? [{ type: 'required_linear_history' }]
+                : [{ type: 'pull_request', parameters: scenario === 'unspecified methods' || rebase ? {} : {
+                  allowed_merge_methods: ['merge'], required_approving_review_count: scenario === 'too few approvals with empty decision' ? 2 : 1,
+                } }]
+              : args[1]?.endsWith('/protection') ? scenario === 'classic linear history' ? { required_linear_history: { enabled: true } } : {}
+              : args[1]?.includes('/branches/') ? { protection: { enabled: rebase && scenario !== 'linear history' } }
+              : args[3] === 'merge_methods' ? { allow_merge_commit: true, allow_squash_merge: !rebase, allow_rebase_merge: true }
+              : hookState === 'revoked review' ? [] : [{ user: { login: 'reviewer' }, state: scenario === 'changes requested' ? 'CHANGES_REQUESTED' : 'APPROVED', commit_id: scenario.startsWith('stale approval') ? 'b'.repeat(40) : head }]
+            : args[1] === 'checks' ? scenario === 'missing checks' ? [] : [
+              { bucket: 'skipping' }, ...(scenario === 'only skipped checks' ? [] : [{ bucket: scenario === 'failed checks' || hookState === 'regressed checks' ? 'fail' : 'pass' }]),
+            ]
+            : { ...pr, headRefOid: args.at(-1)?.startsWith('headRefOid,') && scenario === 'changed head' ? 'b'.repeat(40) : head,
+              baseRefName: hookState === 'retarget' || (args.at(-1)?.startsWith('headRefOid,') && scenario === 'changed base') ? 'main' : base }
+          return fenceUntrustedBlock(JSON.stringify(value))
+        })
+        const dispatch = h.service.manageTask({ action: 'merge', task_id: task.id, ref, ...(scenario === 'unapproved limit' ? { merge_line_limit: 300 } : {}) })
+        if (scenario === 'ready' || scenario.includes('linear history') || scenario === 'unknown classic protection' || scenario === 'unspecified methods' || scenario === 'release base' || scenario === 'unicode base' || scenario === 'agreed limit') {
+          await expect(dispatch).resolves.toMatch(new RegExp(`^started .+ on ${task.id}$`))
+          expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo github.com/acme/widgets --match-head-commit ${head} --${scenario.includes('linear history') || scenario === 'unknown classic protection' ? 'rebase' : scenario === 'unspecified methods' ? 'squash' : 'merge'}`)
+          expect(read).toHaveBeenCalledWith(JSON.stringify(['api', `repos/acme/widgets/rules/branches/${encodeURIComponent(base)}`]), expect.any(AbortSignal), 'github.com')
+          const run = h.store.work.listRuns().find(row => row.changeId === task.id)
+          expect(run?.sessionId).toBeTruthy()
+          expect(h.service['taskMerges'].has(run!.id)).toBe(true)
+          if (scenario === 'ready') {
+            await h.service.ensureDot()
+            const request = { kind: 'approval' as const, sessionId: run!.sessionId!, subject: 'bash', toolName: 'bash',
+              arguments: JSON.stringify({ command: `gh pr merge 42 --repo github.com/acme/widgets --match-head-commit ${head} --merge` }) }
+            for (hookState of ['ready', 'retarget', 'revoked review', 'regressed checks']) {
+              const verifiedMergeTarget = await h.service.verifyMergeTarget(request)
+              const routed = h.service.relayRequest({ ...request, ...(verifiedMergeTarget ? { verifiedMergeTarget } : {}) })
+              if (routed.decided !== 'pending') throw new Error('expected pending merge approval')
+              expect(h.service.pending.get(routed.id)?.humanRequired === true).toBe(hookState !== 'ready')
+              routed.withdraw()
+            }
+          }
+          await h.service.manageTask({ action: 'cancel', task_id: task.id })
+          expect(h.calls).toContain(`stop-activity ${run!.sessionId}`)
+          expect(h.store.work.run(run!.id)?.phase).toBe('stopped')
+          expect(h.service['taskMerges'].has(run!.id)).toBe(false)
+        } else if (scenario === 'paused') {
+          await expect(dispatch).rejects.toThrow('open task')
+          expect(read).not.toHaveBeenCalled()
+          expect(h.store.work.listRuns()).toHaveLength(0)
+        } else {
+          await expect(dispatch).rejects.toThrow('Merge not dispatched:')
+          expect(h.calls.some(call => call.startsWith('create ') || call.startsWith('prompt '))).toBe(false)
+        }
+        if (scenario !== 'paused' && scenario !== 'unapproved limit') expect(read).toHaveBeenCalled()
+      } finally {
+        await h.service.dispose()
+        rmSync(home, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it('does not verify the outer worktree remote for a push from a nested checkout', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-push-service-'))
+    const worktree = join(home, 'worktree')
+    const nested = join(worktree, 'nested')
+    mkdirSync(nested, { recursive: true })
+    let pushSubmodules = 'false'
+    let recurseSubmodules = 'false'
+    const git = vi.fn<typeof runGit>(async (args, cwd) => {
+      if (args[0] === 'rev-parse') return cwd
+      if (args[0] === 'remote') return 'https://github.com/acme/widgets.git'
+      if (args[0] === 'symbolic-ref') return 'refs/heads/dot/task-test'
+      if (args.at(-1) === 'push.recurseSubmodules') return pushSubmodules
+      if (args.at(-1) === 'submodule.recurse') return recurseSubmodules
+      return ''
+    })
+    const h = setup({}, undefined, home, { git })
+    try {
+      const change = await h.service.createWorkChange({
+        title: 'Push', cwd: worktree, goal: 'g', isolation: { kind: 'worktree', repoRoot: home, worktree, branch: 'dot/task-test', baseSha: 'abc', state: 'active', at: 1 },
+      })
+      const issued = await h.service.reserveWorkRun({ changeId: change.id, cwd: worktree, writeScope: { kind: 'paths', paths: [{ path: '.', type: 'directory' }] } })
+      if (!issued.ok) throw new Error(issued.message)
+      const read = vi.spyOn(h.service, 'readGithub').mockImplementation(async args => fenceUntrustedBlock(
+        args === '["api","repos/acme/widgets","--repo-fields","default_branch"]' ? '{"default_branch":"main"}'
+          : args?.includes('--protected-task-branch') ? 'false' : '[]',
+      ))
+      const input = { sessionId: issued.run.requestedSessionId, toolName: 'bash' }
+      const command = 'git push origin HEAD:refs/heads/dot/task-test'
+      await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command, workdir: 'nested' }) })).resolves.toBeUndefined()
+      expect(read).not.toHaveBeenCalled()
+      for (const key of ['cwd', 'workdir']) {
+        await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command, [key]: worktree }) })).resolves.toBe('dot/task-test')
+        await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command, [key]: home }) })).resolves.toBeUndefined()
+      }
+      await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command, cwd: worktree, workdir: worktree }) })).resolves.toBeUndefined()
+      await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command }) })).resolves.toBe('dot/task-test')
+      expect(read).toHaveBeenCalledWith(expect.stringContaining('/rules/branches/'), undefined, 'github.com')
+      for (const value of ['on-demand', 'only']) {
+        pushSubmodules = value
+        await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command }) })).resolves.toBeUndefined()
+      }
+      pushSubmodules = 'false'
+      recurseSubmodules = 'true'
+      await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command }) })).resolves.toBeUndefined()
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   it('lets a write run judge a git reset inside its own task worktree but forces one aimed elsewhere', async () => {

@@ -343,6 +343,20 @@ describe('dot tools', () => {
     await expect(tool.execute({ action: 'propose', field: 'scope', value: 'broken JSON', reason: 'invalid' })).rejects.toMatchObject({ code: 'dot/invalid' })
   })
 
+  it('exposes current settings via action=get and directs dot_answer to it', async () => {
+    const tools = load()
+    const settings = tools.find(row => row.name === TOOL.settings) as {
+      parameters: { properties: { action: { enum: string[] } } }
+      execute(args: unknown): Promise<string>
+    }
+    const answer = tools.find(row => row.name === TOOL.answerPending) as { description: string }
+    expect(settings.parameters.properties.action.enum).toContain('get')
+    const current = await settings.execute({ action: 'get' })
+    expect(current).toContain(`approvals: ${DEFAULT_SETTINGS.approvals}`)
+    expect(await settings.execute({ action: 'read' })).toBe(current)
+    expect(answer.description).toContain(`[dot settings update] when present; otherwise check live switches with ${TOOL.settings} action=get`)
+  })
+
   it('decodes question answers from JSON text and rejects malformed payloads', async () => {
     const tool = load().find(row => row.name === TOOL.answerPending) as { execute(args: unknown): Promise<string> }
     const answer = await tool.execute({ id: 'q-1', answers: '[{"id":"choice","selected":["Yes"],"custom":"why"}]' })

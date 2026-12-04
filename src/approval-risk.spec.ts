@@ -22,7 +22,7 @@ describe('approval risk', () => {
 
   it('cautions on the exact verified merge, not an unpinned, retargeted or bypass merge', () => {
     const assess = (command: string) => assessApprovalRisk({ toolName: 'bash', arguments: command, taskMerge: merge })
-    const base = 'gh pr merge 42 --repo acme/widgets'
+    const base = 'gh pr merge 42 --repo github.com/acme/widgets'
     const command = `${base} --match-head-commit ${merge.head} --squash`
     expect(assess(command)).toEqual({ forced: false, reasons: [], cautions: ['publish'] })
     expect(assessApprovalRisk({ toolName: 'bash', arguments: command }).reasons).toContain('publish')

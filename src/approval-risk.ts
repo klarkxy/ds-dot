@@ -19,7 +19,7 @@ export interface TaskMerge {
 }
 
 export function taskMergeCommand(merge: TaskMerge): string {
-  return `gh pr merge ${merge.number} --repo ${merge.repo} --match-head-commit ${merge.head} --${merge.method}`
+  return `gh pr merge ${merge.number} --repo github.com/${merge.repo} --match-head-commit ${merge.head} --${merge.method}`
 }
 
 export type ApprovalRiskCode =

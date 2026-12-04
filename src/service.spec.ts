@@ -2505,7 +2505,8 @@ describe('idle delivery and reconciliation', () => {
       const retry = JSON.parse(stopped.split('\n').at(-1)!) as Record<string, unknown>
       expect(retry).toMatchObject({
         action: 'dispatch', task_id: change.id, expected_input_revision: change.currentRevision,
-        role: 'work', access: 'write', paths: dispatch.paths, message: expect.any(String),
+        role: 'work', access: 'write', paths: JSON.stringify(dispatch.paths), step_refs: JSON.stringify(current.stepRefs),
+        message: expect.any(String),
       })
       expect(settle).toHaveBeenCalledWith(sid)
       expect(h.store.work.run(runId)).toMatchObject({ phase: 'stopped', closeReason: 'fake-running' })

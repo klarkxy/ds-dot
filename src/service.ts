@@ -5683,8 +5683,8 @@ export class DotService {
         const retry = {
           action: 'dispatch', task_id: changeId, expected_input_revision: run.inputRevision,
           role: run.kind, access: scopeWrites(run.writeScope) && run.kind !== 'review' ? 'write' : 'read',
-          ...(run.writeScope.kind === 'paths' && run.writeScope.paths.length ? { paths: run.writeScope.paths } : {}),
-          step_refs: run.stepRefs,
+          ...(run.writeScope.kind === 'paths' && run.writeScope.paths.length ? { paths: JSON.stringify(run.writeScope.paths) } : {}),
+          step_refs: JSON.stringify(run.stepRefs),
           ...(run.expectedPreset ? { preset: run.expectedPreset } : {}),
           message: 'Continue the stored work order after the previous run stalled. Check the current state before repeating any action.',
         }

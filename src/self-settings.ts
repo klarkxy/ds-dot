@@ -78,7 +78,7 @@ export class SelfSettings {
       const field = proposal.target.kind === 'setting' ? proposal.target.field : 'unknown'
       return `${proposal.id} · ${field}: ${proposal.reason}`
     }).join('\n')
-    return `${fields.join('\n')}\n\nWith ${TOOL.settings} action=propose, unlocked ${SELF_MANAGED_FIELDS.join(', ')} apply immediately and must be reported to the human. Other unlocked fields require approval. Locks and homeDir are human-only.${pending ? `\n\nWaiting proposals:\n${pending}` : ''}`
+    return `${fields.join('\n')}\n\nWith ${TOOL.settings} action=propose, unlocked defaultTaskPreset, reflection, idleCheckMinutes, and narrowing scope to tracked apply immediately and must be reported to the human. Widening scope and other unlocked changes require approval. Locks and homeDir are human-only.${pending ? `\n\nWaiting proposals:\n${pending}` : ''}`
   }
 
   async propose(input: { field: string; value: unknown; reason: string }): Promise<string> {
@@ -110,7 +110,7 @@ export class SelfSettings {
     }
     if (this.pendingSettingProposals().some(proposal => proposal.target.kind === 'setting' && proposal.target.field === field)) throw new DotError('dot/proposal-exists', `a change to ${field} already waits for the human; ask them to review it before proposing another`)
     if (equal(before, after)) throw new DotError('dot/invalid', `${field} already has this value`)
-    const apply = next !== undefined && selfManaged(field)
+    const apply = next !== undefined && selfManaged(field) && (field !== 'scope' || after === 'tracked')
     const createdAt = Date.now()
     const proposal: Proposal = {
       id: `setting-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,

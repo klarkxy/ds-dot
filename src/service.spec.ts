@@ -3198,6 +3198,19 @@ describe('DotService.relayRequest', () => {
     expect(h.service.relayRequest({ kind: 'approval', sessionId: dot, subject: 'bash' })).toEqual({ decided: 'skip' })
   })
 
+  it('does not relay untracked requests until the human approves widening scope', async () => {
+    const h = setup({ scope: 'tracked' })
+    await h.service.ensureDot()
+    const request = { kind: 'approval' as const, sessionId: 'stranger', subject: 'bash', detail: 'arguments: {"command":"echo hello"}' }
+    await expect(h.service.selfSettings.propose({ field: 'scope', value: 'all', reason: 'cover more sessions' })).resolves.toContain('Nothing changed yet')
+    expect(h.service.relayRequest(request)).toEqual({ decided: 'skip' })
+    await h.service.decideProposal(h.service.proposalViews()[0]!.id, true)
+    expect(h.service.relayRequest(request).decided).toBe('pending')
+    await h.service.flushNotices()
+    expect(h.relayed.at(-1)?.text).toContain('echo hello')
+    await h.service.dispose()
+  })
+
   it('requires the original human question channel and rejects a model-supplied production answer', async () => {
     const h = setup({ questions: 'human' })
     await h.service.ensureDot()

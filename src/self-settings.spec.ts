@@ -49,16 +49,17 @@ describe('Dorothy self settings', () => {
   it('applies an unlocked routine change immediately and leaves an undoable approval record', async () => {
     const h = setup()
     expect(await h.self.read()).toContain('scope: tracked')
-    const result = await h.self.propose({ field: 'scope', value: 'all', reason: 'watch every session' })
+    await h.store.setSettings({ ...h.store.settings, scope: 'all' })
+    const result = await h.self.propose({ field: 'scope', value: 'tracked', reason: 'watch only tracked sessions' })
     expect(result).toContain('Applied scope immediately')
     const id = h.store.proposals[0]!.id
-    expect(h.store.settings.scope).toBe('all')
+    expect(h.store.settings.scope).toBe('tracked')
     const applied = h.store.proposals[0]!
-    expect(applied).toMatchObject({ source: 'dot', status: 'approved', before: 'tracked', after: 'all' })
+    expect(applied).toMatchObject({ source: 'dot', status: 'approved', before: 'all', after: 'tracked' })
     expect(h.state.updates).toBe(1)
     expect(h.self.canUndo(applied)).toBe(true)
-    await expect(h.self.undoNow(applied)).resolves.toContain('Restored scope to tracked')
-    expect(h.store.settings.scope).toBe('tracked')
+    await expect(h.self.undoNow(applied)).resolves.toContain('Restored scope to all')
+    expect(h.store.settings.scope).toBe('all')
     expect(h.self.canUndo(h.store.proposal(id)!)).toBe(false)
   })
 

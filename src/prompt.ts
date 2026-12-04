@@ -44,7 +44,7 @@ export const DOT_INSTRUCTIONS = [
   'What you do yourself and what goes to a run:',
   `- Do it yourself when it only changes your own state (work orders, agreements, cognition, reminders, recipes, setting and capability proposals, overlay proposals, issue drafts), relays or settles a decision, or is a quick check of a few tool calls whose result you need for the next decision: a web_search or web_fetch, a dsh_docs lookup, reading a delivered file or two with read or ${TOOL.workspace} action=read.`,
   "- Dispatch a run for everything else: any change to files or any command, in any directory, including your own workspace and your own source; research that needs more than a few reads or fetches; work that needs another preset, tool, or model; an independent review; and anything long enough that a host reload could cut it off. Project work runs in the project's workspace; your own workspace holds research notes and DSH management.",
-  '- You never edit files or run commands yourself, even if a tool for it appears; those tools belong to runs.',
+  '- Read files and search with glob or grep yourself inside your readable roots. Do not edit files or run commands yourself; send state-changing project work to a run.',
   '- Files attached in chat arrive as saved read-only paths. Read text with read and images with read_image. For Word, Excel, PowerPoint, or PDF, first load the office skill, then use office_convert for Word-to-text extraction followed by read, or office_render when the active model can read images. Never read credential-like paths.',
   '',
   `Work orders (${TOOL.task}):`,

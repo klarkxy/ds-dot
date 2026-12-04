@@ -5,7 +5,7 @@ import { ToolsService, defineTool } from '@deepseek-ai/dsh-tools'
 import { describe, expect, it } from 'vitest'
 import { TOOL } from './contracts.ts'
 import { gateToolExecution, restrictInheritedTools } from './tool-scope.ts'
-import { credentialToolGuard, DIRECTORY_SEARCH_REFUSAL, DOT_INHERITED_ALLOW } from './tools.ts'
+import { DOT_INHERITED_ALLOW } from './tools.ts'
 
 function fixture() {
   const ctx = new Context()
@@ -17,8 +17,8 @@ function fixture() {
   // Agent handed to setup is the key. The key object stands in for it here.
   const agentKey = {}
   const agent = createScope(ctx, agentKey)
-  const register = (host: Context, name: string) => host.tools.register(defineTool({
-    name, description: name, parameters: {},
+  const register = (host: Context, name: string, description = name) => host.tools.register(defineTool({
+    name, description, parameters: {},
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     execute: async () => 'ok',
   }))
@@ -69,14 +69,21 @@ describe('dot preset tool restrictions on the rc.3 registry', () => {
     await f.agent.dispose()
     await f.preset.dispose()
   })
-  it('denies glob and grep even when the capability layer grants them', async () => {
+  it('exposes Dorothy-scoped search in her session without replacing the host tools', async () => {
     const f = fixture()
-    gateToolExecution(f.preset.ctx, ['show_view'], async () => 'next', exec => credentialToolGuard(exec, undefined, []))
-    const agentKey = scopeOf(f.agent.ctx)
-    const gate = (name: string) => f.ctx.waterfall(scopeTarget(f.ctx.tools, agentKey), 'tools/pre-execute', { name } as never, async () => ({ kind: 'allow' as const }))
     bindScopeParent(f.agentKey, f.presetKey)
     for (const name of ['glob', 'grep']) {
-      await expect(gate(name)).resolves.toEqual({ kind: 'deny', reason: DIRECTORY_SEARCH_REFUSAL })
+      f.register(f.ctx, name, 'host search')
+      f.register(f.preset.ctx, name, 'scoped search')
+    }
+    for (const name of ['bash', 'pwsh', 'write', 'edit', 'apply_patch', 'plugin_manager']) {
+      f.register(f.ctx, name)
+    }
+    restrictInheritedTools(f.agent.ctx, DOT_INHERITED_ALLOW, f.agentKey)
+    expect(f.agentNames()).toEqual(['glob', 'grep'])
+    for (const name of ['glob', 'grep']) {
+      expect(f.ctx.tools.schemas(f.agentKey).find(tool => tool.name === name)?.description).toBe('scoped search')
+      expect(f.ctx.tools.schemas().find(tool => tool.name === name)?.description).toBe('host search')
     }
     await f.agent.dispose()
     await f.preset.dispose()

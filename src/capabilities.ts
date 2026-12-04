@@ -82,7 +82,7 @@ export function hostScheduleTargetsDot(args: unknown, sessionIds: ReadonlySet<st
  * host's built-in names; third-party write/command aliases gated in
  * approval-risk stay a separate product decision.
  */
-export const TASK_ONLY_TOOLS: ReadonlySet<string> = new Set(['plugin_manager', 'bash', 'pwsh', 'write', 'edit', 'apply_patch', 'glob', 'grep'])
+export const TASK_ONLY_TOOLS: ReadonlySet<string> = new Set(['plugin_manager', 'bash', 'pwsh', 'write', 'edit', 'apply_patch'])
 
 const countGroupTools = (group: CapabilityGroupView): number =>
   group.tools.length + (group.children ?? []).reduce((sum, child) => sum + countGroupTools(child), 0)

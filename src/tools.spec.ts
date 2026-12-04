@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { SHOW_VIEW_MIXED_SUMMARY, showViewSharesStep } from './card-step.ts'
-import { apply, credentialToolGuard, DIRECTORY_SEARCH_REFUSAL, TASK_ACTIONS } from './tools.ts'
+import { apply, TASK_ACTIONS } from './tools.ts'
 import { OUTSIDE_READ_REFUSAL } from './read-guard.ts'
 import { ArenaQueryError } from './arena-models.ts'
 import { DotError } from './service.ts'
@@ -129,21 +129,17 @@ describe('dot tools', () => {
   it('keeps the private reflection preset to read-only lookups and one restricted submission', () => {
     expect(loadReflection().map(tool => tool.name).sort()).toEqual([TOOL.searchHistory, TOOL.readHistory, REFLECTION_COGNITION_TOOL, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL].sort())
   })
-  it('compiles every dot tool definition through defineTool and keeps 21 dot_* plus show_view', () => {
+  it('compiles every dot tool definition through defineTool and keeps the scoped search tools', () => {
     const names = load().map(tool => tool.name)
-    expect([...names].sort()).toEqual([...Object.values(TOOL), 'show_view'].sort())
-    expect(names).toHaveLength(22)
-    expect(new Set(names).size).toBe(22)
+    expect([...names].sort()).toEqual([...Object.values(TOOL), 'show_view', 'glob', 'grep'].sort())
+    expect(names).toHaveLength(24)
+    expect(new Set(names).size).toBe(24)
   })
 
   it('denies credential-like paths, symlinks, bare credential dirs, and malformed arguments on inherited exact-path file tools', async () => {
     const gate = load().listeners['tools/pre-execute']?.[0]
     expect(gate).toBeTypeOf('function')
     const next = async () => ({ kind: 'next' })
-    // Directory search is reserved for task runs; even before capability handling it carries Dorothy's fixed refusal.
-    for (const name of ['glob', 'grep']) {
-      await expect(gate!({ name, arguments: { path: '.', pattern: '**/.env' } }, next)).resolves.toMatchObject({ kind: 'deny', reason: expect.any(String) })
-    }
     await expect(gate!({ name: 'read', arguments: { file_path: '/home/u/.ssh/id_rsa' } }, next)).resolves.toMatchObject({ kind: 'deny', reason: expect.stringMatching(/credential/) })
     await expect(gate!({ name: 'read_image', arguments: { file_path: '/home/u/.ssh/id_rsa' } }, next)).resolves.toMatchObject({ kind: 'deny' })
     await expect(gate!({ name: 'office_render', arguments: { input: '/tmp/deck.pptx', output_dir: '/Users/alice/.aws' } }, next)).resolves.toMatchObject({ kind: 'deny' })
@@ -201,14 +197,14 @@ describe('dot tools', () => {
     await expect(outside).resolves.toMatchObject({ kind: 'deny', reason: OUTSIDE_READ_REFUSAL })
   })
 
-  it('refuses directory search tools in the shared guard', () => {
-    for (const exec of [
-      { name: 'glob', arguments: { path: 'sub', pattern: '**/*.md' } },
-      { name: 'glob', arguments: { path: 'sub', pattern: '**/.env' } },
-      { name: 'grep', arguments: { path: 'sub', pattern: 'needle', include: '*.ts' } },
-      { name: 'grep', arguments: { path: 'sub', pattern: 'needle', include: '**/.env' } },
-    ]) {
-      expect(credentialToolGuard(exec, guardHome, guardRoots), exec.name).toBe(DIRECTORY_SEARCH_REFUSAL)
+  it('keeps host-compatible search parameters on the scoped read-only tools', () => {
+    const tools = load()
+    for (const name of ['glob', 'grep']) {
+      const tool = tools.find(row => row.name === name)!
+      expect(tool.hostEffect).toBe('read-only')
+      expect(Object.keys((tool.parameters as { properties: object }).properties)).toEqual(
+        name === 'glob' ? ['pattern', 'path'] : ['pattern', 'path', 'include'],
+      )
     }
   })
 
@@ -243,7 +239,7 @@ describe('dot tools', () => {
     // dot_workspace is NOT read-only: create mutates state.
     // dot_agreement / dot_cognition are NOT read-only: they mutate knowledge.
     // show_view is read-only so the no-approval dot policy runs it directly.
-    expect(readOnly).toEqual([TOOL.github, TOOL.listModels, TOOL.overview, TOOL.read, TOOL.readHistory, TOOL.searchHistory, TOOL.watchdog, 'show_view'].sort())
+    expect(readOnly).toEqual([TOOL.github, TOOL.listModels, TOOL.overview, TOOL.read, TOOL.readHistory, TOOL.searchHistory, TOOL.watchdog, 'show_view', 'glob', 'grep'].sort())
   })
 
   it('registers the merged tools, not the old split ones', () => {

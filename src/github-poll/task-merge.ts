@@ -29,6 +29,7 @@ const Reviews = z.array(z.object({
 const Checks = z.array(z.object({ bucket: z.enum(['pass', 'skipping']) })).refine(checks => checks.some(check => check.bucket === 'pass'))
 const Rules = z.array(z.object({ type: z.string(), parameters: z.object({
   allowed_merge_methods: z.array(z.string()).optional(),
+  required_approving_review_count: z.number().int().nonnegative().optional(),
 }).optional() }))
 const RepoMethods = z.object({ allow_merge_commit: z.boolean(), allow_squash_merge: z.boolean(), allow_rebase_merge: z.boolean() })
 
@@ -70,11 +71,9 @@ export async function verifyTaskMerge(input: {
     if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) decisive.set(review.user.login.toLowerCase(), review)
   }
   if ([...decisive.values()].some(review => review.state === 'CHANGES_REQUESTED')) return { refusal: 'a reviewer has unresolved changes requested' }
-  if (data.reviewDecision === 'APPROVED') {
-    const approvals = [...decisive.values()].filter(review => review.state === 'APPROVED')
-    if (!approvals.length || approvals.some(review => review.commit_id !== data.headRefOid)) {
-      return { refusal: 'required approvals could not be verified on the current head' }
-    }
+  const approvals = [...decisive.values()].filter(review => review.state === 'APPROVED')
+  if (approvals.some(review => review.commit_id !== data.headRefOid)) {
+    return { refusal: 'required approvals could not be verified on the current head' }
   }
   if (!Checks.safeParse(await readJson(['pr', 'checks', ...target, '--json', 'bucket'])).success) {
     return { refusal: 'CI checks are missing or not all green' }
@@ -88,6 +87,9 @@ export async function verifyTaskMerge(input: {
   if (!methods.success || !rules.success || rules.data.some(rule => rule.type === 'merge_queue')) {
     return { refusal: 'GitHub did not verify an allowed direct merge method' }
   }
+  const requiredApprovals = Math.max(data.reviewDecision === 'APPROVED' ? 1 : 0, ...rules.data
+    .filter(rule => rule.type === 'pull_request').map(rule => rule.parameters?.required_approving_review_count ?? 0))
+  if (approvals.length < requiredApprovals) return { refusal: 'required approvals could not be verified on the current head' }
   const permitted = {
     merge: methods.data.allow_merge_commit && !rules.data.some(rule => rule.type === 'required_linear_history'),
     squash: methods.data.allow_squash_merge, rebase: methods.data.allow_rebase_merge,

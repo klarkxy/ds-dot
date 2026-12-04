@@ -85,6 +85,7 @@ function load(settings: { current: DotSettings; segment?: Seg; notes?: string; c
       },
       currentAgreementsBlock: () => settings.notes ?? '',
       currentCognitionBlock: () => settings.cognition ?? '',
+      readGithub: async (args: string, signal?: AbortSignal) => JSON.stringify({ args, hasSignal: signal instanceof AbortSignal }),
       homeDir: guardHome,
       readRoots: () => guardRoots,
       capabilityGate: async () => undefined,
@@ -128,11 +129,11 @@ describe('dot tools', () => {
   it('keeps the private reflection preset to read-only lookups and one restricted submission', () => {
     expect(loadReflection().map(tool => tool.name).sort()).toEqual([TOOL.searchHistory, TOOL.readHistory, REFLECTION_COGNITION_TOOL, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL].sort())
   })
-  it('compiles every dot tool definition through defineTool and keeps 20 dot_* plus show_view', () => {
+  it('compiles every dot tool definition through defineTool and keeps 21 dot_* plus show_view', () => {
     const names = load().map(tool => tool.name)
     expect([...names].sort()).toEqual([...Object.values(TOOL), 'show_view'].sort())
-    expect(names).toHaveLength(21)
-    expect(new Set(names).size).toBe(21)
+    expect(names).toHaveLength(22)
+    expect(new Set(names).size).toBe(22)
   })
 
   it('denies credential-like paths, symlinks, bare credential dirs, and malformed arguments on inherited exact-path file tools', async () => {
@@ -242,7 +243,7 @@ describe('dot tools', () => {
     // dot_workspace is NOT read-only: create mutates state.
     // dot_agreement / dot_cognition are NOT read-only: they mutate knowledge.
     // show_view is read-only so the no-approval dot policy runs it directly.
-    expect(readOnly).toEqual([TOOL.listModels, TOOL.overview, TOOL.read, TOOL.readHistory, TOOL.searchHistory, TOOL.watchdog, 'show_view'].sort())
+    expect(readOnly).toEqual([TOOL.github, TOOL.listModels, TOOL.overview, TOOL.read, TOOL.readHistory, TOOL.searchHistory, TOOL.watchdog, 'show_view'].sort())
   })
 
   it('registers the merged tools, not the old split ones', () => {
@@ -334,6 +335,16 @@ describe('dot tools', () => {
         expect(field).not.toHaveProperty('items')
       }
     }
+  })
+
+  it('registers dot_github as a read-only Dorothy tool and forwards the argv and signal', async () => {
+    const github = load().find(row => row.name === TOOL.github) as {
+      hostEffect: string
+      execute(args: unknown, ctx: { signal: AbortSignal }): Promise<string>
+    }
+    const args = '["api","user"]'
+    expect(github.hostEffect).toBe('read-only')
+    expect(JSON.parse(await github.execute({ args }, { signal: new AbortController().signal }))).toEqual({ args, hasSignal: true })
   })
 
   it('accepts JSON-encoded settings values and reports malformed JSON', async () => {

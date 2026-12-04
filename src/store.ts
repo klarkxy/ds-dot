@@ -7,7 +7,7 @@ import { COGNITION_HISTORY_MAX, type AgreementEntry, type BoardView, type Cognit
 import { ZERO_USAGE, addUsage } from './context.ts'
 import { applyEvent, createTask, ledgerSummary, markSeen, sortTasks, withPending, type LedgerEvent, type NewTask } from './ledger.ts'
 import { MAX_PAST_SEGMENTS, type PastSegment, type Segment } from './segments.ts'
-import { parseSettings } from './settings.ts'
+import { parseSettings, SELF_MANAGED_FIELDS, SELF_SETTING_APPLIED, SELF_SETTING_SUPERSEDED } from './settings.ts'
 import type { DotCoreSettingsSnapshot } from './core-settings.ts'
 import { isCopyLocale, type CopyLocale } from './i18n/index.ts'
 import { maxEntrySuffix, sameCognitionContent, sameEntries } from './memory.ts'
@@ -695,10 +695,22 @@ export class DotStore {
   }
 
   setSettings(next: DotSettings): Promise<void> {
+    const superseded: Proposal[] = []
+    for (const row of this.proposalRows.values()) {
+      const target = row.target
+      if (row.status !== 'approved' || row.outcome !== SELF_SETTING_APPLIED || target.kind !== 'setting') continue
+      if (!SELF_MANAGED_FIELDS.some(field => field === target.field && this.current[field] !== next[field])) continue
+      const updated = { ...row, outcome: SELF_SETTING_SUPERSEDED }
+      this.proposalRows.set(row.id, updated)
+      superseded.push(updated)
+    }
     this.current = next
     const settings: Record<string, unknown> = { ...next }
     if (this.localePref !== undefined) settings.uiLocale = this.localePref
-    return this.setDot({ settings })
+    if (!superseded.length) return this.setDot({ settings })
+    this.state = { ...this.state, settings }
+    this.changed()
+    return this.commit([...superseded.map(row => this.putStep('proposals', row.id, row)), this.stateStep()])
   }
 
   setUiLocale(locale: CopyLocale): Promise<void> {

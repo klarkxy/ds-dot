@@ -2,7 +2,7 @@ import { DotError, messageOf, type DotService } from './service.ts'
 import { SETTINGS_UPDATE_HEAD, SETTINGS_UPDATE_TRUST_LINE, SETTING_FIELDS, TOOL, type CapabilityGroupView, type DotSettings, type Proposal, type SettingField } from './contracts.ts'
 import { coreSettingsSnapshot } from './core-settings.ts'
 import { type CopyLocale } from './i18n/index.ts'
-import { lockedField, patchSettings } from './settings.ts'
+import { lockedField, patchSettings, SELF_MANAGED_FIELDS, SELF_SETTING_APPLIED as APPLIED, SELF_SETTING_SUPERSEDED } from './settings.ts'
 import { defaultAddress, defaultPersona } from './persona.ts'
 import { agreementsText, normalizeAgreements, splitEntryText } from './memory.ts'
 
@@ -24,8 +24,6 @@ function settingText(field: SettingField | 'unknown', value: unknown): string {
 }
 
 const equal = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right)
-export const SELF_MANAGED_FIELDS = ['scope', 'defaultTaskPreset', 'reflection', 'idleCheckMinutes'] as const satisfies readonly SettingField[]
-const APPLIED = 'setting:self-applied'
 const UNDONE = 'setting:self-undone'
 
 function selfManaged(field: SettingField): boolean {
@@ -35,7 +33,7 @@ function selfManaged(field: SettingField): boolean {
 export function isSelfAppliedSetting(proposal: Proposal): boolean {
   return proposal.target.kind === 'setting' && selfManaged(proposal.target.field)
     && proposal.source === 'dot' && proposal.status === 'approved'
-    && (proposal.outcome === APPLIED || proposal.outcome === UNDONE)
+    && (proposal.outcome === APPLIED || proposal.outcome === UNDONE || proposal.outcome === SELF_SETTING_SUPERSEDED)
 }
 
 export function proposalText(proposal: Proposal): string {
@@ -138,7 +136,7 @@ export class SelfSettings {
   }
 
   async undoNow(proposal: Proposal): Promise<string> {
-    if (proposal.target.kind !== 'setting' || !this.canUndo(proposal)) {
+    if (proposal.target.kind !== 'setting' || this.dot.store.proposal(proposal.id) !== proposal || !this.canUndo(proposal)) {
       throw new DotError('dot/proposal-stale', 'This change can no longer be undone from Proposed changes.')
     }
     const { field } = proposal.target

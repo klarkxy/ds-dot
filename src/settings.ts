@@ -11,6 +11,9 @@ import { CACHE_TTL_MAX_ENTRIES, CACHE_TTL_MAX_MINUTES } from './keepalive.ts'
 import { ADDRESS_MAX_CHARS, PERSONA_MAX_CHARS, defaultAddress, defaultPersona } from './persona.ts'
 
 export const GITHUB_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.][A-Za-z0-9_.-]*$/
+export const SELF_MANAGED_FIELDS = ['scope', 'defaultTaskPreset', 'reflection', 'idleCheckMinutes'] as const satisfies readonly SettingField[]
+export const SELF_SETTING_APPLIED = 'setting:self-applied'
+export const SELF_SETTING_SUPERSEDED = 'setting:self-superseded'
 export const GITHUB_POLL_MAX_REPOS = 50
 export const GITHUB_POLL_MAX_ACTORS = 100
 export const GITHUB_POLL_MAX_ADMISSION_RULES = 200

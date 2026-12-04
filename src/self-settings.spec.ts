@@ -66,6 +66,10 @@ describe('Dorothy self settings', () => {
     await h.store.setSettings({ ...h.store.settings, idleCheckMinutes: 11 })
     await expect(h.self.undoNow(h.store.proposals[0]!)).rejects.toMatchObject({ code: 'dot/proposal-stale' })
     expect(h.store.settings.idleCheckMinutes).toBe(11)
+    await h.store.setSettings({ ...h.store.settings, idleCheckMinutes: 8 })
+    const old = h.store.proposals[0]!
+    expect(h.self.canUndo(old)).toBe(false)
+    await expect(h.self.undoNow(old)).rejects.toMatchObject({ code: 'dot/proposal-stale' })
   })
 
   it('honours locks for proposals, existing requests and the agreements field', async () => {

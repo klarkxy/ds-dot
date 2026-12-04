@@ -791,6 +791,35 @@ describe('ChatPanel activity and notice cards', () => {
     }
   })
 
+  it('refreshes the open task settings when Dorothy applies a change', async () => {
+    vi.useFakeTimers()
+    const root = createRoot(document.getElementById('root')!)
+    try {
+      const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
+      let idleCheckMinutes = 10
+      const api: ChatApi = {
+        ...makeApi(snapshot),
+        settings: async () => ({ ...DEFAULT_SETTINGS, idleCheckMinutes }),
+        proposals: async () => idleCheckMinutes === 10 ? [] : [{
+          id: 'setting-live', target: { kind: 'setting', field: 'idleCheckMinutes' }, before: 10, after: 25,
+          source: 'dot', status: 'approved', reason: 'less noise', createdAt: 1, undoable: true,
+        }],
+      }
+      await act(async () => root.render(<ChatPanel locale="zh" api={api} onOpenSession={() => {}} />))
+      await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="设置"]')!.click())
+      await act(async () => document.querySelector<HTMLButtonElement>('button[data-nav="dispatch"]')!.click())
+      const input = () => document.querySelector<HTMLInputElement>('.dsh-dot-idle-input')!
+      expect(input().value).toBe('10')
+
+      idleCheckMinutes = 25
+      await act(async () => vi.advanceTimersByTime(5000))
+      expect(input().value).toBe('25')
+    } finally {
+      await act(async () => root.unmount())
+      vi.useRealTimers()
+    }
+  })
+
   it('opens the settings drawer with vertical navigation, conditional proposals, header status, and close controls', async () => {
     const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
     const base = makeApi(snapshot)

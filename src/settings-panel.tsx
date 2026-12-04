@@ -276,12 +276,22 @@ export function useProposals(
   onDecidedRef.current = onDecided
   const onCountRef = useRef(onCountChange)
   onCountRef.current = onCountChange
+  const appliedSignature = useRef('')
 
   useEffect(() => {
     if (!enabled) return
     const life = new AbortController()
     const load = () => api.proposals(life.signal).then(
-      next => { setRows(next); setLoaded(true); onCountRef.current?.(next.filter(isPendingProposal).length); setError('') },
+      next => {
+        if (life.signal.aborted) return
+        setRows(next)
+        setLoaded(true)
+        onCountRef.current?.(next.filter(isPendingProposal).length)
+        setError('')
+        const signature = JSON.stringify(next.filter(row => row.status === 'approved').map(row => [row.id, row.undoable === true]))
+        if (signature !== (appliedSignature.current || '[]')) onDecidedRef.current?.()
+        appliedSignature.current = signature
+      },
       failure => { if (!life.signal.aborted) { setLoaded(true); setError(failure instanceof Error ? failure.message : String(failure)) } },
     )
     void load()

@@ -123,7 +123,7 @@ export function taskPushRemote(toolName: string, raw: string | undefined, branch
   const match = /^git[ \t]+push[ \t]+(?:--set-upstream[ \t]+|-u[ \t]+)?([a-zA-Z0-9][a-zA-Z0-9._-]*)[ \t]+([^ \t]+)$/.exec(command)
   if (!match) return undefined
   const ref = `refs/heads/${branch}`
-  return [branch, ref, `${ref}:${ref}`, `HEAD:${ref}`].includes(match[2]!) ? match[1] : undefined
+  return [`${ref}:${ref}`, `HEAD:${ref}`].includes(match[2]!) ? match[1] : undefined
 }
 const SHELL_TOKEN = String.raw`\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|\S+`
 const NON_FLAG_VALUE = String.raw`\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|[^-\s]\S*`

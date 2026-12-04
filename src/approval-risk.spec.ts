@@ -9,11 +9,12 @@ describe('approval risk', () => {
     const assess = (command: string, ownWorktree = true) => assessApprovalRisk({
       toolName: 'bash', arguments: JSON.stringify({ command }), ownWorktree, pushBranch: branch,
     })
-    expect(assess(`git push -u origin ${branch}`)).toEqual({ forced: false, reasons: [], cautions: ['publish'] })
+    expect(assess(`git push -u origin refs/heads/${branch}:refs/heads/${branch}`)).toEqual({ forced: false, reasons: [], cautions: ['publish'] })
     expect(assess(`git push origin HEAD:refs/heads/${branch}`).cautions).toContain('publish')
     expect(assess(`git push origin ${branch}`, false).reasons).toContain('publish')
     for (const command of [
       'git push origin main', 'git push origin protected', 'git push origin', 'git push --all origin',
+      `git push origin ${branch}`, `git push origin refs/heads/${branch}`,
       ...['-f', '--force', '--force-with-lease'].map(flag => `git push ${flag} origin ${branch}`),
       `git push origin +${branch}`, `git push origin ${branch}; npm publish`,
     ]) expect(assess(command).reasons, command).toContain('publish')

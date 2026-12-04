@@ -94,7 +94,7 @@ describe('renderBrief', () => {
     expect(text).toContain('Uncommitted changes in the original checkout are not present here; install dependencies if needed.')
     expect(text).toContain('never change git config, remotes, or any branch other than your task branch')
     expect(text).toContain('Commit on your task branch only when the work order requires it (for example a merge or PR delivery); otherwise leave your changes uncommitted — Dorothy commits the accepted delivery.')
-    expect(text).toContain('git push origin dot/task-c-1 after verifying the remote), then open a PR and report its URL. Reply to review on that PR')
+    expect(text).toContain('git push origin HEAD:refs/heads/dot/task-c-1 after verifying the remote), then open a PR and report its URL. Reply to review on that PR')
     expect(text).not.toContain('Do not commit, push or switch branches')
     expect(renderBrief({ changeId: 'c-1', title: 'Ship', input, run: run() })).not.toContain('Isolation:')
   })

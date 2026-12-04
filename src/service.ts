@@ -3884,11 +3884,11 @@ export class DotService {
       if (overrides === null || overrides.length > 1) return undefined
       const cwd = overrides[0] ?? baseCwd
       if (!cwd) return undefined
-      const root = realpathSync(isolation.worktree)
+      const worktreeRoot = realpathSync(isolation.worktree)
       const actualCwd = realpathSync(cwd)
-      if (!isSameOrChildPath(root, actualCwd)) return undefined
+      if (!isSameOrChildPath(worktreeRoot, actualCwd)) return undefined
       const topLevel = await this.git()(['rev-parse', '--show-toplevel'], actualCwd)
-      if (canonicalPath(realpathSync(topLevel)) !== canonicalPath(root)) return undefined
+      if (canonicalPath(realpathSync(topLevel)) !== canonicalPath(worktreeRoot)) return undefined
       const [urls, ref, tags] = await Promise.all([
         this.git()(['remote', 'get-url', '--push', '--all', remote], actualCwd),
         this.git()(['symbolic-ref', 'HEAD'], actualCwd),

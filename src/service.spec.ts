@@ -3084,7 +3084,8 @@ describe('DotService.relayRequest', () => {
           const run = h.store.work.listRuns().find(row => row.changeId === task.id)
           expect(run?.sessionId).toBeTruthy()
           await h.service.manageTask({ action: 'cancel', task_id: task.id })
-          expect(h.calls).toContain(`cancel-wait ${run!.sessionId}`)
+          expect(h.calls).toContain(`stop-activity ${run!.sessionId}`)
+          expect(h.store.work.run(run!.id)?.phase).toBe('stopped')
         } else if (scenario === 'paused') {
           await expect(dispatch).rejects.toThrow('open task')
           expect(read).not.toHaveBeenCalled()

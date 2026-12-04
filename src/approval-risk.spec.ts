@@ -50,6 +50,17 @@ describe('approval risk', () => {
     }).reasons).toContain('publish')
   })
 
+  it.each(['-Rowner/repo', "-R'owner/repo'"])('forces PR merges with an attached repo flag (%s)', flag => {
+    const argumentsJson = JSON.stringify({ command: `gh pr ${flag} merge 1` })
+    expect(assessApprovalRisk({ toolName: 'bash', arguments: argumentsJson }).reasons).toContain('publish')
+  })
+
+  it.each(['create', 'comment 1'])('does not flag gh pr %s as publishing', action => {
+    const argumentsJson = JSON.stringify({ command: `gh pr -Rowner/repo ${action}` })
+    const risk = assessApprovalRisk({ toolName: 'bash', arguments: argumentsJson })
+    expect([...risk.reasons, ...risk.cautions]).not.toContain('publish')
+  })
+
   it('leaves a routine command to the model', () => {
     expect(assessApprovalRisk({ toolName: 'pwsh', arguments: '{"command":"echo hi"}' })).toEqual({ forced: false, reasons: [], cautions: [] })
   })

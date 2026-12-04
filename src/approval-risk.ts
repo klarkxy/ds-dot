@@ -137,7 +137,7 @@ const SHELL_TOKEN = String.raw`\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|\
 const NON_FLAG_VALUE = String.raw`\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|[^-\s]\S*`
 const GIT_OTHER_FLAG = String.raw`--[A-Za-z0-9-]+(?:=(?:${SHELL_TOKEN})|\s+(?!reset\b|clean\b)(?:${NON_FLAG_VALUE}))?|-[A-BD-Za-z0-9][A-Za-z0-9-]*(?:=(?:${SHELL_TOKEN})|\s+(?!reset\b|clean\b)(?:${NON_FLAG_VALUE}))?`
 const GIT_PUSH = new RegExp(String.raw`\bgit(?:\s+(?:-[Cc]\s*(?:${SHELL_TOKEN})|${GIT_OTHER_FLAG}))*\s+push\b`, 'i')
-const GH_FLAG = String.raw`--?[A-Za-z0-9-]+(?:=(?:${SHELL_TOKEN})|\s+(?!release\b|pr\b|api\b|merge\b)(?:${NON_FLAG_VALUE}))?`
+const GH_FLAG = String.raw`(?:--?[A-Za-z0-9-]+(?:=(?:${SHELL_TOKEN})|\s+(?!release\b|pr\b|api\b|merge\b)(?:${NON_FLAG_VALUE}))?|-[A-Za-z0-9](?:${SHELL_TOKEN}))`
 const GH_PUBLISH = new RegExp(String.raw`\bgh(?:\s+${GH_FLAG})*\s+(?:release\b|pr(?:\s+${GH_FLAG})*\s+merge\b|api\b[^\r\n]*(?:\bpulls/\d+/merge\b|\b(?:mergePullRequest|enablePullRequestAutoMerge)\b))`, 'i')
 
 function publishes(text: string): boolean {

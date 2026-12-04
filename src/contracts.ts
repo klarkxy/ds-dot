@@ -38,6 +38,7 @@ export const TOOL = {
   overview: 'dot_overview',
   read: 'dot_read',
   workspace: 'dot_workspace',
+  github: 'dot_github',
   task: 'dot_task',
   listModels: 'dot_list_models',
   sendToSession: 'dot_send',

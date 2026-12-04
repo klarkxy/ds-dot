@@ -394,6 +394,27 @@ describe('gh transport cache and probe invalidation', () => {
     }
   }
 
+  it('reuses the resolved binary per configured path without a polling probe', async () => {
+    let ghPath = 'gh'
+    const calls: string[] = []
+    const poller = new GithubPoller({
+      settings: () => ({ enabled: false, repos: [], webhookRepos: [], ghPath, intervalSec: 120, streams, ignoredActors: [] }),
+      cursorStore: new GithubPollCursorStore(undefined), adapter: {} as GithubPollSourceAdapter,
+      links: () => [], putLink: async () => {}, changes: () => new Map(), runs: () => [],
+      cliFactory: settings => new GhCli({ ghPath: settings.ghPath, platform: 'win32', fileExists: () => false, exec: async (bin, args) => {
+        calls.push(bin)
+        expect(args).toEqual(['api', '--method', 'GET', 'user'])
+        if (bin === 'gh') throw Object.assign(new Error('missing executable'), { code: 'ENOENT' })
+        return { stdout: '[]', stderr: '' }
+      } }),
+    })
+    for (const path of ['gh', 'gh', 'another-gh', 'gh']) {
+      ghPath = path
+      expect(await poller.readGithub('["api","user"]')).toMatch(/<dot-inbox-untrusted-/)
+    }
+    expect(calls).toEqual(['gh', 'gh.exe', 'gh.exe', 'another-gh', 'gh.exe'])
+  })
+
   function okTransport(calls: string[][], shouldFailStream?: () => boolean): ExecFileRunner {
     return async (_bin, args) => {
       calls.push([...args])
@@ -418,6 +439,10 @@ describe('gh transport cache and probe invalidation', () => {
       await enablePolling(h)
       expect(await h.service.pollGithubNow()).toEqual({ ok: true, events: 0 })
       expect(probeCounts(calls)).toEqual({ version: 1, auth: 1, rateLimit: 1 })
+
+      const beforeRead = calls.length
+      expect(await h.service.readGithub('["api","user"]')).toMatch(/<dot-inbox-untrusted-/)
+      expect(calls.slice(beforeRead)).toEqual([['api', '--method', 'GET', 'user']])
 
       now += 120_000
       expect(await h.service.pollGithubNow()).toEqual({ ok: true, events: 0 })

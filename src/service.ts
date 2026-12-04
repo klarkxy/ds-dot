@@ -4007,6 +4007,10 @@ export class DotService {
     return this.githubPoller.testConnection(override)
   }
 
+  readGithub(args: string | undefined, signal?: AbortSignal): Promise<string> {
+    return this.githubPoller.readGithub(args, signal)
+  }
+
   recordGithubEcho(repo: string, id: string, kind: 'issue_comment' | 'review_comment' | 'review'): Promise<void> {
     return this.githubPollCursorStore.recordEcho(repo, { id, kind, sentAt: this.now() }, this.now())
   }

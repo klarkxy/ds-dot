@@ -1,5 +1,6 @@
 import { constants } from 'node:fs'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { basename, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { dotGlobPatternRefusal, dotReadRefusal, expandHome, OUTSIDE_READ_REFUSAL, UNRESOLVABLE_READ_REFUSAL } from './read-guard.ts'
@@ -17,18 +18,20 @@ const MAX_SEARCH_FILES = 512
 const MAX_PATTERN_CHARS = 512
 const MAX_PREVIEW_CHARS = 500
 const EXCLUDED_DIRS = new Set(['.git', '.svn', '.hg', '.bzr', '.jj', '.sl'])
+const GLOB_MATCHER = createRequire(import.meta.url).resolve('picomatch')
 
 // Keep model-supplied matchers off the host event loop, including pathological regexes.
 const MATCH_WORKER = `
   const { parentPort, workerData } = require('node:worker_threads')
-  const { basename, posix } = require('node:path')
-  const { filter, paths, pattern, bodies, limit, previewChars } = workerData
+  const { basename } = require('node:path')
+  const { filter, globMatcher, paths, pattern, bodies, limit, previewChars } = workerData
   try {
     const matches = []
     if (paths) {
       const matchBase = filter && !filter.includes('/')
+      const match = filter && require(globMatcher)(filter, { dot: true, nonegate: true })
       for (let i = 0; i < paths.length; i++) {
-        if (!filter || posix.matchesGlob(matchBase ? basename(paths[i]) : paths[i], filter)) matches.push(i)
+        if (!match || match(matchBase ? basename(paths[i]) : paths[i])) matches.push(i)
         if (matches.length === limit) break
       }
     } else {
@@ -176,7 +179,7 @@ export async function readSearch(tool: ReadSearchTool, args: unknown, baseDir: s
   const { root, scope, pattern, filter } = searchInput(tool, args, baseDir, roots)
   const { files, truncated } = await searchFiles(root, scope, active)
   const paths = files.map(file => relative(root, file).split(sep).join('/') || basename(file))
-  const selected = await runMatcher<number[]>({ filter, paths, limit: tool === 'glob' ? MAX_RESULTS + 1 : MAX_SEARCH_FILES + 1 }, active)
+  const selected = await runMatcher<number[]>({ filter, globMatcher: GLOB_MATCHER, paths, limit: tool === 'glob' ? MAX_RESULTS + 1 : MAX_SEARCH_FILES + 1 }, active)
   if (tool === 'glob') {
     return boundedResult(selected.flatMap(i => {
       const file = files[i]!

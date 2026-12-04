@@ -41,6 +41,21 @@ describe('Dorothy read-only search', () => {
     expect(result).toBe(JSON.stringify(join(workspace, 'src', 'public.txt')))
   })
 
+  it('matches safe files in hidden directories without surfacing hidden credentials', async () => {
+    const workflows = join(workspace, '.github', 'workflows')
+    mkdirSync(workflows, { recursive: true })
+    const config = join(workflows, 'ci.yml')
+    writeFileSync(config, 'public workflow fixture\n')
+    writeFileSync(join(workflows, '.env'), 'excluded fixture\n')
+    await expect(readSearch('glob', { path: workspace, pattern: '**/*.yml' }, home, roots)).resolves.toBe(JSON.stringify(config))
+    const broad = await readSearch('glob', { path: workspace, pattern: '**/*' }, home, roots)
+    expect(broad).toContain(JSON.stringify(config))
+    expect(broad).not.toContain('.env')
+    await expect(readSearch('grep', { path: workspace, pattern: 'fixture', include: '**/*.yml' }, home, roots)).resolves.toBe(
+      `${JSON.stringify(config)}:1: public workflow fixture`,
+    )
+  })
+
   it('searches all safe files when grep.include is omitted without reading credential paths', async () => {
     const result = await readSearch('grep', { path: workspace, pattern: 'public f[i]xture' }, home, roots)
     expect(result).toBe(`${JSON.stringify(join(workspace, 'src', 'public.txt'))}:2: public fixture`)

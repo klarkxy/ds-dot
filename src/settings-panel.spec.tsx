@@ -94,7 +94,7 @@ describe('routine check setting', () => {
     expect(lockRows.map(row => row.textContent)).toEqual([
       'Model', 'Background reflection', 'Scope', 'Approvals', 'Questions', 'Task permissions', 'Available models',
       'Routine check interval', 'Tool access', 'What she calls you', 'Voice & personality', 'Agreements',
-      'Task preset', 'Stall detection', 'Review model',
+      'Task preset', 'Stall detection', 'Review model', 'MCP servers',
     ])
     const lock = lockRows.find(row => row.textContent?.includes('Routine check interval'))!
     expect(lock).toBeDefined()

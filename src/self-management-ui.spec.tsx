@@ -25,6 +25,28 @@ function changeValue(element: HTMLElement, value: string): void {
 }
 
 describe('Dorothy self-management controls', () => {
+  it('renders an applied setting with Undo rather than approval actions', async () => {
+    const undoProposal = vi.fn(async () => 'Restored')
+    const decideProposal = vi.fn()
+    const root = createRoot(document.getElementById('root')!)
+    const api = {
+      models: async () => ({}),
+      settings: async () => DEFAULT_SETTINGS,
+      proposals: async () => [{
+        id: 'setting-1', source: 'dot', status: 'approved', undoable: true,
+        target: { kind: 'setting', field: 'scope' }, before: 'tracked', after: 'all', reason: 'less noise', createdAt: 1,
+      }],
+      decideProposal, undoProposal,
+    }
+    await act(async () => root.render(<SettingsPanel locale="en" api={api as never} section="proposals" settings={DEFAULT_SETTINGS} />))
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('.dsh-dot-proposal button')]
+    expect(buttons.map(button => button.textContent)).toEqual(['Undo'])
+    await act(async () => buttons[0]!.click())
+    expect(undoProposal).toHaveBeenCalledWith('setting-1')
+    expect(decideProposal).not.toHaveBeenCalled()
+    await act(async () => root.unmount())
+  })
+
   it('locks a setting, renders readable proposal chips, switches segmented choices, and filters task models', async () => {
     const decisions: Array<{ id: string; allow: boolean }> = []
     let current: DotSettings = { ...DEFAULT_SETTINGS }

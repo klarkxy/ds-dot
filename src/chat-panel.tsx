@@ -29,7 +29,7 @@ import { TrajectoryPanel, type TrajectoryApi } from './trajectory-panel.tsx'
 import type { BoardView, ChatItem, ChatSnapshot, DotSettings, RecipeBoardRow, RolloverReason, SelfStatusView } from './contracts.ts'
 import type { ChatImage } from './chat-images.ts'
 import { humanBytes, type ChatFileReceipt } from './chat-files.ts'
-import { pendingProposalCount, SettingsPanel, useProposals, type SaveNotice, type SettingsApi } from './settings-panel.tsx'
+import { isPendingProposal, SettingsPanel, useProposals, type SaveNotice, type SettingsApi } from './settings-panel.tsx'
 import { ProposalDiff } from './proposal-diff.tsx'
 import type { RenderFactorySlot } from '@klarkxy/dsh-plugin-kit/model-picker'
 import { cardCopy, fillText, formatDuration, formatTokens, formatWhen, intlLocale, t, toolLabel, type CopyLocale, type TextKey } from './ui-copy.ts'
@@ -250,7 +250,7 @@ function WorkDrawer({ locale, api, tab, wide, settings, trajectoryRev, running, 
     if (scrollerRef.current) scrollerRef.current.scrollTop = 0
   }, [tab])
 
-  const proposalItems: readonly DrawerNavItem[] = !isTasks && (proposalCount > 0 || proposalState.rows.length > 0 || tab === 'proposals') ? [
+  const proposalItems: readonly DrawerNavItem[] = !isTasks && (proposalState.rows.length > 0 || proposalCount > 0 || tab === 'proposals') ? [
     { value: 'proposals', label: t(locale, 'tabProposals'), title: t(locale, 'tabProposals'), icon: <IconEditOutlineRegular size={15} />, badge: proposalCount },
   ] : []
   const configItems: readonly DrawerNavItem[] = isTasks ? [] : [
@@ -581,7 +581,7 @@ export function ChatPanel({ locale, api, Card, onOpenSession, renderFactorySlot 
   useEffect(() => {
     if (!proposalPollEnabled) return
     const life = new AbortController()
-    const load = () => api.proposals(life.signal).then(rows => { if (!life.signal.aborted) setProposalCount(pendingProposalCount(rows)) }, () => {})
+    const load = () => api.proposals(life.signal).then(rows => { if (!life.signal.aborted) setProposalCount(rows.filter(isPendingProposal).length) }, () => {})
     void load()
     const timer = setInterval(load, 5000)
     return () => { life.abort(); clearInterval(timer) }

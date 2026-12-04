@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { INBOX_FENCE_PREFIX } from '../contracts.ts'
+import type { TaskMerge } from '../approval-risk.ts'
 
 const SHA = /^[a-f0-9]{40}$/
 const Login = z.object({ login: z.string().min(1) })
@@ -10,7 +11,7 @@ const Pull = z.object({
   mergeStateStatus: z.literal('CLEAN'),
   headRefName: z.string(),
   headRefOid: z.string().regex(SHA),
-  baseRefName: z.string().min(1),
+  baseRefName: z.string().regex(/^[A-Za-z0-9_./-]+$/),
   headRepositoryOwner: Login,
   headRepository: z.object({ name: z.string() }),
   reviewDecision: z.enum(['APPROVED', '']),
@@ -23,6 +24,10 @@ const Reviews = z.array(z.object({
   commit_id: z.string().regex(SHA).nullable(),
 })).max(99)
 const Checks = z.array(z.object({ bucket: z.literal('pass') })).min(1)
+const Rules = z.array(z.object({ type: z.string(), parameters: z.object({
+  allowed_merge_methods: z.array(z.string()).optional(),
+}).optional() }))
+const RepoMethods = z.object({ allow_merge_commit: z.boolean(), allow_squash_merge: z.boolean(), allow_rebase_merge: z.boolean() })
 
 export function githubJson(value: string): unknown {
   const lines = value.split('\n')
@@ -37,7 +42,7 @@ export async function verifyTaskMerge(input: {
   branch: string
   lineLimit: number
   read: (args: string[]) => Promise<string>
-}): Promise<{ head: string; base: string } | { refusal: string }> {
+}): Promise<{ head: string; base: string; method: TaskMerge['method'] } | { refusal: string }> {
   const { repo, number, branch, lineLimit, read } = input
   const target = [String(number), '--repo', repo]
   const readJson = async (args: string[]) => githubJson(await read(args))
@@ -69,9 +74,24 @@ export async function verifyTaskMerge(input: {
   if (!Checks.safeParse(await readJson(['pr', 'checks', ...target, '--json', 'bucket'])).success) {
     return { refusal: 'CI checks are missing or not all green' }
   }
+  const [repoResult, ruleResult] = await Promise.all([
+    readJson(['api', `repos/${repo}`]),
+    readJson(['api', `repos/${repo}/rules/branches/${encodeURIComponent(data.baseRefName)}`]),
+  ])
+  const methods = RepoMethods.safeParse(repoResult)
+  const rules = Rules.safeParse(ruleResult)
+  if (!methods.success || !rules.success || rules.data.some(rule => rule.type === 'merge_queue')) {
+    return { refusal: 'GitHub did not verify an allowed direct merge method' }
+  }
+  const permitted = {
+    merge: methods.data.allow_merge_commit, squash: methods.data.allow_squash_merge, rebase: methods.data.allow_rebase_merge,
+  }
+  const method = (['squash', 'merge', 'rebase'] as const).find(method => permitted[method]
+    && rules.data.every(rule => rule.type !== 'pull_request' || rule.parameters?.allowed_merge_methods?.includes(method) === true))
+  if (!method) return { refusal: 'GitHub did not verify an allowed direct merge method' }
   const current = z.object({ headRefOid: z.literal(data.headRefOid), baseRefName: z.literal(data.baseRefName), state: z.literal('OPEN'), isDraft: z.literal(false), mergeStateStatus: z.literal('CLEAN'), reviewDecision: z.literal(data.reviewDecision) })
   if (!current.safeParse(await readJson(['pr', 'view', ...target, '--json', 'headRefOid,baseRefName,state,isDraft,mergeStateStatus,reviewDecision'])).success) {
     return { refusal: 'the PR changed during verification' }
   }
-  return { head: data.headRefOid, base: data.baseRefName }
+  return { head: data.headRefOid, base: data.baseRefName, method }
 }

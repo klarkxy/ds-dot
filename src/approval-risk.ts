@@ -15,10 +15,11 @@ export interface TaskMerge {
   readonly repo: string
   readonly number: number
   readonly head: string
+  readonly method: 'merge' | 'squash' | 'rebase'
 }
 
 export function taskMergeCommand(merge: TaskMerge): string {
-  return `gh pr merge ${merge.number} --repo ${merge.repo} --match-head-commit ${merge.head} --squash`
+  return `gh pr merge ${merge.number} --repo ${merge.repo} --match-head-commit ${merge.head} --${merge.method}`
 }
 
 export type ApprovalRiskCode =

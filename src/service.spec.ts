@@ -3066,7 +3066,10 @@ describe('DotService.relayRequest', () => {
         const read = vi.spyOn(h.service, 'readGithub').mockImplementation(async raw => {
           const args = JSON.parse(raw!) as string[]
           const value = args[0] === 'api'
-            ? args[1] === 'user' ? { login: 'dot' } : [{ user: { login: 'reviewer' }, state: 'APPROVED', commit_id: scenario === 'stale approval' ? 'b'.repeat(40) : head }]
+            ? args[1] === 'user' ? { login: 'dot' }
+              : args[1]?.includes('/rules/branches/') ? [{ type: 'pull_request', parameters: { allowed_merge_methods: ['merge'] } }]
+              : args[1] === 'repos/acme/widgets' ? { allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true }
+              : [{ user: { login: 'reviewer' }, state: 'APPROVED', commit_id: scenario === 'stale approval' ? 'b'.repeat(40) : head }]
             : args[1] === 'checks' ? scenario === 'missing checks' ? [] : [{ bucket: scenario === 'failed checks' ? 'fail' : 'pass' }]
             : args.at(-1)?.startsWith('headRefOid,')
               ? { ...pr, headRefOid: scenario === 'changed head' ? 'b'.repeat(40) : head, baseRefName: scenario === 'changed base' ? 'main' : 'dev' }
@@ -3076,7 +3079,7 @@ describe('DotService.relayRequest', () => {
         const dispatch = h.service.manageTask({ action: 'merge', task_id: task.id, ref })
         if (scenario === 'ready') {
           await expect(dispatch).resolves.toMatch(/^started /)
-          expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo acme/widgets --match-head-commit ${head} --squash`)
+          expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo acme/widgets --match-head-commit ${head} --merge`)
         } else {
           await expect(dispatch).rejects.toThrow('Merge not dispatched:')
           expect(h.calls.some(call => call.startsWith('create ') || call.startsWith('prompt '))).toBe(false)

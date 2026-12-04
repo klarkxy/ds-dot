@@ -4054,7 +4054,7 @@ export class DotService {
       || current.currentInputRef !== change.currentInputRef || current.control !== change.control) {
       throw new DotError('dot/invalid', 'Merge not dispatched: the task or PR link changed during verification.')
     }
-    const merge = { repo, number, head: evidence.head }
+    const merge = { repo, number, head: evidence.head, method: evidence.method }
     return this.startWorkSession({
       title: `Merge ${repo}#${number}`,
       cwd: isolation.worktree, access: 'write',

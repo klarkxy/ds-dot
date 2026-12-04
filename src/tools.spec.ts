@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { SHOW_VIEW_MIXED_SUMMARY, showViewSharesStep } from './card-step.ts'
 import { apply, TASK_ACTIONS } from './tools.ts'
 import { OUTSIDE_READ_REFUSAL } from './read-guard.ts'
+import { localReadShell, READ_SHELL_TOOL } from './read-shell.ts'
 import { ArenaQueryError } from './arena-models.ts'
 import { DotError } from './service.ts'
 import { formatTaskModels } from './task-models.ts'
@@ -124,6 +125,7 @@ function loadReflection() {
 }
 
 const allSchemas = () => [...load(), ...loadReflection()]
+const inspectionTools = localReadShell.availability().available ? [READ_SHELL_TOOL] : []
 
 describe('dot tools', () => {
   it('keeps the private reflection preset to read-only lookups and one restricted submission', () => {
@@ -131,9 +133,9 @@ describe('dot tools', () => {
   })
   it('compiles every dot tool definition through defineTool and keeps the scoped search tools', () => {
     const names = load().map(tool => tool.name)
-    expect([...names].sort()).toEqual([...Object.values(TOOL), 'show_view', 'glob', 'grep'].sort())
-    expect(names).toHaveLength(24)
-    expect(new Set(names).size).toBe(24)
+    expect([...names].sort()).toEqual([...Object.values(TOOL), 'show_view', 'glob', 'grep', ...inspectionTools].sort())
+    expect(names).toHaveLength(24 + inspectionTools.length)
+    expect(new Set(names).size).toBe(24 + inspectionTools.length)
   })
 
   it('denies credential-like paths, symlinks, bare credential dirs, and malformed arguments on inherited exact-path file tools', async () => {
@@ -239,7 +241,7 @@ describe('dot tools', () => {
     // dot_workspace is NOT read-only: create mutates state.
     // dot_agreement / dot_cognition are NOT read-only: they mutate knowledge.
     // show_view is read-only so the no-approval dot policy runs it directly.
-    expect(readOnly).toEqual([TOOL.github, TOOL.listModels, TOOL.overview, TOOL.read, TOOL.readHistory, TOOL.searchHistory, TOOL.watchdog, 'show_view', 'glob', 'grep'].sort())
+    expect(readOnly).toEqual([TOOL.github, TOOL.listModels, TOOL.overview, TOOL.read, TOOL.readHistory, TOOL.searchHistory, TOOL.watchdog, 'show_view', 'glob', 'grep', ...inspectionTools].sort())
   })
 
   it('registers the merged tools, not the old split ones', () => {

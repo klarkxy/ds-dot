@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { describe, expect, it, vi } from 'vitest'
 import type { Timer } from './batcher.ts'
 import type { RawEvent } from './chat.ts'
-import { DEFAULT_SETTINGS, PRESET_ID, REMINDER_HEAD, type DotContextView, type DotSettings } from './contracts.ts'
+import { DEFAULT_SETTINGS, PRESET_ID, RECIPE_HISTORY_MAX, REMINDER_HEAD, type DotContextView, type DotSettings } from './contracts.ts'
 import { bindHost, FULL_ACCESS, type DotHost, type SessionRow, type WorkspaceRow } from './host.ts'
 import { DotService, HOME_TITLE } from './service.ts'
 import { CHAT_FILE_RECEIPT_TTL_MS } from './chat-files.ts'
@@ -6632,6 +6632,23 @@ describe('recipe proposals', () => {
     expect(h.store.recipe(recipe.id)).toMatchObject({ revision: 3, goal: 'new goal' })
     await h.service.manageRecipe({ action: 'restore', recipe: recipe.id, revision: 2, reason: 'undo revision 3' })
     expect(h.store.recipe(recipe.id)).toMatchObject({ revision: 4, goal: 'weekly report v2' })
+    await h.service.dispose()
+  })
+
+  it('omits the diff base for a decided proposal once its revision leaves history', async () => {
+    const h = setup()
+    const recipe = await regressed(h)
+    await h.service.reflectionRecipePropose({ recipe: recipe.id, action: 'revise', goal: 'monthly report', reason: 'cadence changed' })
+    const proposal = h.store.pendingProposals[0]!
+    const view = () => h.service.proposalViews(true).find(row => row.id === proposal.id)
+    expect(view()?.recipe?.base?.goal).toBe('weekly report v2')
+    await h.service.manageRecipe({ action: 'decide', proposal_id: proposal.id, allow: true })
+    expect(view()?.recipe?.base?.goal).toBe('weekly report v2')
+    for (let i = 0; i < RECIPE_HISTORY_MAX; i++) {
+      await h.service.manageRecipe({ action: 'revise', recipe: recipe.id, goal: `later revision ${i}`, reason: 'update' })
+    }
+    expect(view()).toMatchObject({ status: 'approved', recipe: { baseRevision: recipe.revision } })
+    expect(view()?.recipe).not.toHaveProperty('base')
     await h.service.dispose()
   })
 

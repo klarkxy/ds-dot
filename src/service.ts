@@ -2923,7 +2923,7 @@ export class DotService {
   private recipeProposalView(recipe: RecipeRecord, proposal = this.pendingRecipeProposal(recipe.id)): RecipeProposalView | undefined {
     if (!proposal || proposal.target.kind !== 'recipe') return undefined
     const target = proposal.target
-    const version = recipeVersionAt(recipe, target.baseRevision) ?? recipe
+    const version = target.baseRevision === recipe.revision ? recipe : recipeVersionAt(recipe, target.baseRevision)
     const targetRevision = this.recipeProposalTargetRevision(proposal)
     const patch = this.recipeProposalPatch(proposal)
     return {
@@ -2931,13 +2931,13 @@ export class DotService {
       baseRevision: target.baseRevision,
       ...(target.action === 'restore' && targetRevision !== undefined ? { targetRevision } : {}),
       ...(target.action === 'revise' && patch ? { patch } : {}),
-      base: {
+      ...(version ? { base: {
         goal: version.goal,
         ...(version.notes !== undefined ? { notes: version.notes } : {}),
         requirementsFromGoal: requirementsFollowGoal(version),
         requirements: version.requirements ?? [],
         constraints: version.constraints ?? [],
-      },
+      } } : {}),
       reason: proposal.reason, createdAt: proposal.createdAt,
     }
   }

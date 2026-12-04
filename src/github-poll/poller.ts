@@ -246,8 +246,9 @@ export class GithubPoller {
     })
   }
 
-  async readGithub(args: string | undefined, signal?: AbortSignal): Promise<string> {
-    const settings = this.deps.settings()
+  async readGithub(args: string | undefined, signal?: AbortSignal, hostname?: 'github.com'): Promise<string> {
+    const current = this.deps.settings()
+    const settings = hostname ? { ...current, hostname } : current
     const key = settings.ghPath.trim() || 'gh'
     let cli: GhCli | undefined
     try {

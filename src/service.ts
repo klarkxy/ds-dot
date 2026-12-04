@@ -3899,7 +3899,7 @@ export class DotService {
       const repo = githubRemoteRepo(urls)
       if (!repo || ref !== `refs/heads/${isolation.branch}` || tags === 'true'
         || !['false', 'no'].includes(pushSubmodules.toLowerCase()) || recurseSubmodules === 'true') return undefined
-      const read = async (path: string, ...flags: string[]) => githubJson(await this.readGithub(JSON.stringify(['api', path, ...flags]), input.signal))
+      const read = async (path: string, ...flags: string[]) => githubJson(await this.readGithub(JSON.stringify(['api', path, ...flags]), input.signal, 'github.com'))
       const root = `repos/${repo}`
       const [metadata, rules, protectedBranches] = await Promise.all([
         read(root, '--repo-fields', 'default_branch') as Promise<{ default_branch?: unknown } | undefined>,
@@ -4043,8 +4043,8 @@ export class DotService {
     return this.githubPoller.testConnection(override)
   }
 
-  readGithub(args: string | undefined, signal?: AbortSignal): Promise<string> {
-    return this.githubPoller.readGithub(args, signal)
+  readGithub(args: string | undefined, signal?: AbortSignal, hostname?: 'github.com'): Promise<string> {
+    return this.githubPoller.readGithub(args, signal, hostname)
   }
 
   private async dispatchTaskMerge(changeId: string, args: Record<string, unknown>, origin?: RunOrigin): Promise<string> {

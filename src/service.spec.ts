@@ -3155,6 +3155,7 @@ describe('DotService.relayRequest', () => {
       await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command, workdir: 'nested' }) })).resolves.toBeUndefined()
       expect(read).not.toHaveBeenCalled()
       await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command }) })).resolves.toBe('dot/task-test')
+      expect(read).toHaveBeenCalledWith(expect.stringContaining('/rules/branches/'), undefined, 'github.com')
       for (const value of ['on-demand', 'only']) {
         pushSubmodules = value
         await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command }) })).resolves.toBeUndefined()

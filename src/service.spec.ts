@@ -3087,6 +3087,38 @@ describe('DotService.relayRequest', () => {
     },
   )
 
+  it('does not verify the outer worktree remote for a push from a nested checkout', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-push-service-'))
+    const worktree = join(home, 'worktree')
+    const nested = join(worktree, 'nested')
+    mkdirSync(nested, { recursive: true })
+    const git = vi.fn<typeof runGit>(async (args, cwd) => {
+      if (args[0] === 'rev-parse') return cwd
+      if (args[0] === 'remote') return 'https://github.com/acme/widgets.git'
+      if (args[0] === 'symbolic-ref') return 'refs/heads/dot/task-test'
+      return ''
+    })
+    const h = setup({}, undefined, home, { git })
+    try {
+      const change = await h.service.createWorkChange({
+        title: 'Push', cwd: worktree, goal: 'g', isolation: { kind: 'worktree', repoRoot: home, worktree, branch: 'dot/task-test', baseSha: 'abc', state: 'active', at: 1 },
+      })
+      const issued = await h.service.reserveWorkRun({ changeId: change.id, cwd: worktree, writeScope: { kind: 'paths', paths: [{ path: '.', type: 'directory' }] } })
+      if (!issued.ok) throw new Error(issued.message)
+      const read = vi.spyOn(h.service, 'readGithub').mockImplementation(async args => fenceUntrustedBlock(
+        args?.includes('["api","repos/acme/widgets"]') ? '{"default_branch":"main"}' : '[]',
+      ))
+      const input = { sessionId: issued.run.requestedSessionId, toolName: 'bash' }
+      const command = 'git push origin HEAD:refs/heads/dot/task-test'
+      await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command, workdir: 'nested' }) })).resolves.toBeUndefined()
+      expect(read).not.toHaveBeenCalled()
+      await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command }) })).resolves.toBe('dot/task-test')
+    } finally {
+      await h.service.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('lets a write run judge a git reset inside its own task worktree but forces one aimed elsewhere', async () => {
     const h = setup()
     await h.service.ensureDot()

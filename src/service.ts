@@ -3879,10 +3879,20 @@ export class DotService {
     const remote = taskPushRemote(input.toolName, input.arguments, isolation.branch)
     if (!remote) return undefined
     try {
+      const baseCwd = input.cwd ?? this.store.work.sessionRun(input.sessionId)?.cwd
+      const overrides = approvalArgCwds(input.arguments, baseCwd)
+      if (overrides === null || overrides.length > 1) return undefined
+      const cwd = overrides[0] ?? baseCwd
+      if (!cwd) return undefined
+      const root = realpathSync(isolation.worktree)
+      const actualCwd = realpathSync(cwd)
+      if (!isSameOrChildPath(root, actualCwd)) return undefined
+      const topLevel = await this.git()(['rev-parse', '--show-toplevel'], actualCwd)
+      if (canonicalPath(realpathSync(topLevel)) !== canonicalPath(root)) return undefined
       const [urls, ref, tags] = await Promise.all([
-        this.git()(['remote', 'get-url', '--push', '--all', remote], isolation.worktree),
-        this.git()(['symbolic-ref', 'HEAD'], isolation.worktree),
-        this.git()(['config', '--type=bool', '--get', 'push.followTags'], isolation.worktree).catch(() => ''),
+        this.git()(['remote', 'get-url', '--push', '--all', remote], actualCwd),
+        this.git()(['symbolic-ref', 'HEAD'], actualCwd),
+        this.git()(['config', '--type=bool', '--get', 'push.followTags'], actualCwd).catch(() => ''),
       ])
       const repo = githubRemoteRepo(urls)
       if (!repo || ref !== `refs/heads/${isolation.branch}` || tags === 'true') return undefined

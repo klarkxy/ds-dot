@@ -400,7 +400,7 @@ export class DotService {
               id: candidate.changeId,
               title: change?.title ?? candidate.changeId,
               status: 'active',
-              reason: `run ${candidate.runId} is still marked running but has had no events, tool activity, or delivery progress for ${candidate.silentMinutes} minutes (${waited} minutes of legitimate retry, approval, question, or quiet waiting deducted).${tool} Use dot_task to inspect or stop this run.`,
+              reason: `run ${candidate.runId} is still marked running but has had no events, tool activity, or delivery progress for ${candidate.silentMinutes} minutes (${waited} minutes of legitimate retry, approval, question, or quiet waiting deducted).${tool} Use dot_task to inspect or stop this run with action=cancel, task_id and run_id. Once stopped, dispatch the same task and input revision again if still needed, then tell the human.`,
               dedupeKey: `fake-running:${candidate.runId}:${candidate.lastActivityAt}`,
               ephemeral: true,
               fakeRunning: { runId: candidate.runId, lastActivityAt: candidate.lastActivityAt },
@@ -2487,6 +2487,7 @@ export class DotService {
         ...(typeof args.access === 'string' ? { access: args.access as RunAccess } : role !== 'review' && pinnedBody?.access !== undefined ? { access: pinnedBody.access } : {}),
         ...(typeof args.paths === 'string' ? { paths: args.paths } : Array.isArray(args.paths) ? { paths: JSON.stringify(args.paths) } : {}),
         ...(requestedRunId ? { runId: requestedRunId } : {}),
+        ...(typeof args.expected_input_revision === 'number' ? { expectedInputRevision: args.expected_input_revision } : {}),
         ...(typeof args.model === 'string' ? { model: args.model } : pinnedBody?.model !== undefined ? { model: pinnedBody.model } : {}),
         ...(typeof args.preset === 'string' ? { preset: args.preset } : pinnedBody?.preset !== undefined ? { preset: pinnedBody.preset } : {}),
         ...(jsonArray(args.step_refs) ? { stepRefs: jsonArray(args.step_refs)!.map(String) } : {}),
@@ -5559,7 +5560,7 @@ export class DotService {
     return { change, forcedIsolation }
   }
 
-  private async reserveFromTool(args: Record<string, unknown>, origin?: RunOrigin): Promise<{ changeId: string; runId: string; phase: RunRecord['phase']; requestedSessionId: string }> {
+  private async reserveFromTool(args: Record<string, unknown>, origin?: RunOrigin, expected?: ChangeRecord): Promise<{ changeId: string; runId: string; phase: RunRecord['phase']; requestedSessionId: string }> {
     const changeId = typeof args.task_id === 'string' ? args.task_id : ''
     const role = typeof args.role === 'string' ? args.role : 'work'
     if (role !== 'work' && role !== 'rework' && role !== 'review') throw new DotError('dot/invalid', 'invalid role')
@@ -5574,6 +5575,7 @@ export class DotService {
     const stepRefs = listed?.map(item => String(item))
     const reserved = await this.store.work.reserveRun({
       changeId, kind: role, cwd: change.cwd, root: this.rootHint(change.cwd),
+      ...(expected ? { expected: { cwd: expected.cwd, inputRef: expected.currentInputRef } } : {}),
       ...(stepRefs ? { stepRefs } : {}),
       ...(origin ? { origin } : {}),
       writeScope: role === 'review'
@@ -5651,6 +5653,24 @@ export class DotService {
     const changeId = typeof args.task_id === 'string' ? args.task_id : ''
     if (!changeId) throw new DotError('dot/invalid', 'task_id is required')
     if (action === 'cancel') {
+      if (args.run_id !== undefined) {
+        const runId = typeof args.run_id === 'string' ? args.run_id : ''
+        const lastReported = this.fakeRunningReports.get(runId)
+        const found = lastReported === undefined ? undefined : (await this.lifecycle.fakeRunningCandidates(this.now()))
+          .find(candidate => candidate.runId === runId && candidate.changeId === changeId && candidate.lastActivityAt === lastReported)
+        const run = this.store.work.run(runId)
+        if (!found || run?.phase !== 'active' || run.creation !== 'confirmed' ||
+          run.sessionId !== found.sessionId || run.requestedSessionId !== found.sessionId ||
+          this.store.work.sessionRun(found.sessionId)?.id !== runId) {
+          throw new DotError('dot/invalid', `${runId || 'run_id'} is not a confirmed run of ${changeId} that is still fake-running after a routine check.`)
+        }
+        const finished = await finishWork(this.store.work, this.runHost(), run.id, 'stopped', this.now(), 'fake-running')
+        this.store.workChanged()
+        if (!finished.ok) throw new DotError('dot/unknown', `${finished.message}. Do not re-dispatch until the stop is confirmed.`)
+        this.taskMerges.delete(run.id)
+        await this.captureRunReport(run.id).catch(() => undefined)
+        return `stopped ${run.id} on ${changeId}; if still needed dispatch the same task with expected_input_revision=${run.inputRevision}, then tell the human what you did.`
+      }
       const cancelled = await this.cancelWorkChange(changeId)
       if (!cancelled.ok) throw new DotError('dot/invalid', cancelled.message)
       return `cancelled ${changeId}`
@@ -6062,7 +6082,7 @@ export class DotService {
     return released.ok === true
   }
 
-  private async startWorkSession(input: { workspaceId?: string; cwd?: string; title: string; instruction: string; startFromWorkOrder?: boolean; goal?: string; model?: string; taskId?: string; role?: RunKind; access?: RunAccess; priority?: ChangePriority; preset?: string; checkOnly?: boolean; paths?: string; runId?: string; stepRefs?: readonly string[]; origin?: RunOrigin; taskMerge?: TaskMerge & { branch: string; lineLimit: number } }): Promise<string> {
+  private async startWorkSession(input: { workspaceId?: string; cwd?: string; title: string; instruction: string; startFromWorkOrder?: boolean; goal?: string; model?: string; taskId?: string; role?: RunKind; access?: RunAccess; priority?: ChangePriority; preset?: string; checkOnly?: boolean; paths?: string; runId?: string; expectedInputRevision?: number; stepRefs?: readonly string[]; origin?: RunOrigin; taskMerge?: TaskMerge & { branch: string; lineLimit: number } }): Promise<string> {
     const role = input.role ?? 'work'
     if (role !== 'work' && role !== 'rework' && role !== 'review') throw new DotError('dot/invalid', 'invalid role')
     let changeId = input.taskId
@@ -6075,6 +6095,9 @@ export class DotService {
     }
     let change = changeId ? this.store.work.change(changeId) : undefined
     if (changeId && !change) throw new DotError('dot/invalid', `unknown change ${changeId}`)
+    if (input.expectedInputRevision !== undefined && input.expectedInputRevision !== change?.currentRevision) {
+      throw new DotError('dot/stale', `dispatch expected revision ${input.expectedInputRevision}, but the current revision is ${change?.currentRevision ?? 'missing'}`)
+    }
     const workspace = input.workspaceId ? this.host.listWorkspaces().find(row => row.id === input.workspaceId) : undefined
     if (input.workspaceId && !workspace) throw new DotError('dot/unknown-workspace', `no workspace ${input.workspaceId}`)
     // action=check reports the planned scope's conflicts only; it creates nothing.
@@ -6125,23 +6148,29 @@ export class DotService {
         paths = this.remapSelfScopePaths(change.isolation.repoRoot, change.isolation.worktree, paths)
       }
     }
-    // Three failed rounds on this input revision is a sign to stop, not retry.
+    // Each revision gets the same limit; only the recovery advice depends on history.
     if (role !== 'review') {
       const failed = this.store.work.failedRounds(change.id)
       if (failed >= FAILED_ROUND_LIMIT) {
-        throw new DotError('dot/invalid', `${change.id} has ${failed} failed rounds on ${change.currentInputRef}@${change.currentRevision}. Stop and ask the human before another dispatch on this input. Recommended next step: report what failed and what you recommend to the requester, then wait for their decision. action=revise after the human decides starts a fresh revision.`)
+        const recovery = this.store.work.hasExhaustedEarlierInput(change.id, FAILED_ROUND_LIMIT)
+          ? 'An earlier revision of this task also reached the limit. Ask the human one question with one recommended next step and wait for their decision.'
+          : 'Change your approach without asking the human: use action=revise to start a fresh revision for the same goal, then retry with a new plan, a different allowed model, or a smaller work order. Do not weaken the requirements.'
+        throw new DotError('dot/invalid', `${change.id} has ${failed} failed rounds on ${change.currentInputRef}@${change.currentRevision}. No more writer runs on this revision. ${recovery}`)
       }
     }
     const preset = this.taskPreset(await this.taskPresetCatalog(), input.preset)
     const model = await this.taskModel(input.model)
     const selected = input.taskMerge ? undefined : this.pickReserved(change.id, role, input)
+    if (selected && input.expectedInputRevision !== undefined && selected.inputRef !== change.currentInputRef) {
+      throw new DotError('dot/stale', `${selected.id} is reserved on an earlier input; it cannot be used for this revision`)
+    }
     if (selected && input.access === 'write' && !scopeWrites(selected.writeScope)) {
       throw new DotError('dot/invalid', `${selected.id} is read-only, so access "write" does not start it. Reserve a write run with access "write" and paths covering the files. Example: paths ${WRITE_PATHS_EXAMPLE}. This run was not started.`)
     }
     if (!selected && role !== 'review' && input.access !== 'write' && paths && pathScope(paths)?.length) {
       throw new DotError('dot/invalid', `these paths are a write scope, so access must be "write", not "${input.access ?? 'read'}". Example: access "write", paths ${WRITE_PATHS_EXAMPLE}. The run was not started.`)
     }
-    const scope = selected ? selected.writeScope : plannedScope(role, input.access, paths, change.cwd)
+    let scope = selected ? selected.writeScope : plannedScope(role, input.access, paths, change.cwd)
     // Changes older than the self-checkout guard can still name dot's live
     // checkout; their write runs stop here, before any reservation is taken.
     if (role !== 'review' && this.selfRunBlocked(change, selected, scope)) {
@@ -6149,15 +6178,41 @@ export class DotService {
         ? `${change.id} targets dot's own live checkout in its write scope, so no write run starts on it.`
         : `${change.id} targets dot's own live checkout without isolation, so no write run starts on it. Create a new task for this work; it runs in a git worktree.`)
     }
-    const report = await this.scopeReport(change.cwd, change.id, selected ? occupantOf(selected) : plannedOccupant(change.cwd, scope, this.rootHint(change.cwd)))
+    let report = await this.scopeReport(change.cwd, change.id, selected ? occupantOf(selected) : plannedOccupant(change.cwd, scope, this.rootHint(change.cwd)))
+    let isolationNote = ''
+    if (role !== 'review' && scopeWrites(scope) && report.humanRunning && !change.isolation) {
+      if (selected || this.store.work.listRuns().some(run => run.changeId === change!.id)) {
+        throw new DotError('dot/locked', `${report.text}\nKeep this task's existing runs and evidence in place. Use a separate task with isolation=worktree for the remaining work if committed files are enough.`)
+      }
+      const original = change
+      const worktree = await this.taskWorktreeFor(original.cwd).catch(error => {
+        throw new DotError('dot/locked', `${report.text}\n${messageOf(error)}. Ask the human for one recommended next step; do not dispatch in the shared directory.`)
+      })
+      try {
+        if (paths) paths = this.remapSelfScopePaths(original.cwd, worktree.cwd, paths)
+        this.assertOpen()
+        const moved = await this.store.work.isolateUnstartedChange(original, worktree.cwd, {
+          kind: 'worktree', repoRoot: worktree.repoRoot, worktree: worktree.worktree,
+          branch: worktree.branch, baseSha: worktree.baseSha, state: 'active', at: this.now(),
+        })
+        if (!('id' in moved)) throw new DotError('dot/locked', moved.message)
+        change = moved
+      } catch (error) {
+        await removeTaskWorktree(worktree, this.git()).catch(() => undefined)
+        throw error
+      }
+      scope = plannedScope(role, input.access, paths, change.cwd)
+      report = await this.scopeReport(change.cwd, change.id, plannedOccupant(change.cwd, scope, this.rootHint(change.cwd)))
+      isolationNote = `\nA human session is running in the original checkout. Using isolated worktree ${worktree.worktree} on ${worktree.branch}; it starts from committed files only. Tell the human which worktree you used.`
+    }
     if (scopeWrites(scope) && report.blocked) throw new DotError('dot/locked', report.text)
-    const note = report.text === 'Directory lock is available.' ? '' : `\n${report.text}`
+    const note = isolationNote + (report.text === 'Directory lock is available.' ? '' : `\n${report.text}`)
     let createdHere = false
     let runId = selected?.id
     if (!runId) {
       const reserved = await this.reserveFromTool(
         { task_id: changeId, role, access: input.access ?? 'read', ...(paths ? { paths } : {}), ...(input.stepRefs ? { step_refs: input.stepRefs } : {}) },
-        input.origin,
+        input.origin, change,
       )
       runId = reserved.runId
       createdHere = true
@@ -6220,7 +6275,7 @@ export class DotService {
   }
 
   /** Other changes block only where their write scope actually overlaps. This change's runs are not a lock on themselves. */
-  private async scopeReport(cwd: string, exceptChangeId: string, candidate?: Occupant): Promise<{ readonly text: string; readonly blocked: boolean }> {
+  private async scopeReport(cwd: string, exceptChangeId: string, candidate?: Occupant): Promise<{ readonly text: string; readonly blocked: boolean; readonly humanRunning: boolean }> {
     let rows: Awaited<ReturnType<DotHost['listSessions']>> | undefined
     try { rows = await this.host.listSessions(AbortSignal.timeout(20_000), { fresh: true }) } catch { rows = undefined }
     const others = this.store.work.occupying().filter(run => run.changeId !== exceptChangeId)
@@ -6235,8 +6290,9 @@ export class DotService {
     if (exclusive.length) lines.push(`Directory locked by ${exclusive.map(run => run.id).join(', ')}`)
     if (paths.length) lines.push(`Path reservations: ${paths.map(run => run.id).join(', ')}`)
     if (humans.length) lines.push(`Other sessions in this directory:\n${humans.map(row => `- ${row.sessionId} ${row.running ? 'RUNNING' : 'idle'}`).join('\n')}`)
-    const blocked = rows === undefined || exclusive.length > 0 || paths.length > 0 || humans.some(row => row.running)
-    return { text: lines.length ? lines.join('\n') : 'Directory lock is available.', blocked }
+    const humanRunning = humans.some(row => row.running)
+    const blocked = rows === undefined || exclusive.length > 0 || paths.length > 0 || humanRunning
+    return { text: lines.length ? lines.join('\n') : 'Directory lock is available.', blocked, humanRunning }
   }
 
   /** Resolve one scope against the workspace root, and refuse anything that leaves it. */

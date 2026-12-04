@@ -22,6 +22,7 @@ import { DotError, messageOf, type DotService } from './service.ts'
 import { DEV_INDEX_TOOLS, installDotDevIndex } from './dev-index-scope.ts'
 import { dotReadRefusal, expandHome, CREDENTIAL_READ_REFUSAL } from './read-guard.ts'
 import { readSearch, READ_SEARCH_TOOLS } from './read-search.ts'
+import { localReadShell, READ_SHELL_TOOL } from './read-shell.ts'
 import { gateToolExecution } from './tool-scope.ts'
 import { installDotWeb } from './web-scope.ts'
 import { toolDisplay } from './chat-format.ts'
@@ -29,7 +30,7 @@ import { toolDisplay } from './chat-format.ts'
 /** Host tool names from `@deepseek-ai/dsh-tool-web` (0.2.2-rc.1). Absent names are not an error. */
 export const HOST_WEB_TOOLS = ['web_search', 'web_fetch'] as const
 export { DEV_INDEX_TOOLS }
-export const DOT_INHERITED_ALLOW = [...Object.values(TOOL), 'show_view', 'read', 'read_image', 'office_render', 'office_convert', ...READ_SEARCH_TOOLS, ...HOST_WEB_TOOLS, ...DEV_INDEX_TOOLS]
+export const DOT_INHERITED_ALLOW = [...Object.values(TOOL), 'show_view', 'read', 'read_image', 'office_render', 'office_convert', ...READ_SEARCH_TOOLS, ...(localReadShell.availability().available ? [READ_SHELL_TOOL] : []), ...HOST_WEB_TOOLS, ...DEV_INDEX_TOOLS]
 
 export const name = 'dsh-dot-tools'
 export const inject = ['tools', 'systemPrompt', SERVICE_NAME] as const
@@ -187,6 +188,18 @@ export function apply(ctx: Context): void {
       },
       execute: async (args, exec) => readSearch(name, args, dot().homeDir, dot().readRoots(), exec.signal),
       title: name === 'glob' ? 'Find files' : 'Search file contents',
+    }), true)
+  }
+  if (DOT_INHERITED_ALLOW.includes(READ_SHELL_TOOL)) {
+    tool(defineToolInput({
+      name: READ_SHELL_TOOL,
+      description: 'Quick offline read-only checks in a guarded workspace copy. Supports ls [path], rg pattern [path], git diff --no-index path path, and tsc --noEmit [-p tsconfig.json]. Use relative paths within cwd. No shell syntax, alternate flags, or Git repository metadata.',
+      parameters: {
+        argv: { type: 'string', required: true, description: 'One JSON array of argument strings, for example ["rg", "TODO", "src"].' },
+        cwd: { type: 'string', description: 'Readable workspace directory. Defaults to your home.' },
+      },
+      execute: async (args, exec) => localReadShell.execute(args, dot().homeDir, dot().readRoots(), exec.signal),
+      title: 'Run a read-only check',
     }), true)
   }
 

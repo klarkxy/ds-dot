@@ -835,7 +835,7 @@ export function bindHost(get: Get, log?: (message: string) => void, modelOf?: ()
       }
       invalidateSessionList()
       handles.set(sessionId, handle)
-      // dot has no file or shell tools; its own calls never need a human approval.
+      // Dot's own inspection tools enforce their boundary independently of this preset.
       permit(handle.agent.session, FULL_ACCESS)
       return sessionId
     },

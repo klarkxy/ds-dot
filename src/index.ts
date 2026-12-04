@@ -1,6 +1,6 @@
 /**
  * dsh-dot: an always-on coordinator. The entry provides the `dot` service,
- * registers the dot preset (persona + dot's own tools, no file or shell tools,
+ * registers the dot preset (persona + dot's own tools, no write tools,
  * compaction as a fallback), keeps dot's own sessions out of the sidebar and
  * serves their chat to the plugin's panel, feeds host events into the ledger,
  * moves dot's conversation to a new session segment when one is due, starts
@@ -363,7 +363,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       void Promise.resolve(register.call(presets, {
         id: PRESET_ID,
         name: 'Dorothy',
-        description: 'Dorothy (dot): coordinates workspaces and task sessions, settles routine requests, and reports back; carries read-only file and Office tools, but no write or shell tools.',
+        description: 'Dorothy (dot): coordinates workspaces and task sessions, settles routine requests, and reports back; carries read-only file and Office tools, with quick offline checks on supported hosts.',
         order: 90,
         plugins: [
           { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: DOT_INSTRUCTIONS } },

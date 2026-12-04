@@ -121,7 +121,7 @@ describe('coordinator prompt contract', () => {
   })
   it('draws the line between her own session and a task run', () => {
     expect(DOT_INSTRUCTIONS).toContain('What you do yourself and what goes to a run:')
-    expect(DOT_INSTRUCTIONS).toContain('Read files and search with glob or grep yourself inside your readable roots. Do not edit files or run commands yourself; send state-changing project work to a run.')
+    expect(DOT_INSTRUCTIONS).toContain('Read files and search with glob or grep yourself inside your readable roots. Use dot_read_shell, if available, only for quick offline read-only checks. Send state-changing project work and other commands to a run.')
     expect(DOT_INSTRUCTIONS).toContain(`reading a delivered file or two with read or ${TOOL.workspace} action=read`)
     expect(DOT_INSTRUCTIONS).toContain('Files attached in chat arrive as saved read-only paths')
     expect(DOT_INSTRUCTIONS).toContain(`use ${TOOL.task} action=presets to see the host's usable presets`)

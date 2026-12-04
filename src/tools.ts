@@ -318,7 +318,7 @@ export function apply(ctx: Context): void {
       action: { type: 'string', enum: [...TASK_ACTIONS], required: true, description: 'Lifecycle action to perform.' },
       task_id: { type: 'string', description: 'Change id (required except on create, list, or initial dispatch of a new change).' },
       ref: { type: 'string', description: 'link/unlink: the GitHub target the task works on — a pull/issue URL, owner/repo#N, or owner/repo@branch. merge: the task-owned PR URL, already linked to the task; dispatches a short pinned merge run only after read-only GitHub verification.' },
-      merge_line_limit: { type: 'integer', description: 'merge: exclusive changed-line limit; omit for 200. Override only when the human has set a different limit in a repository agreement.' },
+      merge_line_limit: { type: 'integer', description: 'merge: optional exclusive changed-line limit. The server uses 200 unless a human agreement has the exact form "merge_line_limit owner/repo N"; if supplied, this argument must match that limit.' },
       title: { type: 'string', description: 'create/revise/dispatch: concise human-facing change title.' },
       goal: { type: 'string', description: 'create/revise/dispatch: one English sentence stating what the finished delivery must achieve.' },
       dir: { type: 'string', description: 'create/dispatch/check: absolute project directory.' },

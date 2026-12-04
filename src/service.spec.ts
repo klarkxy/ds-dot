@@ -3040,7 +3040,7 @@ describe('DotService.relayRequest', () => {
     routed.withdraw()
   })
 
-  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'only skipped checks', 'stale approval', 'stale approval with empty decision', 'too few approvals with empty decision', 'changes requested', '200 lines', 'changed head', 'changed base', 'paused', 'linear history', 'unspecified methods', 'release base', 'unicode base', 'ready'] as const)(
+  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'only skipped checks', 'stale approval', 'stale approval with empty decision', 'too few approvals with empty decision', 'changes requested', '200 lines', 'unapproved limit', 'agreed limit', 'changed head', 'changed base', 'paused', 'linear history', 'unspecified methods', 'release base', 'unicode base', 'ready'] as const)(
     'dispatches a linked task PR merge only with complete evidence: %s', async scenario => {
       const home = mkdtempSync(join(tmpdir(), 'dot-merge-service-'))
       const h = setup({}, undefined, home)
@@ -3056,6 +3056,7 @@ describe('DotService.relayRequest', () => {
           isolation: { kind: 'worktree', repoRoot: home, worktree, branch, baseSha: head, state: 'active', at: 1 },
         })
         await h.service.manageTask({ action: 'link', task_id: task.id, ref })
+        if (scenario === 'agreed limit') await h.store.setAgreementEntries([{ id: 'a1', text: 'merge_line_limit acme/widgets 300', createdAt: 1, updatedAt: 1 }])
         if (scenario === 'paused') await h.service.manageTask({ action: 'pause', task_id: task.id })
         expect(h.store.linksFor(task.id)).toMatchObject([{ repo: 'acme/widgets', number: 42, targetKind: 'pr' }])
         const pr = {
@@ -3063,7 +3064,7 @@ describe('DotService.relayRequest', () => {
           author: { login: scenario === 'wrong author' ? 'someone' : 'dot' },
           headRefName: scenario === 'wrong branch' ? 'feature' : branch,
           headRepositoryOwner: { login: 'acme' }, headRepository: { name: 'widgets' },
-          reviewDecision: scenario === 'changes requested' || scenario.endsWith('empty decision') ? '' : 'APPROVED', additions: 180, deletions: scenario === '200 lines' ? 20 : 19,
+          reviewDecision: scenario === 'changes requested' || scenario.endsWith('empty decision') ? '' : 'APPROVED', additions: 180, deletions: ['200 lines', 'unapproved limit', 'agreed limit'].includes(scenario) ? 20 : 19,
         }
         const read = vi.spyOn(h.service, 'readGithub').mockImplementation(async raw => {
           const args = JSON.parse(raw!) as string[]
@@ -3083,8 +3084,8 @@ describe('DotService.relayRequest', () => {
               : pr
           return fenceUntrustedBlock(JSON.stringify(value))
         })
-        const dispatch = h.service.manageTask({ action: 'merge', task_id: task.id, ref })
-        if (scenario === 'ready' || scenario === 'linear history' || scenario === 'unspecified methods' || scenario === 'release base' || scenario === 'unicode base') {
+        const dispatch = h.service.manageTask({ action: 'merge', task_id: task.id, ref, ...(scenario === 'unapproved limit' ? { merge_line_limit: 300 } : {}) })
+        if (scenario === 'ready' || scenario === 'linear history' || scenario === 'unspecified methods' || scenario === 'release base' || scenario === 'unicode base' || scenario === 'agreed limit') {
           await expect(dispatch).resolves.toMatch(new RegExp(`^started .+ on ${task.id}$`))
           expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo github.com/acme/widgets --match-head-commit ${head} --${scenario === 'linear history' ? 'rebase' : scenario === 'unspecified methods' ? 'squash' : 'merge'}`)
           expect(read).toHaveBeenCalledWith(JSON.stringify(['api', `repos/acme/widgets/rules/branches/${encodeURIComponent(base)}`]), expect.any(AbortSignal))
@@ -3103,7 +3104,7 @@ describe('DotService.relayRequest', () => {
           await expect(dispatch).rejects.toThrow('Merge not dispatched:')
           expect(h.calls.some(call => call.startsWith('create ') || call.startsWith('prompt '))).toBe(false)
         }
-        if (scenario !== 'paused') expect(read).toHaveBeenCalled()
+        if (scenario !== 'paused' && scenario !== 'unapproved limit') expect(read).toHaveBeenCalled()
       } finally {
         await h.service.dispose()
         rmSync(home, { recursive: true, force: true })

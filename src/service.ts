@@ -4043,11 +4043,16 @@ export class DotService {
       || !target || effectiveGithubPollSettings(this.store.settings).hostname) {
       throw new DotError('dot/invalid', 'Merge requires an open GitHub PR linked to an open task with an active worktree.')
     }
-    const lineLimit = args.merge_line_limit ?? 200
-    if (typeof lineLimit !== 'number' || !Number.isSafeInteger(lineLimit) || lineLimit < 1) {
-      throw new DotError('dot/invalid', 'merge_line_limit must be a positive integer.')
-    }
     const { repo } = target
+    const limits = new Set(this.store.agreementEntries.flatMap(entry => {
+      const match = /^merge_line_limit ([^\s]+) ([1-9]\d*)$/i.exec(entry.text.trim())
+      return match?.[1]?.toLowerCase() === repo && Number.isSafeInteger(Number(match[2])) ? [Number(match[2])] : []
+    }))
+    if (limits.size > 1) throw new DotError('dot/invalid', 'Merge not dispatched: conflicting repository merge_line_limit agreements.')
+    const lineLimit = limits.values().next().value ?? 200
+    if (args.merge_line_limit !== undefined && args.merge_line_limit !== lineLimit) {
+      throw new DotError('dot/invalid', 'Merge not dispatched: merge_line_limit must match the repository agreement or default (200).')
+    }
     const signal = AbortSignal.timeout(30_000)
     const evidence = await verifyTaskMerge({ repo, number, branch: isolation.branch, lineLimit,
       read: argv => this.readGithub(JSON.stringify(argv), signal) })

@@ -106,7 +106,7 @@ function searchInput(tool: ReadSearchTool, args: unknown, baseDir: string, roots
 function stockGlobPattern(filter: string): string {
   const frames: Array<{ open: number; hasComma: boolean; hasDots: boolean }> = []
   const parts: string[] = []
-  // Ripgrep uses braces for alternatives, not for ranges.
+  // Ripgrep uses braces and commas for alternatives; regex grouping tokens are literal.
   for (const part of filter.match(/\\.|\[(?:\\.|\[:[^:\]]+:\]|[^\]\\])*\]|\.\.|./gs) ?? []) {
     const frame = frames.at(-1)
     if (part === '{') frames.push({ open: parts.length, hasComma: false, hasDots: false })
@@ -123,7 +123,7 @@ function stockGlobPattern(filter: string): string {
         continue
       }
     }
-    parts.push(part === '(' || part === ')' ? `\\${part}` : part)
+    parts.push(/^[()|]$/.test(part) ? `\\${part}` : part)
   }
   return parts.join('')
 }

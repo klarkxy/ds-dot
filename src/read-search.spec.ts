@@ -96,6 +96,21 @@ describe('Dorothy read-only search', () => {
     )
   })
 
+  it('treats pipes as literal glob characters, not alternation that escapes a directory prefix', async () => {
+    const docs = join(workspace, 'docs')
+    mkdirSync(docs)
+    writeFileSync(join(workspace, 'notes (final).md'), 'public note\n')
+    writeFileSync(join(docs, '(final).md'), 'public note\n')
+    const literal = join(docs, '(draft|almost-final).md')
+    const hasLiteral = process.platform !== 'win32'
+    if (hasLiteral) writeFileSync(literal, 'public note\n')
+    const pattern = 'docs/(draft|*final).md'
+    await expect(readSearch('glob', { path: workspace, pattern }, home, roots)).resolves.toBe(hasLiteral ? JSON.stringify(literal) : 'No matches.')
+    await expect(readSearch('grep', { path: workspace, pattern: 'note', include: pattern }, home, roots)).resolves.toBe(
+      hasLiteral ? `${JSON.stringify(literal)}:1: public note` : 'No matches.',
+    )
+  })
+
   it('searches all safe files when grep.include is omitted without reading credential paths', async () => {
     const result = await readSearch('grep', { path: workspace, pattern: 'public f[i]xture' }, home, roots)
     expect(result).toBe(`${JSON.stringify(join(workspace, 'src', 'public.txt'))}:2: public fixture`)

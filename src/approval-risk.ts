@@ -111,14 +111,15 @@ const SANDBOX = /danger-full-access|sandbox_permissions/i
 const PACKAGE_PUBLISH = /\b(?:npm|pnpm|yarn|bun|cargo)(?:\s+--?[A-Za-z0-9-]+(?:=\S+|\s+(?!publish\b)[^-\s]\S*)?)*\s+publish\b|\btwine\s+upload\b/i
 const MCP_MERGE = /^mcp__[^\s]+__merge_?(?:pull_?request|pr)(?:_[a-f0-9]{12})?$/i
 
-function approvalCommand(raw: string | undefined, exact = false): string {
+function approvalCommand(raw: string | undefined, exact = false, allowPushCwd = false): string {
   if (!raw) return ''
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown> | null
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
     const keys = ['command', 'cmd', 'script', 'CommandLine'].filter(key => Object.hasOwn(parsed, key))
     if (keys.length !== 1) return ''
-    if (exact && Object.keys(parsed).some(key => ![keys[0], 'description', 'timeout', 'timeoutMs', 'timeout_ms', 'sandbox_permissions', 'justification'].includes(key))) return ''
+    if (exact && Object.keys(parsed).some(key => ![keys[0], 'description', 'timeout', 'timeoutMs', 'timeout_ms', 'sandbox_permissions', 'justification'].includes(key)
+      && !(allowPushCwd && (key === 'workdir' || key === 'cwd') && typeof parsed[key] === 'string' && (parsed[key] as string).trim()))) return ''
     const command = parsed[keys[0]!]
     return typeof command === 'string' ? command.trim() : ''
   } catch { return raw.trim() }
@@ -126,7 +127,7 @@ function approvalCommand(raw: string | undefined, exact = false): string {
 
 export function taskPushRemote(toolName: string, raw: string | undefined, branch: string): string | undefined {
   if (!SHELLS.has(toolName.trim().toLowerCase()) || !/^dot\/task-[a-z0-9-]+$/.test(branch)) return undefined
-  const command = approvalCommand(raw, true)
+  const command = approvalCommand(raw, true, true)
   const match = /^git[ \t]+push[ \t]+(?:--set-upstream[ \t]+|-u[ \t]+)?([a-zA-Z0-9][a-zA-Z0-9._-]*)[ \t]+([^ \t]+)$/.exec(command)
   if (!match) return undefined
   const ref = `refs/heads/${branch}`

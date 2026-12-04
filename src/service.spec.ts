@@ -3157,6 +3157,11 @@ describe('DotService.relayRequest', () => {
       const command = 'git push origin HEAD:refs/heads/dot/task-test'
       await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command, workdir: 'nested' }) })).resolves.toBeUndefined()
       expect(read).not.toHaveBeenCalled()
+      for (const key of ['cwd', 'workdir']) {
+        await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command, [key]: worktree }) })).resolves.toBe('dot/task-test')
+        await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command, [key]: home }) })).resolves.toBeUndefined()
+      }
+      await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command, cwd: worktree, workdir: worktree }) })).resolves.toBeUndefined()
       await expect(h.service.verifiedPushBranch({ ...input, arguments: JSON.stringify({ command }) })).resolves.toBe('dot/task-test')
       expect(read).toHaveBeenCalledWith(expect.stringContaining('/rules/branches/'), undefined, 'github.com')
       for (const value of ['on-demand', 'only']) {

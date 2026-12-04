@@ -38,7 +38,7 @@ describe('Dorothy self settings', () => {
     const docs = { url: 'https://example.com/mcp', enabled: true }
     await h.store.setSettings({
       ...DEFAULT_SETTINGS, mcpServers: { docs },
-      capabilities: { grants: { 'mcp:docs': 'auto', 'tool:docs__lookup': 'auto', 'tool:other': 'ask' } },
+      capabilities: { grants: { 'mcp:docs': 'auto', 'tool:mcp__docs__lookup': 'auto', 'tool:other': 'ask' } },
     })
     const replacement = { ...docs, url: 'https://example.org/mcp' }
     await h.self.propose({ field: 'mcpServers', value: { docs: replacement }, reason: 'replace docs endpoint' })

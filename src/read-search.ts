@@ -88,8 +88,9 @@ function searchInput(tool: ReadSearchTool, args: unknown, baseDir: string, roots
   if (include !== undefined && (typeof include !== 'string' || include.length > MAX_PATTERN_CHARS || (include && !include.trim()))) {
     throw new Error(`include must be one glob of at most ${MAX_PATTERN_CHARS} characters.`)
   }
-  const filter = tool === 'glob' ? pattern : include || undefined
-  if (filter) {
+  const filter = (tool === 'glob' ? pattern : include || undefined)?.replace(/^(?:\.\/)+/, '')
+  if (filter !== undefined) {
+    if (!filter) throw new Error('Use a non-empty search glob.')
     if (filter.startsWith('!')) throw new Error('Use a positive search glob.')
     const refusal = dotGlobPatternRefusal(filter)
     if (refusal) throw new Error(refusal)

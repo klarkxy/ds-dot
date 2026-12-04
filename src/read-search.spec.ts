@@ -81,6 +81,14 @@ describe('Dorothy read-only search', () => {
     await expect(readSearch('grep', { path: workspace, pattern: '\\.env' }, home, roots)).resolves.toBe('No matches.')
   })
 
+  it('normalizes leading ./ in glob.pattern and grep.include before matching and guarding', async () => {
+    const file = JSON.stringify(join(workspace, 'src', 'public.txt'))
+    await expect(readSearch('glob', { path: workspace, pattern: './*.txt' }, home, roots)).resolves.toBe(file)
+    await expect(readSearch('grep', { path: workspace, pattern: 'fixture', include: '././*.txt' }, home, roots)).resolves.toBe(`${file}:2: public fixture`)
+    await expect(readSearch('glob', { path: workspace, pattern: '././.env' }, home, roots)).rejects.toThrow(CREDENTIAL_READ_REFUSAL)
+    await expect(readSearch('grep', { path: workspace, pattern: 'fixture', include: './../*.txt' }, home, roots)).rejects.toThrow(OUTSIDE_READ_REFUSAL)
+  })
+
   it.each(['glob', 'grep'] as const)('rejects unsafe paths and cwd overrides for %s', async tool => {
     const search = (extra: Record<string, unknown>) => readSearch(tool, { pattern: 'fixture', ...extra }, home, roots)
     for (const path of [outside, '../workspace', 'C:\\other', '\\other']) {

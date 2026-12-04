@@ -3214,12 +3214,12 @@ describe('DotService.relayRequest', () => {
     await expect(routed.settled).resolves.toBeUndefined()
   })
 
-  it('applies the human question rule to already pending requests', async () => {
+  it.each(['human', 'off'] as const)('applies the %s question rule to already pending requests', async questions => {
     const h = setup({ questions: 'dot' })
     await h.service.ensureDot()
     const routed = h.service.relayRequest({ kind: 'question', sessionId: 's9', subject: 'Target?', questions: [{ id: 'env', question: 'Target?' }] })
     if (routed.decided !== 'pending') throw new Error('expected pending')
-    await h.store.setSettings({ ...h.store.settings, questions: 'human' })
+    await h.store.setSettings({ ...h.store.settings, questions })
     expect(() => h.service.answer(routed.id, { kind: 'question', answers: [{ id: 'env', selected: [], custom: 'production' }] })).toThrow(/direct human answer/)
     expect(h.service.pending.get(routed.id)).toBeDefined()
     routed.withdraw()

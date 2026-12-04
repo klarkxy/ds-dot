@@ -303,7 +303,7 @@ export class DotService {
   readonly githubPollCursorStore: GithubPollCursorStore
   private readonly githubPollAdapter: GithubPollSourceAdapter
   private readonly githubPoller: GithubPoller
-  private readonly taskMerges = new Map<string, TaskMerge>()
+  private readonly taskMerges = new Map<string, TaskMerge & { branch: string; lineLimit: number }>()
   readonly watchdog: WatchdogRunner
   private readonly watchdogListeners = new Set<() => void>()
   private settlingTimer?: ReturnType<typeof setInterval>
@@ -3920,10 +3920,9 @@ export class DotService {
     if (!merge || !isTaskMergeCommand(input.toolName, input.arguments, merge)) return undefined
     const signal = AbortSignal.any([AbortSignal.timeout(10_000), ...(input.signal ? [input.signal] : [])])
     try {
-      const output = await this.readGithub(JSON.stringify(['pr', 'view', String(merge.number), '--repo', merge.repo,
-        '--json', 'headRefOid,baseRefName']), signal)
-      const current = githubJson(output) as { headRefOid?: unknown; baseRefName?: unknown } | undefined
-      if (!signal.aborted && current?.headRefOid === merge.head && current.baseRefName === merge.base) return merge
+      const current = await verifyTaskMerge({ ...merge, read: argv => this.readGithub(JSON.stringify(argv), signal, 'github.com') })
+      if (!signal.aborted && !('refusal' in current) && current.head === merge.head
+        && current.base === merge.base && current.method === merge.method) return merge
     } catch { return undefined }
     return undefined
   }
@@ -4070,14 +4069,14 @@ export class DotService {
     }
     const signal = AbortSignal.timeout(30_000)
     const evidence = await verifyTaskMerge({ repo, number, branch: isolation.branch, lineLimit,
-      read: argv => this.readGithub(JSON.stringify(argv), signal) })
+      read: argv => this.readGithub(JSON.stringify(argv), signal, 'github.com') })
     if ('refusal' in evidence) throw new DotError('dot/invalid', `Merge not dispatched: ${evidence.refusal}.`)
     const current = this.store.work.change(changeId)
     if (this.store.link(link.id)?.state !== 'open' || current?.isolation !== isolation
       || current.currentInputRef !== change.currentInputRef || current.control !== change.control) {
       throw new DotError('dot/invalid', 'Merge not dispatched: the task or PR link changed during verification.')
     }
-    const merge = { repo, number, head: evidence.head, base: evidence.base, method: evidence.method }
+    const merge = { repo, number, branch: isolation.branch, lineLimit, head: evidence.head, base: evidence.base, method: evidence.method }
     return this.startWorkSession({
       title: `Merge ${repo}#${number}`,
       taskId: changeId, access: 'write',
@@ -6021,7 +6020,7 @@ export class DotService {
     return released.ok === true
   }
 
-  private async startWorkSession(input: { workspaceId?: string; cwd?: string; title: string; instruction: string; startFromWorkOrder?: boolean; goal?: string; model?: string; taskId?: string; role?: RunKind; access?: RunAccess; priority?: ChangePriority; preset?: string; checkOnly?: boolean; paths?: string; runId?: string; stepRefs?: readonly string[]; origin?: RunOrigin; taskMerge?: TaskMerge }): Promise<string> {
+  private async startWorkSession(input: { workspaceId?: string; cwd?: string; title: string; instruction: string; startFromWorkOrder?: boolean; goal?: string; model?: string; taskId?: string; role?: RunKind; access?: RunAccess; priority?: ChangePriority; preset?: string; checkOnly?: boolean; paths?: string; runId?: string; stepRefs?: readonly string[]; origin?: RunOrigin; taskMerge?: TaskMerge & { branch: string; lineLimit: number } }): Promise<string> {
     const role = input.role ?? 'work'
     if (role !== 'work' && role !== 'rework' && role !== 'review') throw new DotError('dot/invalid', 'invalid role')
     let changeId = input.taskId

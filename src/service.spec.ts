@@ -3066,6 +3066,7 @@ describe('DotService.relayRequest', () => {
           headRepositoryOwner: { login: 'acme' }, headRepository: { name: 'widgets' },
           reviewDecision: scenario === 'changes requested' || scenario.endsWith('empty decision') ? '' : 'APPROVED', additions: 180, deletions: ['200 lines', 'unapproved limit', 'agreed limit'].includes(scenario) ? 20 : 19,
         }
+        let hookState = 'ready'
         const read = vi.spyOn(h.service, 'readGithub').mockImplementation(async raw => {
           const args = JSON.parse(raw!) as string[]
           const value = args[0] === 'api'
@@ -3075,20 +3076,19 @@ describe('DotService.relayRequest', () => {
                   allowed_merge_methods: ['merge'], required_approving_review_count: scenario === 'too few approvals with empty decision' ? 2 : 1,
                 } }]
               : args[3] === 'merge_methods' ? { allow_merge_commit: true, allow_squash_merge: scenario !== 'linear history', allow_rebase_merge: true }
-              : [{ user: { login: 'reviewer' }, state: scenario === 'changes requested' ? 'CHANGES_REQUESTED' : 'APPROVED', commit_id: scenario.startsWith('stale approval') ? 'b'.repeat(40) : head }]
+              : hookState === 'revoked review' ? [] : [{ user: { login: 'reviewer' }, state: scenario === 'changes requested' ? 'CHANGES_REQUESTED' : 'APPROVED', commit_id: scenario.startsWith('stale approval') ? 'b'.repeat(40) : head }]
             : args[1] === 'checks' ? scenario === 'missing checks' ? [] : [
-              { bucket: 'skipping' }, ...(scenario === 'only skipped checks' ? [] : [{ bucket: scenario === 'failed checks' ? 'fail' : 'pass' }]),
+              { bucket: 'skipping' }, ...(scenario === 'only skipped checks' ? [] : [{ bucket: scenario === 'failed checks' || hookState === 'regressed checks' ? 'fail' : 'pass' }]),
             ]
-            : args.at(-1)?.startsWith('headRefOid,')
-              ? { ...pr, headRefOid: scenario === 'changed head' ? 'b'.repeat(40) : head, baseRefName: scenario === 'changed base' ? 'main' : base }
-              : pr
+            : { ...pr, headRefOid: args.at(-1)?.startsWith('headRefOid,') && scenario === 'changed head' ? 'b'.repeat(40) : head,
+              baseRefName: hookState === 'retarget' || (args.at(-1)?.startsWith('headRefOid,') && scenario === 'changed base') ? 'main' : base }
           return fenceUntrustedBlock(JSON.stringify(value))
         })
         const dispatch = h.service.manageTask({ action: 'merge', task_id: task.id, ref, ...(scenario === 'unapproved limit' ? { merge_line_limit: 300 } : {}) })
         if (scenario === 'ready' || scenario === 'linear history' || scenario === 'unspecified methods' || scenario === 'release base' || scenario === 'unicode base' || scenario === 'agreed limit') {
           await expect(dispatch).resolves.toMatch(new RegExp(`^started .+ on ${task.id}$`))
           expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo github.com/acme/widgets --match-head-commit ${head} --${scenario === 'linear history' ? 'rebase' : scenario === 'unspecified methods' ? 'squash' : 'merge'}`)
-          expect(read).toHaveBeenCalledWith(JSON.stringify(['api', `repos/acme/widgets/rules/branches/${encodeURIComponent(base)}`]), expect.any(AbortSignal))
+          expect(read).toHaveBeenCalledWith(JSON.stringify(['api', `repos/acme/widgets/rules/branches/${encodeURIComponent(base)}`]), expect.any(AbortSignal), 'github.com')
           const run = h.store.work.listRuns().find(row => row.changeId === task.id)
           expect(run?.sessionId).toBeTruthy()
           expect(h.service['taskMerges'].has(run!.id)).toBe(true)
@@ -3096,12 +3096,11 @@ describe('DotService.relayRequest', () => {
             await h.service.ensureDot()
             const request = { kind: 'approval' as const, sessionId: run!.sessionId!, subject: 'bash', toolName: 'bash',
               arguments: JSON.stringify({ command: `gh pr merge 42 --repo github.com/acme/widgets --match-head-commit ${head} --merge` }) }
-            for (const currentBase of [base, 'main']) {
-              read.mockResolvedValueOnce(fenceUntrustedBlock(JSON.stringify({ headRefOid: head, baseRefName: currentBase })))
+            for (hookState of ['ready', 'retarget', 'revoked review', 'regressed checks']) {
               const verifiedMergeTarget = await h.service.verifyMergeTarget(request)
               const routed = h.service.relayRequest({ ...request, ...(verifiedMergeTarget ? { verifiedMergeTarget } : {}) })
               if (routed.decided !== 'pending') throw new Error('expected pending merge approval')
-              expect(h.service.pending.get(routed.id)?.humanRequired === true).toBe(currentBase !== base)
+              expect(h.service.pending.get(routed.id)?.humanRequired === true).toBe(hookState !== 'ready')
               routed.withdraw()
             }
           }

@@ -7,7 +7,7 @@ import { COGNITION_HISTORY_MAX, type AgreementEntry, type BoardView, type Cognit
 import { ZERO_USAGE, addUsage } from './context.ts'
 import { applyEvent, createTask, ledgerSummary, markSeen, sortTasks, withPending, type LedgerEvent, type NewTask } from './ledger.ts'
 import { MAX_PAST_SEGMENTS, type PastSegment, type Segment } from './segments.ts'
-import { parseSettings } from './settings.ts'
+import { parseSettings, SELF_MANAGED_FIELDS, SELF_SETTING_APPLIED, SELF_SETTING_SUPERSEDED } from './settings.ts'
 import type { DotCoreSettingsSnapshot } from './core-settings.ts'
 import { isCopyLocale, type CopyLocale } from './i18n/index.ts'
 import { maxEntrySuffix, sameCognitionContent, sameEntries } from './memory.ts'
@@ -32,6 +32,7 @@ export interface DotDomainHandle {
 }
 
 type CommitStep = (domain: DotDomainHandle) => Promise<unknown>
+const SELF_SETTING_INTENT = 'setting:self-apply-intent'
 
 interface SplitLoad {
   readonly migrated: boolean
@@ -268,8 +269,18 @@ export class DotStore {
     const deletes: CommitStep[] = []
     let migrated = false
     for (const [key, value] of table.entries()) {
-      const proposal = parseProposal(value)
+      let proposal = parseProposal(value)
       if (!proposal || proposal.id !== String(key)) continue
+      if (proposal.outcome === SELF_SETTING_INTENT) {
+        migrated = true
+        const target = proposal.target
+        if (target.kind !== 'setting' || !SELF_MANAGED_FIELDS.some(field => field === target.field && this.current[field] === proposal!.after)) {
+          deletes.push(this.deleteStep('proposals', proposal.id))
+          continue
+        }
+        proposal = { ...proposal, status: 'approved', outcome: SELF_SETTING_APPLIED, decidedAt: proposal.createdAt }
+        puts.push(this.putStep('proposals', proposal.id, proposal))
+      }
       this.proposalRows.set(proposal.id, proposal)
       const legacySettingRow = typeof value === 'object' && value !== null && 'field' in value && !('target' in value)
       if (legacySettingRow) {
@@ -695,10 +706,22 @@ export class DotStore {
   }
 
   setSettings(next: DotSettings): Promise<void> {
+    const superseded: Proposal[] = []
+    for (const row of this.proposalRows.values()) {
+      const target = row.target
+      if (row.status !== 'approved' || row.outcome !== SELF_SETTING_APPLIED || target.kind !== 'setting') continue
+      if (!SELF_MANAGED_FIELDS.some(field => field === target.field && this.current[field] !== next[field])) continue
+      const updated = { ...row, outcome: SELF_SETTING_SUPERSEDED }
+      this.proposalRows.set(row.id, updated)
+      superseded.push(updated)
+    }
     this.current = next
     const settings: Record<string, unknown> = { ...next }
     if (this.localePref !== undefined) settings.uiLocale = this.localePref
-    return this.setDot({ settings })
+    if (!superseded.length) return this.setDot({ settings })
+    this.state = { ...this.state, settings }
+    this.changed()
+    return this.commit([...superseded.map(row => this.putStep('proposals', row.id, row)), this.stateStep()])
   }
 
   setUiLocale(locale: CopyLocale): Promise<void> {
@@ -873,6 +896,13 @@ export class DotStore {
       this.putStep('proposals', record.id, record),
       ...evicted.map(row => this.deleteStep('proposals', row.id)),
     ])
+  }
+
+  async applySelfSetting(next: DotSettings, record: Proposal): Promise<void> {
+    const intent = { ...record, status: 'pending', outcome: SELF_SETTING_INTENT }
+    await this.commit([this.putStep('proposals', record.id, intent)])
+    await this.setSettings(next)
+    await this.putProposal(record)
   }
 
   schedule(id: string): ScheduleRecord | undefined { return this.reminders.get(id) }

@@ -62,7 +62,7 @@ export const TOOL = {
  * Settings Dorothy may propose changing; locks themselves are human-only.
  * `agreements` is the human's rules text, edited as one bulk value.
  */
-export const SETTING_FIELDS = ['model', 'approvals', 'questions', 'scope', 'taskModels', 'taskPermission', 'defaultTaskPreset', 'reflection', 'idleCheckMinutes', 'watchdogMode', 'watchdogModel', 'persona', 'address', 'agreements', 'capabilities'] as const
+export const SETTING_FIELDS = ['model', 'approvals', 'questions', 'scope', 'taskModels', 'taskPermission', 'defaultTaskPreset', 'reflection', 'idleCheckMinutes', 'watchdogMode', 'watchdogModel', 'persona', 'address', 'agreements', 'capabilities', 'mcpServers'] as const
 export type SettingField = typeof SETTING_FIELDS[number]
 export type SettingLocks = Readonly<Partial<Record<SettingField, boolean>>>
 
@@ -329,9 +329,10 @@ export interface RecipeProposalView {
   readonly createdAt: number
 }
 
-/** A pending proposal as the panel renders it; recipe rows carry the same diff projection as the Recipes view. */
+/** A proposal as the panel renders it; recipe rows carry the same diff projection as the Recipes view. */
 export type ProposalView = Proposal & {
   readonly installing?: true
+  readonly undoable?: true
   readonly recipeName?: string
   readonly recipe?: RecipeProposalView
 }

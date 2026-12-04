@@ -3198,6 +3198,19 @@ describe('DotService.relayRequest', () => {
     expect(h.service.relayRequest({ kind: 'approval', sessionId: dot, subject: 'bash' })).toEqual({ decided: 'skip' })
   })
 
+  it('does not relay untracked requests until the human approves widening scope', async () => {
+    const h = setup({ scope: 'tracked' })
+    await h.service.ensureDot()
+    const request = { kind: 'approval' as const, sessionId: 'stranger', subject: 'bash', detail: 'arguments: {"command":"echo hello"}' }
+    await expect(h.service.selfSettings.propose({ field: 'scope', value: 'all', reason: 'cover more sessions' })).resolves.toContain('Nothing changed yet')
+    expect(h.service.relayRequest(request)).toEqual({ decided: 'skip' })
+    await h.service.decideProposal(h.service.proposalViews()[0]!.id, true)
+    expect(h.service.relayRequest(request).decided).toBe('pending')
+    await h.service.flushNotices()
+    expect(h.relayed.at(-1)?.text).toContain('echo hello')
+    await h.service.dispose()
+  })
+
   it('requires the original human question channel and rejects a model-supplied production answer', async () => {
     const h = setup({ questions: 'human' })
     await h.service.ensureDot()
@@ -4310,6 +4323,18 @@ describe('factory reset', () => {
     expect(h.store.settings.approvals).toBe(DEFAULT_SETTINGS.approvals)
     expect(h.store.dotSessionId).toBeTruthy()
     expect(h.store.dotSessionId).not.toBe(dot)
+  })
+
+  it('retains a shared MCP credential when approving removal of one server', async () => {
+    const unset = vi.fn(async (_ref: string) => {})
+    const kept = { url: 'https://example.org/mcp', enabled: false, headers: { Authorization: 'Bearer ${credential:DOT_MCP_SHARED_TOKEN}' } }
+    const removed = { ...kept, url: 'https://example.com/mcp', headers: { ...kept.headers, 'X-Token': '${credential:DOT_MCP_ONLY_TOKEN}' } }
+    const h = setup({ mcpServers: { kept, removed } }, undefined, undefined, { credentials: { unset } })
+    await h.service.selfSettings.propose({ field: 'mcpServers', value: { kept }, reason: 'remove unused server' })
+    await h.service.decideProposal(h.service.proposalViews()[0]!.id, true)
+    expect(h.store.settings.mcpServers).toEqual({ kept })
+    expect(unset.mock.calls).toEqual([['DOT_MCP_ONLY_TOKEN']])
+    await h.service.dispose()
   })
 
   it('reports MCP credentials the host store refuses to remove instead of dropping them silently', async () => {

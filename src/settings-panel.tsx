@@ -37,6 +37,7 @@ export interface SettingsApi {
   models(): Promise<unknown>
   proposals(signal: AbortSignal): Promise<ProposalView[]>
   decideProposal(id: string, allow: boolean): Promise<string>
+  undoProposal?(id: string): Promise<string>
   /** Extra-capability catalog + what the live segment applied; absent in tests. */
   capabilities?(signal: AbortSignal): Promise<CapabilityCatalogView>
   /** Dot-local MCP servers + recommended catalog; absent in tests. */
@@ -253,13 +254,14 @@ export interface ProposalsState {
   readonly error: string
   readonly loaded: boolean
   readonly decide: (id: string, allow: boolean) => void
+  readonly undo?: (id: string) => void
   readonly inFlight: ReadonlySet<string>
   readonly revision: number
 }
 
 /** Shared polling/decision hook so the settings drawer keeps badge counts live across every view. */
 export function useProposals(
-  api: Pick<SettingsApi, 'proposals' | 'decideProposal'>,
+  api: Pick<SettingsApi, 'proposals' | 'decideProposal' | 'undoProposal'>,
   enabled: boolean,
   onDecided?: () => void,
   onCountChange?: (count: number) => void,
@@ -274,12 +276,22 @@ export function useProposals(
   onDecidedRef.current = onDecided
   const onCountRef = useRef(onCountChange)
   onCountRef.current = onCountChange
+  const appliedSignature = useRef('')
 
   useEffect(() => {
     if (!enabled) return
     const life = new AbortController()
     const load = () => api.proposals(life.signal).then(
-      next => { setRows(next); setLoaded(true); onCountRef.current?.(next.length); setError('') },
+      next => {
+        if (life.signal.aborted) return
+        setRows(next)
+        setLoaded(true)
+        onCountRef.current?.(next.filter(isPendingProposal).length)
+        setError('')
+        const signature = JSON.stringify(next.filter(row => row.status === 'approved').map(row => [row.id, row.undoable === true]))
+        if (signature !== (appliedSignature.current || '[]')) onDecidedRef.current?.()
+        appliedSignature.current = signature
+      },
       failure => { if (!life.signal.aborted) { setLoaded(true); setError(failure instanceof Error ? failure.message : String(failure)) } },
     )
     void load()
@@ -287,17 +299,24 @@ export function useProposals(
     return () => { life.abort(); clearInterval(timer) }
   }, [api, enabled, refresh])
 
-  const decide = useCallback((id: string, allow: boolean) => {
+  const respond = useCallback((id: string, action: boolean | 'undo') => {
     setError('')
     setInFlight(current => new Set(current).add(id))
-    api.decideProposal(id, allow).then(() => {
+    const request = action === 'undo' ? api.undoProposal!(id) : api.decideProposal(id, action)
+    request.then(() => {
       setRows(current => {
-        const next = current.filter(row => row.id !== id)
-        onCountRef.current?.(next.length)
+        const next = action === 'undo'
+          ? current.map(row => {
+            if (row.id !== id) return row
+            const { undoable: _, ...rest } = row
+            return rest
+          })
+          : current.filter(row => row.id !== id)
+        onCountRef.current?.(next.filter(isPendingProposal).length)
         return next
       })
       setRefresh(value => value + 1)
-      if (allow) setDecidedRev(value => value + 1)
+      if (action !== false) setDecidedRev(value => value + 1)
       onDecidedRef.current?.()
     }, failure => setError(failure instanceof Error ? failure.message : String(failure))).finally(() => {
       setInFlight(current => {
@@ -308,11 +327,14 @@ export function useProposals(
     })
   }, [api])
 
-  return { rows, error, loaded, decide, inFlight, revision: decidedRev }
+  return { rows, error, loaded, decide: (id, allow) => respond(id, allow),
+    ...(api.undoProposal ? { undo: (id: string) => respond(id, 'undo') } : {}), inFlight, revision: decidedRev }
 }
 
+export const isPendingProposal = (row: ProposalView): boolean => (row.status ?? 'pending') === 'pending'
+
 function Proposals({ locale, choices, state, showTitle }: { locale: CopyLocale; choices: readonly ModelMenuChoice[]; state: ProposalsState; showTitle: boolean }) {
-  const { rows, error, decide, inFlight } = state
+  const { rows, error, decide, undo, inFlight } = state
   if (rows.length === 0 && !error) return null
   return (
     <div className="dsh-dot-pane-section">
@@ -366,10 +388,13 @@ function Proposals({ locale, choices, state, showTitle }: { locale: CopyLocale; 
               <p className="dsh-dot-proposal-reason">{row.reason}</p>
               {body}
               {installing ? <span className="dsh-ui-meta">{t(locale, 'sProposalInstalling')}</span> : null}
-              <div className="dsh-ui-actions">
+              {isPendingProposal(row) ? <div className="dsh-ui-actions">
                 <Button variant="primary" size="sm" disabled={deciding} onClick={() => decide(row.id, true)}>{t(locale, 'sApprove')}</Button>
                 <Button variant="ghost" size="sm" disabled={deciding} onClick={() => decide(row.id, false)}>{t(locale, 'sDecline')}</Button>
-              </div>
+              </div> : <div className="dsh-ui-actions">
+                <span className="dsh-ui-meta">{t(locale, 'sProposalApplied')}</span>
+                {row.undoable && undo ? <Button variant="ghost" size="sm" disabled={deciding} onClick={() => undo(row.id)}>{t(locale, 'sProposalUndo')}</Button> : null}
+              </div>}
             </section>
           )
         })}
@@ -1118,6 +1143,7 @@ function GithubSettingsSection({ locale, api, settings, onSave }: {
 const LOCK_SETTING_FIELDS: readonly SettingField[] = [
   'model', 'reflection', 'scope', 'approvals', 'questions', 'taskPermission', 'taskModels', 'idleCheckMinutes',
   'capabilities', 'address', 'persona', 'agreements', 'defaultTaskPreset', 'watchdogMode', 'watchdogModel',
+  'mcpServers',
 ]
 
 export function SettingsPanel({ locale, api, settings, section = 'all', proposals, onSaved, onStatusChange, onProposalCount, renderFactorySlot }: {

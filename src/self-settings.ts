@@ -2,7 +2,7 @@ import { DotError, messageOf, type DotService } from './service.ts'
 import { SETTINGS_UPDATE_HEAD, SETTINGS_UPDATE_TRUST_LINE, SETTING_FIELDS, TOOL, type CapabilityGroupView, type DotSettings, type Proposal, type SettingField } from './contracts.ts'
 import { coreSettingsSnapshot } from './core-settings.ts'
 import { type CopyLocale } from './i18n/index.ts'
-import { lockedField, patchSettings } from './settings.ts'
+import { lockedField, patchSettings, SELF_MANAGED_FIELDS, SELF_SETTING_APPLIED as APPLIED, SELF_SETTING_SUPERSEDED, withoutMcpGrants } from './settings.ts'
 import { defaultAddress, defaultPersona } from './persona.ts'
 import { agreementsText, normalizeAgreements, splitEntryText } from './memory.ts'
 
@@ -19,11 +19,26 @@ function textOf(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value)
 }
 
+function settingText(field: SettingField | 'unknown', value: unknown): string {
+  return field === 'mcpServers' && value !== null && value !== undefined ? Object.keys(value).join(', ') || '(empty)' : textOf(value)
+}
+
 const equal = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right)
+const UNDONE = 'setting:self-undone'
+
+function selfManaged(field: SettingField): boolean {
+  return SELF_MANAGED_FIELDS.some(item => item === field)
+}
+
+export function isSelfAppliedSetting(proposal: Proposal): boolean {
+  return proposal.target.kind === 'setting' && selfManaged(proposal.target.field)
+    && proposal.source === 'dot' && proposal.status === 'approved'
+    && (proposal.outcome === APPLIED || proposal.outcome === UNDONE || proposal.outcome === SELF_SETTING_SUPERSEDED)
+}
 
 export function proposalText(proposal: Proposal): string {
   const field = proposal.target.kind === 'setting' ? proposal.target.field : 'unknown'
-  return `${field}\nBefore: ${textOf(proposal.before)}\nAfter: ${textOf(proposal.after)}\nWhy: ${proposal.reason}`
+  return `${field}\nBefore: ${settingText(field, proposal.before)}\nAfter: ${settingText(field, proposal.after)}\nWhy: ${proposal.reason}`
 }
 
 /** Trusted current-value context carried with the next real delivery; it is not a prompt section or a user instruction. */
@@ -58,24 +73,27 @@ export class SelfSettings {
     const knowledge = await this.dot.knowledgeView()
     const locale = this.dot.locale ?? 'zh'
     const locks = this.dot.store.settings.locks ?? {}
-    const fields = SETTING_FIELDS.map(field => `${field}${locks[field] ? ' [locked by the human]' : ''}: ${textOf(valueOf(this.dot.store.settings, field, agreementsText(knowledge.agreements.entries), locale))}`)
+    const fields = SETTING_FIELDS.map(field => `${field}${locks[field] ? ' [locked by the human]' : ''}: ${settingText(field, valueOf(this.dot.store.settings, field, agreementsText(knowledge.agreements.entries), locale))}`)
     const pending = this.pendingSettingProposals().map(proposal => {
       const field = proposal.target.kind === 'setting' ? proposal.target.field : 'unknown'
       return `${proposal.id} · ${field}: ${proposal.reason}`
     }).join('\n')
-    return `${fields.join('\n')}\n\nOnly propose an unlocked field with ${TOOL.settings} (action=propose); the human must approve it. Locks and homeDir are human-only.${pending ? `\n\nWaiting proposals:\n${pending}` : ''}`
+    return `${fields.join('\n')}\n\nWith ${TOOL.settings} action=propose, unlocked defaultTaskPreset, reflection, idleCheckMinutes, and narrowing scope to tracked apply immediately and must be reported to the human. Widening scope and other unlocked changes require approval. Locks and homeDir are human-only.${pending ? `\n\nWaiting proposals:\n${pending}` : ''}`
   }
 
   async propose(input: { field: string; value: unknown; reason: string }): Promise<string> {
-    return this.dot.serialSettings(() => this.proposeNow(input))
+    const result = await this.dot.serialSettings(() => this.proposeNow(input))
+    if (result.changed) await this.dot.settingsChanged()
+    return result.message
   }
 
-  private async proposeNow(input: { field: string; value: unknown; reason: string }): Promise<string> {
+  private async proposeNow(input: { field: string; value: unknown; reason: string }): Promise<{ message: string; changed: boolean }> {
     const field = lockedField(this.dot.store.settings, input.field)!
     if (!input.reason.trim()) throw new DotError('dot/invalid', 'reason must explain why the change helps')
     const locale = this.dot.locale ?? 'zh'
     let before: unknown
     let after: unknown
+    let next: DotSettings | undefined
     if (field === 'agreements') {
       if (input.value !== null && typeof input.value !== 'string') throw new DotError('dot/invalid', 'agreements must be text or null')
       const knowledge = await this.dot.knowledgeView()
@@ -83,12 +101,17 @@ export class SelfSettings {
       const normalized = input.value === null ? '' : normalizeAgreements(String(input.value))
       after = normalized || null
     } else {
-      const patch = { [field]: input.value }
-      before = valueOf(this.dot.store.settings, field, '', locale)
-      after = valueOf(patchSettings(this.dot.store.settings, patch, locale, await this.capabilityGroups()), field, '', locale)
+      const groups = field === 'capabilities' ? await this.capabilityGroups() : undefined
+      const current = this.dot.store.settings
+      before = valueOf(current, field, '', locale)
+      next = patchSettings(current, { [field]: input.value }, locale, groups)
+      if (field === 'mcpServers') this.dot.checkMcpSettings(current, next)
+      after = valueOf(next, field, '', locale)
     }
     if (this.pendingSettingProposals().some(proposal => proposal.target.kind === 'setting' && proposal.target.field === field)) throw new DotError('dot/proposal-exists', `a change to ${field} already waits for the human; ask them to review it before proposing another`)
     if (equal(before, after)) throw new DotError('dot/invalid', `${field} already has this value`)
+    const apply = next !== undefined && selfManaged(field) && (field !== 'scope' || after === 'tracked')
+    const createdAt = Date.now()
     const proposal: Proposal = {
       id: `setting-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       source: 'dot',
@@ -96,11 +119,30 @@ export class SelfSettings {
       before,
       after,
       reason: input.reason.trim(),
-      status: 'pending',
-      createdAt: Date.now(),
+      status: apply ? 'approved' : 'pending',
+      createdAt,
+      ...(apply ? { decidedAt: createdAt, outcome: APPLIED } : {}),
     }
-    await this.dot.store.putProposal(proposal)
-    return `Proposal ${proposal.id} waits for the human in Settings > Proposed changes. Nothing changed yet.\n${proposalText(proposal)}`
+    if (apply) await this.dot.store.applySelfSetting(next!, proposal)
+    else await this.dot.store.putProposal(proposal)
+    return { changed: apply, message: apply
+      ? `Applied ${field} immediately: ${textOf(before)} → ${textOf(after)}. Undo in Settings > Proposed changes (${proposal.id}).\n${proposalText(proposal)}`
+      : `Proposal ${proposal.id} waits for the human in Settings > Proposed changes. Nothing changed yet.\n${proposalText(proposal)}` }
+  }
+
+  canUndo(proposal: Proposal): boolean {
+    return isSelfAppliedSetting(proposal) && proposal.target.kind === 'setting' && proposal.outcome === APPLIED
+      && equal(valueOf(this.dot.store.settings, proposal.target.field, ''), proposal.after)
+  }
+
+  async undoNow(proposal: Proposal): Promise<string> {
+    if (proposal.target.kind !== 'setting' || this.dot.store.proposal(proposal.id) !== proposal || !this.canUndo(proposal)) {
+      throw new DotError('dot/proposal-stale', 'This change can no longer be undone from Proposed changes.')
+    }
+    const { field } = proposal.target
+    await this.dot.store.setSettings(patchSettings(this.dot.store.settings, { [field]: proposal.before }, this.dot.locale))
+    await this.dot.store.putProposal({ ...proposal, outcome: UNDONE })
+    return `Restored ${field} to ${textOf(proposal.before)}.`
   }
 
   /** Decide one pending setting proposal. The caller owns the settings serial lane. */
@@ -124,13 +166,24 @@ export class SelfSettings {
     }
     try {
       if (field === 'agreements') await this.dot.setAgreements(proposal.after === null ? '' : String(proposal.after), 'human')
-      else await this.dot.store.setSettings(patchSettings(this.dot.store.settings, { [field]: proposal.after }, locale, await this.capabilityGroups()))
+      else {
+        const groups = field === 'capabilities' ? await this.capabilityGroups() : undefined
+        const current = this.dot.store.settings
+        const next = patchSettings(current, { [field]: proposal.after }, locale, groups)
+        if (field === 'mcpServers') {
+          this.dot.checkMcpSettings(current, next)
+          const replacements = Object.entries(next.mcpServers ?? {}).filter(([name, row]) =>
+            Object.hasOwn(current.mcpServers ?? {}, name) && current.mcpServers?.[name]?.url !== row.url).map(([name]) => name)
+          await this.dot.store.setSettings(withoutMcpGrants(next, replacements))
+          await this.dot.releaseRemovedMcpCredentials(current, next)
+        } else await this.dot.store.setSettings(next)
+      }
     } catch (error) {
       throw new DotError('dot/proposal-failed', messageOf(error))
     }
     await this.dot.store.putProposal({ ...proposal, status: 'approved', decidedAt })
     const now = field === 'agreements' ? agreementsText((await this.dot.knowledgeView()).agreements.entries) || null : valueOf(this.dot.store.settings, field, '', locale)
     // Agreements already reach dot before the next message; other fields apply through settingsChanged.
-    return { message: `Approved ${proposal.id}; ${field} is now ${textOf(now)}.`, changed: field !== 'agreements' }
+    return { message: `Approved ${proposal.id}; ${field} is now ${settingText(field, now)}.`, changed: field !== 'agreements' }
   }
 }

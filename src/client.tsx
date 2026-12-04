@@ -96,6 +96,7 @@ export function apply(ctx: Context): void {
     setSettings: patch => call<DotSettings>('settings.set', { patch }),
     proposals: signal => call<ProposalView[]>('proposals.list', {}, signal),
     decideProposal: (id, allow) => call<string>('proposal.decide', { id, allow }),
+    undoProposal: id => call<string>('proposal.undo', { id }),
     capabilities: signal => call<CapabilityCatalogView>('capabilities.catalog', {}, signal),
     mcpList: signal => call<DotMcpListView>('mcp.list', {}, signal),
     mcpCredentialSet: (server: string, value: string) => call<{ configured: boolean; masked?: string }>('mcp.credential.set', { server, value }),

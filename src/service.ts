@@ -76,10 +76,10 @@ import { inboundMessageCount, stamp, transcriptRows, type TranscriptRow } from '
 import { formatDuration, formatTokens } from './ui-copy.ts'
 import type { RawEvent } from './chat.ts'
 import { coreSettingsSnapshot, sameCoreSettings, type DotCoreSettingsSnapshot } from './core-settings.ts'
-import { settingsUpdateBlock, SelfSettings } from './self-settings.ts'
+import { isSelfAppliedSetting, settingsUpdateBlock, SelfSettings } from './self-settings.ts'
 import { approvalCardCopy, copyLocale, t, type CopyLocale } from './i18n/index.ts'
 import { HOST_SCHEDULE_MUTATORS, hostScheduleTargetsDot, isTaskOnlySelector, TASK_ONLY_TOOLS, type CapabilityPluginManager, type DotCapabilities } from './capabilities.ts'
-import type { CapabilityCatalogView, CapabilityGrant, CapabilityGroupView, DotMcpListView, DotMcpServerView } from './contracts.ts'
+import type { CapabilityCatalogView, CapabilityGrant, CapabilityGroupView, DotMcpListView, DotMcpServerView, DotSettings } from './contracts.ts'
 import { dotOwnedCredentialRefs, mcpCredentialRefs } from './contracts.ts'
 import { MCP_CATALOG } from './mcp-catalog.ts'
 import { sharedDotMcp } from './mcp-shared.ts'
@@ -1324,6 +1324,33 @@ export class DotService {
       if (decision.changed) await this.settingsChanged()
       return decision.message
     })
+  }
+
+  async undoSettingProposal(id: string): Promise<string> {
+    return this.track(async () => {
+      const message = await this.serial(async () => {
+        const proposal = this.store.proposal(id)
+        if (!proposal) throw new DotError('dot/unknown-proposal', `unknown proposal ${id || '(missing id)'}`)
+        return this.selfSettings.undoNow(proposal)
+      })
+      await this.settingsChanged()
+      return message
+    })
+  }
+
+  checkMcpSettings(previous: DotSettings, next: DotSettings): void {
+    const globals = new Set(this.options.globalMcpNames?.())
+    const clash = Object.keys(next.mcpServers ?? {}).find(name => !Object.hasOwn(previous.mcpServers ?? {}, name) && globals.has(name))
+    if (clash !== undefined) throw new DotError('dot/mcp-global-conflict', `an MCP server named ${clash} is already connected globally; grant it under extra capabilities instead`)
+  }
+
+  async releaseRemovedMcpCredentials(previous: DotSettings, next: DotSettings): Promise<void> {
+    const removed = Object.entries(previous.mcpServers ?? {}).filter(([name]) => !Object.hasOwn(next.mcpServers ?? {}, name))
+    const retained = new Set(Object.values(this.store.settings.mcpServers ?? {}).flatMap(mcpCredentialRefs))
+    for (const ref of dotOwnedCredentialRefs(removed.map(([, row]) => row))) {
+      if (retained.has(ref)) continue
+      try { await this.options.credentials?.unset?.(ref) } catch { /* best effort */ }
+    }
   }
 
   /** Decline an install proposal, or fail it immediately when this host has no installer. */
@@ -2909,12 +2936,13 @@ export class DotService {
     }
   }
 
-  /** Pending proposals as the panel renders them; recipe rows carry their diff projection. */
+  /** Proposals visible in settings; recipe rows carry their diff projection. */
   proposalViews(): readonly ProposalView[] {
-    return this.store.pendingProposals.map(proposal => {
+    return this.store.proposals.filter(proposal => proposal.status === 'pending' || isSelfAppliedSetting(proposal)).map(proposal => {
       const target = proposal.target
       const row = {
         ...proposal,
+        ...(this.selfSettings.canUndo(proposal) ? { undoable: true as const } : {}),
         ...(this.installingProposals.has(proposal.id) ? { installing: true as const } : {}),
       }
       if (target.kind !== 'recipe') return row

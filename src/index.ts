@@ -21,7 +21,7 @@ import { registerHostRpc, type HostRpcContext } from '@klarkxy/dsh-plugin-kit/ho
 import { installPluginLogger } from '@klarkxy/dsh-plugin-kit/logger'
 import { approvalAuditId, raceApproval } from './approval-relay.ts'
 import type { RawEvent } from './chat.ts'
-import { COGNITION_PROMPT_ENTRIES_DEFAULT, COMPACTION_POLICY, dotOwnedCredentialRefs, mcpCredentialName, mcpGuess, mcpServerOf, MCP_CREDENTIAL_VALUE_MAX, MCP_SERVER_NAME_PATTERN, PLUGIN_NAME, PRESET_ID, RPC_CHANNEL, SERVICE_NAME, validateMcpCredentialSet, type ChatSnapshot, type PendingQuestionItem, type TaskPermission, type TaskRecord } from './contracts.ts'
+import { COGNITION_PROMPT_ENTRIES_DEFAULT, COMPACTION_POLICY, mcpCredentialName, mcpGuess, mcpServerOf, MCP_CREDENTIAL_VALUE_MAX, MCP_SERVER_NAME_PATTERN, PLUGIN_NAME, PRESET_ID, RPC_CHANNEL, SERVICE_NAME, validateMcpCredentialSet, type ChatSnapshot, type PendingQuestionItem, type TaskPermission, type TaskRecord } from './contracts.ts'
 import { checkChatImages } from './chat-images.ts'
 import { CHAT_RPC_BODY_BYTES, checkChatFileIds } from './chat-files.ts'
 import { ChatFeed } from './feed.ts'
@@ -824,6 +824,10 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
           const id = field(payload, 'id')
           return { ok: true, value: await service.decideProposal(typeof id === 'string' ? id : '', field(payload, 'allow') === true) }
         }
+        case 'proposal.undo': {
+          const id = field(payload, 'id')
+          return { ok: true, value: await service.undoSettingProposal(typeof id === 'string' ? id : '') }
+        }
         case 'segment.new': return { ok: true, value: await service.newSegment() }
         case 'update.status': return { ok: true, value: service.updateStatus() ?? null }
         case 'update.check': return { ok: true, value: await service.checkUpdates() }
@@ -973,24 +977,17 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
           return { ok: true, value: await service.restoreCognition(typeof at === 'number' ? at : Number.NaN) }
         }
         case 'settings.set': {
-          const previous = store.settings
-          let groups
-          try { groups = (await service.capabilitiesView()).groups } catch { groups = undefined }
-          const next = patchSettings(previous, field(payload, 'patch'), service.locale, groups)
-          // A new dot-local server may not reuse a global server's name: its
-          // mount would shadow the global group for dot and inherit grants
-          // the human gave to the global row.
-          const added = Object.keys(next.mcpServers ?? {}).filter(name => !(previous.mcpServers !== undefined && name in previous.mcpServers))
-          const clash = added.find(name => globalMcpNames().has(name))
-          if (clash !== undefined) return { ok: false, error: { code: 'dot/mcp-global-conflict', message: `an MCP server named ${clash} is already connected globally; grant it under extra capabilities instead` } }
-          await store.setSettings(next)
+          const { previous, next } = await service.serialSettings(async () => {
+            let groups
+            try { groups = (await service.capabilitiesView()).groups } catch { groups = undefined }
+            const previous = store.settings
+            const next = patchSettings(previous, field(payload, 'patch'), service.locale, groups)
+            service.checkMcpSettings(previous, next)
+            await store.setSettings(next)
+            return { previous, next }
+          })
           await service.settingsChanged()
-          // Removed dot-local servers release the dot-owned credentials their
-          // headers referenced; other refs (hand-entered names) are left alone.
-          const removed = Object.entries(previous.mcpServers ?? {}).filter(([name]) => !(next.mcpServers !== undefined && name in next.mcpServers))
-          for (const ref of dotOwnedCredentialRefs(removed.map(([, row]) => row))) {
-            try { await credentialsService()?.unset?.(await credentialRefFor(ref)) } catch { /* best effort */ }
-          }
+          await service.releaseRemovedMcpCredentials(previous, next)
           logger.info('settings.updated', 'Updated Dot settings via RPC.')
           return { ok: true, value: next }
         }

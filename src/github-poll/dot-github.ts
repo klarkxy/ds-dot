@@ -51,6 +51,7 @@ function parseReadCommand(input: string | undefined): ReadCommand | undefined {
   if (!target || !/^[1-9][0-9]*$/.test(target)) return undefined
 
   let repo: string | undefined
+  let jsonFields: string[] | undefined
   const seen = new Set<string>()
   const approvedFlags: string[] = []
   for (let i = 0; i < flags.length; i += 1) {
@@ -63,9 +64,10 @@ function parseReadCommand(input: string | undefined): ReadCommand | undefined {
     } else if (flag === '--json' && (prView || prChecks || issueView)) {
       const fields = flags[++i]
       if (!fields || !/^[a-z][a-z0-9]*(?:,[a-z][a-z0-9]*)*$/i.test(fields)) return undefined
-      approvedFlags.push(flag, fields)
-    } else if ((flag === '--comments' && (prView || issueView))
-      || (flag === '--required' && prChecks)
+      jsonFields = fields.split(',')
+    } else if (flag === '--comments' && (prView || issueView)) {
+      continue
+    } else if ((flag === '--required' && prChecks)
       || ((flag === '--name-only' || flag === '--patch') && prDiff)
       || (flag === '--log-failed' && runView)) {
       approvedFlags.push(flag)
@@ -74,6 +76,12 @@ function parseReadCommand(input: string | undefined): ReadCommand | undefined {
     }
   }
   if (!repo || (runView && !seen.has('--log-failed'))) return undefined
+  if (jsonFields) {
+    if (seen.has('--comments') && !jsonFields.includes('comments')) jsonFields.push('comments')
+    approvedFlags.push('--json', jsonFields.join(','))
+  } else if (seen.has('--comments')) {
+    approvedFlags.push('--comments')
+  }
   const repository = repo
   return {
     argv: hostname => [command!, subcommand!, target, '--repo', hostname ? `${hostname}/${repository}` : repository, ...approvedFlags],

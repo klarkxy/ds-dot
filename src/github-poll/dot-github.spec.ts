@@ -9,9 +9,11 @@ describe('dot_github', () => {
     [['api', 'repos/acme/widgets/pulls?state=open'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/pulls?state=open']],
     [['api', 'repos/acme/widgets/contents/docs/a%20b.md?ref=topic%2Fdocs'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/contents/docs/a%20b.md?ref=topic%2Fdocs']],
     [['pr', 'view', '5', '-R', 'acme/widgets', '--json', 'number,headRefOid'], ['pr', 'view', '5', '--repo', 'github.example.com/acme/widgets', '--json', 'number,headRefOid']],
+    [['pr', 'view', '5', '-R', 'acme/widgets', '--comments', '--json', 'title'], ['pr', 'view', '5', '--repo', 'github.example.com/acme/widgets', '--json', 'title,comments']],
     [['pr', 'checks', '5', '--repo', 'acme/widgets', '--required'], ['pr', 'checks', '5', '--repo', 'github.example.com/acme/widgets', '--required']],
     [['pr', 'diff', '5', '--repo', 'acme/widgets', '--name-only'], ['pr', 'diff', '5', '--repo', 'github.example.com/acme/widgets', '--name-only']],
     [['issue', 'view', '5', '--repo', 'acme/widgets', '--comments'], ['issue', 'view', '5', '--repo', 'github.example.com/acme/widgets', '--comments']],
+    [['issue', 'view', '5', '--repo', 'acme/widgets', '--json', 'title,comments', '--comments'], ['issue', 'view', '5', '--repo', 'github.example.com/acme/widgets', '--json', 'title,comments']],
     [['run', 'view', '5', '--log-failed', '--repo', 'acme/widgets'], ['run', 'view', '5', '--repo', 'github.example.com/acme/widgets', '--log-failed']],
   ])('passes only validated reads to gh: %j', async (input, expected) => {
     const exec = vi.fn<ExecFileRunner>(async () => ({ stdout: 'result', stderr: '' }))

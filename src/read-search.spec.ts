@@ -56,6 +56,18 @@ describe('Dorothy read-only search', () => {
     )
   })
 
+  it('uses a leading ! to negate a glob character class', async () => {
+    for (const name of ['notes.md', '7notes.md', '!notes.md']) writeFileSync(join(workspace, name), 'public note\n')
+    const pattern = '[!0-9]*.md'
+    const files = await readSearch('glob', { path: workspace, pattern }, home, roots)
+    const matches = await readSearch('grep', { path: workspace, pattern: 'note', include: pattern }, home, roots)
+    for (const result of [files, matches]) {
+      expect(result).toContain(JSON.stringify(join(workspace, 'notes.md')))
+      expect(result).toContain(JSON.stringify(join(workspace, '!notes.md')))
+      expect(result).not.toContain('7notes.md')
+    }
+  })
+
   it('searches all safe files when grep.include is omitted without reading credential paths', async () => {
     const result = await readSearch('grep', { path: workspace, pattern: 'public f[i]xture' }, home, roots)
     expect(result).toBe(`${JSON.stringify(join(workspace, 'src', 'public.txt'))}:2: public fixture`)

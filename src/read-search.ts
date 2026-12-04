@@ -29,7 +29,7 @@ const MATCH_WORKER = `
     const matches = []
     if (paths) {
       const matchBase = filter && !filter.includes('/')
-      const match = filter && require(globMatcher)(filter, { dot: true, nonegate: true })
+      const match = filter && require(globMatcher)(filter, { dot: true, nonegate: true, posix: true })
       for (let i = 0; i < paths.length; i++) {
         if (!match || match(matchBase ? basename(paths[i]) : paths[i])) matches.push(i)
         if (matches.length === limit) break

@@ -3069,7 +3069,7 @@ describe('DotService.relayRequest', () => {
           const value = args[0] === 'api'
             ? args[1] === 'user' ? { login: 'dot' }
               : args[1]?.includes('/rules/branches/') ? [{ type: 'pull_request', parameters: { allowed_merge_methods: ['merge'] } }]
-              : args[1] === 'repos/acme/widgets' ? { allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true }
+              : args[3] === 'merge_methods' ? { allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true }
               : [{ user: { login: 'reviewer' }, state: 'APPROVED', commit_id: scenario === 'stale approval' ? 'b'.repeat(40) : head }]
             : args[1] === 'checks' ? scenario === 'missing checks' ? [] : [{ bucket: scenario === 'failed checks' ? 'fail' : 'pass' }]
             : args.at(-1)?.startsWith('headRefOid,')

@@ -5,6 +5,10 @@ import { CliError, type GhCli, isGhAuthenticationError, redactGithubTokens } fro
 const MAX_OUTPUT = 16_000
 const FALLBACK = 'Use web_fetch for public data or dispatch a task.'
 const TOKEN_ENV_KEYS = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'] as const
+const REPO_FIELDS = {
+  default_branch: '.default_branch',
+  merge_methods: '{allow_merge_commit,allow_squash_merge,allow_rebase_merge}',
+} as const
 
 interface ReadCommand {
   argv(hostname?: string): string[]
@@ -37,11 +41,17 @@ function parseReadCommand(input: string | undefined): ReadCommand | undefined {
   if (!Array.isArray(args) || !args.every(arg => typeof arg === 'string' && !/[\x00-\x1f\x7f]/.test(arg))) return undefined
   const [command, subcommand, target, ...flags] = args as string[]
   if (command === 'api') {
-    if (args.length !== 2 || !subcommand) return undefined
+    if (!subcommand) return undefined
     const endpoint = subcommand.replace(/^\//, '')
     if (!isRestEndpoint(endpoint)) return undefined
+    let jq: string | undefined
+    if (args.length !== 2) {
+      if (args.length !== 4 || target !== '--repo-fields' || !/^repos\/[^/]+\/[^/]+$/.test(endpoint)
+        || !GITHUB_REPO_RE.test(endpoint.slice(6)) || !Object.hasOwn(REPO_FIELDS, flags[0]!)) return undefined
+      jq = REPO_FIELDS[flags[0] as keyof typeof REPO_FIELDS]
+    }
     return {
-      argv: hostname => ['api', ...(hostname ? ['--hostname', hostname] : []), '--method', 'GET', endpoint],
+      argv: hostname => ['api', ...(hostname ? ['--hostname', hostname] : []), '--method', 'GET', endpoint, ...(jq ? ['--jq', jq] : [])],
     }
   }
 

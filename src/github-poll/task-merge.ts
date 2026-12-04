@@ -75,7 +75,7 @@ export async function verifyTaskMerge(input: {
     return { refusal: 'CI checks are missing or not all green' }
   }
   const [repoResult, ruleResult] = await Promise.all([
-    readJson(['api', `repos/${repo}`]),
+    readJson(['api', `repos/${repo}`, '--repo-fields', 'merge_methods']),
     readJson(['api', `repos/${repo}/rules/branches/${encodeURIComponent(data.baseRefName)}`]),
   ])
   const methods = RepoMethods.safeParse(repoResult)

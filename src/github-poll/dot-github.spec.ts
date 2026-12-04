@@ -7,6 +7,7 @@ const json = (...args: string[]) => JSON.stringify(args)
 describe('dot_github', () => {
   it.each([
     [['api', 'repos/acme/widgets/pulls?state=open'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/pulls?state=open']],
+    [['api', 'repos/acme/widgets/contents/docs/a%20b.md?ref=topic%2Fdocs'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/contents/docs/a%20b.md?ref=topic%2Fdocs']],
     [['pr', 'view', '5', '-R', 'acme/widgets', '--json', 'number,headRefOid'], ['pr', 'view', '5', '--repo', 'github.example.com/acme/widgets', '--json', 'number,headRefOid']],
     [['pr', 'checks', '5', '--repo', 'acme/widgets', '--required'], ['pr', 'checks', '5', '--repo', 'github.example.com/acme/widgets', '--required']],
     [['pr', 'diff', '5', '--repo', 'acme/widgets', '--name-only'], ['pr', 'diff', '5', '--repo', 'github.example.com/acme/widgets', '--name-only']],
@@ -29,6 +30,9 @@ describe('dot_github', () => {
     ['api', 'user', '--hostname=other.example'], ['api', 'user', '--template', '{{.}}'],
     ['api', 'https://other.example/user'], ['api', '//other.example/user'], ['api', '{owner}/{repo}'],
     ['api', 'repos/acme/widgets/%2e%2e'], ['api', 'repos/acme/widgets/../issues'], ['api', 'graphql?query=mutation'],
+    ['api', 'repos/acme/widgets/%252e%252e'], ['api', 'repos/acme/widgets/a%2fb'], ['api', 'repos/acme/widgets/a%5Cb'],
+    ['api', 'repos/acme/widgets/a%00b'], ['api', 'repos/acme/widgets/a%zz'], ['api', 'graph%71l?query=mutation'],
+    ['api', 'repos/acme/widgets?next=https://other.example/user'],
     ['pr', 'view', '5', '--repo', 'other.example/acme/widgets'], ['pr', 'view', '5', '--repo', 'acme/widgets', '--web'],
     ['pr', 'checks', '5', '--repo', 'acme/widgets', '--watch'], ['run', 'view', '5', '--repo', 'acme/widgets'],
     ['issue', 'view', '5'], ['issue', 'view', '5', '--repo', '--help'], ['pr', 'view', '5', '--repo', 'acme/widgets', '--json', '--web'],

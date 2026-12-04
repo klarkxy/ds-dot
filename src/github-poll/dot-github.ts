@@ -11,6 +11,19 @@ interface ReadCommand {
   readonly resultExitCodes?: readonly number[]
 }
 
+function isRestEndpoint(endpoint: string): boolean {
+  if (!/^[a-z0-9%][a-z0-9_.~/%-]*(?:\?[a-z0-9_.~%&=+!$'()*,;:@/?-]*)?$/i.test(endpoint)
+    || endpoint.includes('://')) return false
+  const path = endpoint.split('?', 1)[0]!
+  try {
+    const parts = path.split('/').map(segment => decodeURIComponent(segment))
+    return parts[0]?.toLowerCase() !== 'graphql' && parts.every(part =>
+      part && part !== '.' && part !== '..' && !/[/\\\x00-\x1f\x7f]|%[a-f0-9]{2}/i.test(part))
+  } catch {
+    return false
+  }
+}
+
 function parseReadCommand(input: string | undefined): ReadCommand | undefined {
   let args: unknown
   try {
@@ -23,9 +36,7 @@ function parseReadCommand(input: string | undefined): ReadCommand | undefined {
   if (command === 'api') {
     if (args.length !== 2 || !subcommand) return undefined
     const endpoint = subcommand.replace(/^\//, '')
-    const [path] = endpoint.split('?', 1)
-    if (!path || !/^[a-z0-9][a-z0-9_.~/-]*(?:\?[a-z0-9_.~%&=+!$'()*,;:@/?-]*)?$/i.test(endpoint)
-      || path.split('/').some(part => !part || part === '.' || part === '..') || /^graphql(?:\/|$)/i.test(path)) return undefined
+    if (!isRestEndpoint(endpoint)) return undefined
     return {
       argv: hostname => ['api', ...(hostname ? ['--hostname', hostname] : []), '--method', 'GET', endpoint],
     }

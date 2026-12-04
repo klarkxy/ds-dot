@@ -6580,6 +6580,22 @@ describe('recipe proposals', () => {
     await h.service.dispose()
   })
 
+  it('wakes an idle main session for a reflection recipe proposal but not its decision', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    const recipe = await regressed(h)
+    await h.service.reflectionRecipePropose({ recipe: recipe.id, action: 'revise', goal: 'monthly report', reason: 'cadence changed' })
+    const proposal = h.store.pendingProposals[0]!
+    expect(h.delays()).toContain(1500)
+    await h.service['batcher'].drain()
+    expect(h.relayed).toEqual([expect.objectContaining({
+      target: dot, text: expect.stringContaining(`Recipe proposal ${proposal.id}`),
+    })])
+    await h.service.manageRecipe({ action: 'decide', proposal_id: proposal.id, allow: false })
+    expect(h.service['batcher'].waking).toBe(0)
+    await h.service.dispose()
+  })
+
   it('marks a proposal stale when the recipe moved past its base revision', async () => {
     const h = setup()
     const proposal = await legacyDetectorProposal(h, await regressed(h))

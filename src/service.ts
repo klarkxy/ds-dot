@@ -3177,17 +3177,22 @@ export class DotService {
     // a proposal without its recipe is an orphan that survives restart.
     if (!this.store.recipes.some(row => row.id === input.recipe.id)) return undefined
     await this.store.putProposal(proposal)
-    this.holdRecipeNotice(`Recipe proposal ${proposal.id} for ${input.recipe.id} "${input.recipe.name}" (${input.kind}, ${input.origin}): ${input.reason} Review it and decide with dot_recipe action=decide.`)
+    this.queueRecipeNotice(`Recipe proposal ${proposal.id} for ${input.recipe.id} "${input.recipe.name}" (${input.kind}, ${input.origin}): ${input.reason} Review it and decide with dot_recipe action=decide.`, 'recipe-proposal', true)
     return proposal
   }
 
-  /** A non-waking notice for dot, like the recipe-run reminder hold. */
   private holdRecipeNotice(text: string, kind: 'recipe-proposal' | 'result' = 'recipe-proposal'): void {
+    this.queueRecipeNotice(text, kind)
+  }
+
+  private queueRecipeNotice(text: string, kind: 'recipe-proposal' | 'result', wake = false): void {
     const sessionId = this.store.dotSessionId ?? ''
-    this.batcher.hold({
+    const notice = {
       sessionId, kind, text, at: this.now(),
       display: { kind, sessionId, summary: text },
-    })
+    }
+    if (wake) this.batcher.push(notice)
+    else this.batcher.hold(notice)
   }
 
   /**

@@ -3901,14 +3901,13 @@ export class DotService {
         || !['false', 'no'].includes(pushSubmodules.toLowerCase()) || recurseSubmodules === 'true') return undefined
       const read = async (path: string, ...flags: string[]) => githubJson(await this.readGithub(JSON.stringify(['api', path, ...flags]), input.signal, 'github.com'))
       const root = `repos/${repo}`
-      const [metadata, rules, protectedBranches] = await Promise.all([
+      const [metadata, rules, blockedBranch] = await Promise.all([
         read(root, '--repo-fields', 'default_branch') as Promise<{ default_branch?: unknown } | undefined>,
         read(`${root}/rules/branches/${encodeURIComponent(isolation.branch)}`),
-        read(`${root}/branches?protected=true&per_page=100`),
+        read(`${root}/branches?protected=true&per_page=100`, '--protected-task-branch', isolation.branch),
       ])
       if (typeof metadata?.default_branch !== 'string' || metadata.default_branch === isolation.branch
-        || !Array.isArray(rules) || rules.length !== 0 || !Array.isArray(protectedBranches) || protectedBranches.length >= 100
-        || protectedBranches.some(row => typeof row?.name !== 'string' || row.name === isolation.branch)) return undefined
+        || !Array.isArray(rules) || rules.length !== 0 || blockedBranch !== false) return undefined
       return isolation.branch
     } catch { return undefined }
   }

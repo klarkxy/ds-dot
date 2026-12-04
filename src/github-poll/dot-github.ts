@@ -51,6 +51,10 @@ function parseReadCommand(input: string | undefined): ReadCommand | undefined {
       if (args.length === 3 && target === '--review-fields'
         && /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pulls\/[1-9]\d*\/reviews\?per_page=100$/.test(endpoint)) {
         jq = REVIEW_FIELDS
+      } else if (args.length === 4 && target === '--protected-task-branch'
+        && /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/branches\?protected=true&per_page=100$/.test(endpoint)
+        && /^dot\/task-[a-z0-9-]+$/.test(flags[0]!)) {
+        jq = `length >= 100 or any(.[]; .name == ${JSON.stringify(flags[0])})`
       } else {
         if (args.length !== 4 || target !== '--repo-fields' || !/^repos\/[^/]+\/[^/]+$/.test(endpoint)
           || !GITHUB_REPO_RE.test(endpoint.slice(6)) || !Object.hasOwn(REPO_FIELDS, flags[0]!)) return undefined

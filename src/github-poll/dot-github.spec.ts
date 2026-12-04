@@ -94,6 +94,7 @@ describe('dot_github', () => {
     [{ code: 'ENOENT' }, /GitHub CLI is unavailable/],
     [{ code: 1, stderr: 'To get started with GitHub CLI, please run:  gh auth login' }, /not authenticated/],
     [{ code: 1, stderr: 'gh: Bad credentials (HTTP 401)' }, /not authenticated/],
+    [{ code: 1, stderr: 'gh: PRIVATEERROR (HTTP 404)' }, /GitHub request failed \(HTTP 404\)/],
     [{ code: 1, stderr: 'remote text PRIVATEERROR', stdout: 'PRIVATERESULT' }, /request failed/],
     [{ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, /output exceeded.*limit/],
   ])('reports execution failures without probing or leaking raw output', async (error, message) => {

@@ -3896,10 +3896,10 @@ export class DotService {
       ])
       const repo = githubRemoteRepo(urls)
       if (!repo || ref !== `refs/heads/${isolation.branch}` || tags === 'true') return undefined
-      const read = async (path: string) => githubJson(await this.readGithub(JSON.stringify(['api', path]), input.signal))
+      const read = async (path: string, ...flags: string[]) => githubJson(await this.readGithub(JSON.stringify(['api', path, ...flags]), input.signal))
       const root = `repos/${repo}`
       const [metadata, rules, protectedBranches] = await Promise.all([
-        read(root) as Promise<{ default_branch?: unknown } | undefined>,
+        read(root, '--repo-fields', 'default_branch') as Promise<{ default_branch?: unknown } | undefined>,
         read(`${root}/rules/branches/${encodeURIComponent(isolation.branch)}`),
         read(`${root}/branches?protected=true&per_page=100`),
       ])

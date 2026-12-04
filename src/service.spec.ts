@@ -3124,7 +3124,7 @@ describe('DotService.relayRequest', () => {
       const issued = await h.service.reserveWorkRun({ changeId: change.id, cwd: worktree, writeScope: { kind: 'paths', paths: [{ path: '.', type: 'directory' }] } })
       if (!issued.ok) throw new Error(issued.message)
       const read = vi.spyOn(h.service, 'readGithub').mockImplementation(async args => fenceUntrustedBlock(
-        args?.includes('["api","repos/acme/widgets"]') ? '{"default_branch":"main"}' : '[]',
+        args === '["api","repos/acme/widgets","--repo-fields","default_branch"]' ? '{"default_branch":"main"}' : '[]',
       ))
       const input = { sessionId: issued.run.requestedSessionId, toolName: 'bash' }
       const command = 'git push origin HEAD:refs/heads/dot/task-test'

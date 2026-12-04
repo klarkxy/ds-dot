@@ -18,6 +18,8 @@ describe('dot_github', () => {
   })
   it.each([
     [['api', 'repos/acme/widgets/pulls?state=open'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/pulls?state=open']],
+    [['api', 'repos/acme/widgets', '--repo-fields', 'default_branch'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets', '--jq', '{default_branch}']],
+    [['api', 'repos/acme/widgets/pulls/42/reviews?per_page=100', '--review-fields'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/pulls/42/reviews?per_page=100', '--jq', 'map(select(.user != null) | {user: {login: .user.login}, state, commit_id})']],
     [['api', 'repos/acme/widgets/contents/docs/a%20b.md?ref=topic%2Fdocs'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/contents/docs/a%20b.md?ref=topic%2Fdocs']],
     [['api', 'repos/acme/widgets/rules/branches/dot%2Ftask-abc'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/rules/branches/dot%2Ftask-abc']],
     [['api', 'repos/acme/widgets/rules/branches/release%2F1.2%2Bhotfix'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/rules/branches/release%2F1.2%2Bhotfix']],

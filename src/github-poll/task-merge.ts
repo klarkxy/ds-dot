@@ -64,7 +64,7 @@ export async function verifyTaskMerge(input: {
   }
   if (data.additions + data.deletions >= lineLimit) return { refusal: `the diff is not under ${lineLimit} changed lines` }
   if (data.reviewDecision === 'APPROVED') {
-    const reviews = Reviews.safeParse(await readJson(['api', `repos/${repo}/pulls/${number}/reviews?per_page=100`]))
+    const reviews = Reviews.safeParse(await readJson(['api', `repos/${repo}/pulls/${number}/reviews?per_page=100`, '--review-fields']))
     const decisive = new Map<string, { state: string; commit_id: string | null }>()
     if (reviews.success) for (const review of reviews.data) {
       if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) decisive.set(review.user.login.toLowerCase(), review)

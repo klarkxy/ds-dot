@@ -39,7 +39,7 @@ function invocation(argv: readonly string[]): Invocation {
   }
   if (program === 'rg' && args.length >= 1 && args.length <= 2 && args[0]) {
     const path = safePath(args[1] ?? '.')
-    return { program, args: ['--no-config', '--color=never', '--hidden', '--line-number', '--', args[0], path], paths: [path] }
+    return { program, args: ['--no-config', '--no-require-git', '--color=never', '--hidden', '--line-number', '--', args[0], path], paths: [path] }
   }
   if (program === 'git') {
     if (args[0] === 'diff' && args[1] === '--no-index' && args.length === 4) {

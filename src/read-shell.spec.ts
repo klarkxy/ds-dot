@@ -89,6 +89,8 @@ describe.skipIf(!realShell.availability().available)('Bubblewrap inspection', ()
     await Promise.all([
       writeFile(join(root, 'notes.txt'), 'probe safe\n'),
       writeFile(join(root, 'old.txt'), 'old\n'),
+      writeFile(join(root, '.gitignore'), 'build.txt\n'),
+      writeFile(join(root, 'build.txt'), 'probe ignored build output\n'),
       writeFile(join(root, '.env'), 'probe hidden\n'),
       writeFile(join(root, 'credentials.json'), 'probe credentials\n'),
       writeFile(join(root, '.git', 'config'), 'probe git metadata\n'),

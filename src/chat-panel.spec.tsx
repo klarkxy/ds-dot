@@ -808,7 +808,7 @@ describe('ChatPanel activity and notice cards', () => {
       await act(async () => root.render(<ChatPanel locale="zh" api={api} onOpenSession={() => {}} />))
       await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="设置"]')!.click())
       await act(async () => document.querySelector<HTMLButtonElement>('button[data-nav="dispatch"]')!.click())
-      const input = () => document.querySelector<HTMLInputElement>('.dsh-dot-idle-input')!
+      const input = () => document.querySelector<HTMLInputElement>('input[aria-label="例行检查"]')!
       expect(input().value).toBe('10')
 
       idleCheckMinutes = 25

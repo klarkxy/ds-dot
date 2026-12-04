@@ -1,0 +1,101 @@
+import { fenceUntrustedBlock } from '../inbox.ts'
+import { GITHUB_REPO_RE } from '../settings.ts'
+import { type GhCli, isGhAuthenticationError, redactGithubTokens } from './gh-cli.ts'
+
+const MAX_OUTPUT = 16_000
+const FALLBACK = 'Use web_fetch for public data or dispatch a task.'
+const TOKEN_ENV_KEYS = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'] as const
+
+interface ReadCommand {
+  argv(hostname?: string): string[]
+  readonly resultExitCodes?: readonly number[]
+}
+
+function parseReadCommand(input: string | undefined): ReadCommand | undefined {
+  let args: unknown
+  try {
+    args = JSON.parse(input ?? '')
+  } catch {
+    return undefined
+  }
+  if (!Array.isArray(args) || !args.every(arg => typeof arg === 'string' && !/[\x00-\x1f\x7f]/.test(arg))) return undefined
+  const [command, subcommand, target, ...flags] = args as string[]
+  if (command === 'api') {
+    if (args.length !== 2 || !subcommand) return undefined
+    const endpoint = subcommand.replace(/^\//, '')
+    const [path] = endpoint.split('?', 1)
+    if (!path || !/^[a-z0-9][a-z0-9_.~/-]*(?:\?[a-z0-9_.~%&=+!$'()*,;:@/?-]*)?$/i.test(endpoint)
+      || path.split('/').some(part => !part || part === '.' || part === '..') || /^graphql(?:\/|$)/i.test(path)) return undefined
+    return {
+      argv: hostname => ['api', ...(hostname ? ['--hostname', hostname] : []), '--method', 'GET', endpoint],
+    }
+  }
+
+  const prView = command === 'pr' && subcommand === 'view'
+  const prChecks = command === 'pr' && subcommand === 'checks'
+  const prDiff = command === 'pr' && subcommand === 'diff'
+  const issueView = command === 'issue' && subcommand === 'view'
+  const runView = command === 'run' && subcommand === 'view'
+  if (!prView && !prChecks && !prDiff && !issueView && !runView) return undefined
+  if (!target || !/^[1-9][0-9]*$/.test(target)) return undefined
+
+  let repo: string | undefined
+  const seen = new Set<string>()
+  const approvedFlags: string[] = []
+  for (let i = 0; i < flags.length; i += 1) {
+    const flag = flags[i] === '-R' ? '--repo' : flags[i]!
+    if (seen.has(flag)) return undefined
+    seen.add(flag)
+    if (flag === '--repo') {
+      repo = flags[++i]
+      if (!repo || !GITHUB_REPO_RE.test(repo) || /\/\.{1,2}$/.test(repo)) return undefined
+    } else if (flag === '--json' && (prView || prChecks || issueView)) {
+      const fields = flags[++i]
+      if (!fields || !/^[a-z][a-z0-9]*(?:,[a-z][a-z0-9]*)*$/i.test(fields)) return undefined
+      approvedFlags.push(flag, fields)
+    } else if ((flag === '--comments' && (prView || issueView))
+      || (flag === '--required' && prChecks)
+      || ((flag === '--name-only' || flag === '--patch') && prDiff)
+      || (flag === '--log-failed' && runView)) {
+      approvedFlags.push(flag)
+    } else {
+      return undefined
+    }
+  }
+  if (!repo || (runView && !seen.has('--log-failed'))) return undefined
+  const repository = repo
+  return {
+    argv: hostname => [command!, subcommand!, target, '--repo', hostname ? `${hostname}/${repository}` : repository, ...approvedFlags],
+    ...(prChecks ? { resultExitCodes: [1, 8] } : {}),
+  }
+}
+
+function redactOutput(stdout: string): string {
+  for (const key of TOKEN_ENV_KEYS) {
+    const token = process.env[key]
+    if (token) stdout = stdout.replaceAll(token, '[REDACTED]')
+  }
+  return redactGithubTokens(stdout)
+}
+
+export async function readDotGithub(input: string | undefined, createCli: () => GhCli, signal?: AbortSignal): Promise<string> {
+  const command = parseReadCommand(input)
+  if (!command) return 'Refused: only GET api, pr view/checks/diff, issue view, and run view --log-failed are allowed with the documented arguments.'
+
+  try {
+    const cli = createCli()
+    const { stdout } = await cli.exec(command.argv(cli.hostname), signal, command.resultExitCodes)
+    const output = redactOutput(stdout)
+    const fenced = fenceUntrustedBlock(output.slice(0, MAX_OUTPUT))
+    return output.length > MAX_OUTPUT ? `${fenced}\nGitHub output truncated to ${MAX_OUTPUT} characters.` : fenced
+  } catch (error) {
+    if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error
+    const message = error instanceof Error ? error.message : ''
+    if (isGhAuthenticationError(error) || /not logged (?:in|into)|set the GH_TOKEN environment variable/i.test(message)) {
+      return `Refused: GitHub CLI is not authenticated. ${FALLBACK}`
+    }
+    if (/\((?:ENOENT|EACCES|ENOEXEC)\)$/.test(message)) return `Refused: GitHub CLI is unavailable. ${FALLBACK}`
+    if (message.endsWith('output exceeded buffer limit')) return `Refused: GitHub output exceeded the capture limit. Narrow the read. ${FALLBACK}`
+    return `Refused: GitHub request failed. Verify the repository and arguments. ${FALLBACK}`
+  }
+}

@@ -7,6 +7,7 @@ import { normalizeGithubRepo } from '../settings.ts'
 import type { ChangeRecord, RunRecord } from '../work.ts'
 import type { GithubPollCursorStore, StreamName } from './cursor-store.ts'
 import { RETRY_WINDOW_MS, deliveryHandoff } from './cursor-store.ts'
+import { readDotGithub } from './dot-github.ts'
 import { CliError, GhCli, isGhAuthenticationError, normalizeGhHostname, redactGithubTokens, testGhAvailability, type ExecFileRunner } from './gh-cli.ts'
 import { ciCounts, ciFailures, ciSummary, pullChecks, reviewThread } from './github-read.ts'
 import { PullSchema, autoLinkBranchPull, buildPullInboxInput, type GhPull } from './pull-lifecycle.ts'
@@ -180,10 +181,10 @@ export class GithubPoller {
     else clearTimeout(handle as ReturnType<typeof setTimeout>)
   }
 
-  private createCli(settings: GithubPollSettings): GhCli {
+  private createCli(settings: GithubPollSettings, ghPath = settings.ghPath): GhCli {
     if (this.deps.cliFactory) return this.deps.cliFactory(settings)
     return new GhCli({
-      ghPath: settings.ghPath,
+      ghPath,
       ...(settings.hostname ? { hostname: settings.hostname } : {}),
       ...(this.deps.exec ? { exec: this.deps.exec } : {}),
       onError: error => { if (isGhAuthenticationError(error)) this.availabilityCache = undefined },
@@ -241,6 +242,14 @@ export class GithubPoller {
       repos: override?.repos ?? settings.repos,
       ...(this.deps.exec ? { exec: this.deps.exec } : {}),
     })
+  }
+
+  readGithub(args: string | undefined, signal?: AbortSignal): Promise<string> {
+    return readDotGithub(args, () => {
+      const settings = this.deps.settings()
+      const cached = this.cachedAvailability(settings, this.now)
+      return this.createCli(settings, cached?.resolvedPath)
+    }, signal)
   }
 
   status(): GithubPollStatusView {
@@ -332,6 +341,13 @@ export class GithubPoller {
     return JSON.stringify([ghPath, host])
   }
 
+  private cachedAvailability(settings: GithubPollSettings, now: number): GithubPollTestResult | undefined {
+    const cached = this.availabilityCache
+    if (!cached || cached.key !== this.availabilityKey(settings)) return undefined
+    const age = now - cached.checkedAt
+    return age >= 0 && age < GH_AVAILABILITY_CACHE_TTL_MS ? cached.result : undefined
+  }
+
   private rateLimitHint(repos: readonly string[]): { readonly remaining?: number; readonly limit?: number } {
     let remaining: number | undefined
     let limit: number | undefined
@@ -387,18 +403,13 @@ export class GithubPoller {
       const cli = this.createCli(settings)
       const availabilityKey = this.availabilityKey(settings)
       const rateLimit = this.rateLimitHint(pollRepos)
-      const cached = this.availabilityCache
-      const cacheAge = cached ? roundStartMs - cached.checkedAt : Number.POSITIVE_INFINITY
-      const cacheValid = cached !== undefined
-        && cached.key === availabilityKey
-        && cacheAge >= 0
-        && cacheAge < GH_AVAILABILITY_CACHE_TTL_MS
+      const cached = this.cachedAvailability(settings, roundStartMs)
       let avail!: GithubPollTestResult
-      if (cacheValid && cached) {
-        avail = this.withRateLimitHint(cached.result, rateLimit)
+      if (cached) {
+        avail = this.withRateLimitHint(cached, rateLimit)
       }
       try {
-        if (!cacheValid) {
+        if (!cached) {
           avail = await testGhAvailability({
             ghPath: settings.ghPath,
             ...(settings.hostname ? { hostname: settings.hostname } : {}),

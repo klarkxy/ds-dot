@@ -419,6 +419,10 @@ describe('gh transport cache and probe invalidation', () => {
       expect(await h.service.pollGithubNow()).toEqual({ ok: true, events: 0 })
       expect(probeCounts(calls)).toEqual({ version: 1, auth: 1, rateLimit: 1 })
 
+      const beforeRead = calls.length
+      expect(await h.service.readGithub('["api","user"]')).toMatch(/<dot-inbox-untrusted-/)
+      expect(calls.slice(beforeRead)).toEqual([['api', '--method', 'GET', 'user']])
+
       now += 120_000
       expect(await h.service.pollGithubNow()).toEqual({ ok: true, events: 0 })
       expect(probeCounts(calls)).toEqual({ version: 1, auth: 1, rateLimit: 1 })

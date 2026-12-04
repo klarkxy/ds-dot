@@ -32,6 +32,10 @@ describe('coordinator prompt contract', () => {
     expect(DOT_INSTRUCTIONS).toContain('file:<path>')
     expect(DOT_INSTRUCTIONS).toContain(`${TOOL.workspace} action=read`)
   })
+  it('prefers the read-only GitHub tool and dispatches writes', () => {
+    expect(DOT_INSTRUCTIONS).toContain(`For GitHub reads, prefer ${TOOL.github}`)
+    expect(DOT_INSTRUCTIONS).toContain('Dispatch a run for all GitHub writes')
+  })
   it('keeps request facts separate from resident approval guidance', () => {
     const notice = formatNotices([{ sessionId: 'task', kind: 'approval', requestId: 'ap-1', text: 'ap-1 · pwsh · sandbox boundary', at: 0 }])
     expect(notice).toContain('ap-1')

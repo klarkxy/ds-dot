@@ -304,7 +304,7 @@ export class GhCli {
   }
 
   /** Execute `gh` without shell interpolation; never passes `gh auth token`. */
-  async exec(args: readonly string[], signal?: AbortSignal): Promise<{ readonly stdout: string; readonly stderr: string; readonly binary: string }> {
+  async exec(args: readonly string[], signal?: AbortSignal, resultExitCodes: readonly number[] = []): Promise<{ readonly stdout: string; readonly stderr: string; readonly binary: string }> {
     if (args[0] === 'auth' && args[1] === 'token') {
       throw new CliError('Refused: gh auth token must never be called')
     }
@@ -327,8 +327,12 @@ export class GhCli {
         return { stdout: res.stdout, stderr: redactGithubTokens(res.stderr), binary: bin }
       } catch (error) {
         lastError = error
-        const code = (error as { code?: unknown } | undefined)?.code
+        const { code, stdout } = (error ?? {}) as { code?: unknown; stdout?: unknown }
         if (code === 'ENOENT') continue
+        if (!signal?.aborted && typeof code === 'number' && resultExitCodes.includes(code) && typeof stdout === 'string' && stdout.trim()) {
+          this.resolvedBin = bin
+          return { stdout, stderr: '', binary: bin }
+        }
         throw this.convertedError(error, bin)
       }
     }

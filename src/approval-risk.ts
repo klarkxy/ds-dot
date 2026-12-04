@@ -113,7 +113,7 @@ function approvalCommand(raw: string | undefined, exact = false): string {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
     const keys = ['command', 'cmd', 'script', 'CommandLine'].filter(key => Object.hasOwn(parsed, key))
     if (keys.length !== 1) return ''
-    if (exact && Object.keys(parsed).some(key => ![keys[0], 'workdir', 'cwd', 'workingDirectory', 'working_directory', 'description', 'timeout', 'timeout_ms', 'sandbox_permissions', 'justification'].includes(key))) return ''
+    if (exact && Object.keys(parsed).some(key => ![keys[0], 'description', 'timeout', 'timeoutMs', 'timeout_ms', 'sandbox_permissions', 'justification'].includes(key))) return ''
     const command = parsed[keys[0]!]
     return typeof command === 'string' ? command.trim() : ''
   } catch { return raw.trim() }

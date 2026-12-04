@@ -25,6 +25,11 @@ describe('approval risk', () => {
     const base = 'gh pr merge 42 --repo github.com/acme/widgets'
     const command = `${base} --match-head-commit ${merge.head} --squash`
     expect(assess(command)).toEqual({ forced: false, reasons: [], cautions: ['publish'] })
+    expect(assess(JSON.stringify({ command, timeoutMs: 20_000, description: 'Merge the verified PR' })).cautions).toContain('publish')
+    expect(assess(JSON.stringify({ command, cwd: '/other' })).reasons).toContain('publish')
+    expect(assessApprovalRisk({ toolName: 'bash', ownWorktree: true, pushBranch: branch,
+      arguments: JSON.stringify({ command: `git push origin HEAD:refs/heads/${branch}`, timeoutMs: 20_000 }),
+    }).cautions).toContain('publish')
     expect(assessApprovalRisk({ toolName: 'bash', arguments: command }).reasons).toContain('publish')
     for (const request of [
       base, command.replace('42', '43'), command.replace(merge.head, 'b'.repeat(40)),

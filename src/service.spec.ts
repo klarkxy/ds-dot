@@ -8241,52 +8241,53 @@ describe('DotService background quiet wait', () => {
   })
 })
 
-describe('dot-worker preset selection and security hook parity', () => {
-  it('routes dispatches via defaultTaskPreset (overridden by dot_task preset and falling back when missing/broken)', async () => {
+describe('task preset selection and security hook parity', () => {
+  it('falls back to the live host default with a stored dot-worker setting and honors explicit presets', async () => {
     const h = setup({ defaultTaskPreset: 'dot-worker' })
-    let presets = [{ id: 'standard' }, { id: 'dot-worker' }, { id: 'ptc' }, { id: 'dot' }] as Array<{ id: string; broken?: string }>
-    h.host.listPresets = async () => ({ fallback: 'standard', presets })
+    h.host.listPresets = async () => ({
+      fallback: 'reviewer',
+      presets: [{ id: 'standard' }, { id: 'reviewer', description: 'Review changes' }, { id: 'ptc' }, { id: 'dot' }, { id: 'broken', broken: 'cannot load' }],
+    })
     try {
       await h.service.ensureDot()
 
-      // 1. Omitting preset picks configured defaultTaskPreset ('dot-worker')
-      const c1 = await h.service.createWorkChange({ title: 'WorkerDefault', cwd: '/w1', goal: 'g', at: 1 })
+      expect(JSON.parse(await h.service.manageTask({ action: 'presets' }))).toEqual({
+        default: 'reviewer',
+        presets: [{ id: 'standard' }, { id: 'reviewer', description: 'Review changes' }, { id: 'ptc' }],
+      })
+      const c1 = await h.service.createWorkChange({ title: 'HostDefault', cwd: '/w1', goal: 'g', at: 1 })
       const d1 = await h.service.manageTask({ action: 'dispatch', task_id: c1.id, access: 'read', instruction: 'run with default' })
       const r1 = /started (run-\d+)/.exec(d1)![1]!
       const run1 = h.store.work.run(r1)!
-      expect(run1.expectedPreset).toBe('dot-worker')
-      expect(h.calls.some(call => call.startsWith(`create ${run1.sessionId} `) && call.endsWith(' preset=dot-worker'))).toBe(true)
-      await expect(h.host.findSession(run1.sessionId!)).resolves.toMatchObject({ preset: 'dot-worker' })
+      expect(run1.expectedPreset).toBeUndefined()
+      expect(h.calls.some(call => call.startsWith(`create ${run1.sessionId} `) && !call.includes('preset='))).toBe(true)
+      expect(h.store.settings.defaultTaskPreset).toBe('dot-worker')
 
       // 2. Explicit dot_task preset ('standard' or 'ptc') overrides defaultTaskPreset
       const c2 = await h.service.createWorkChange({ title: 'ExplicitStandard', cwd: '/w2', goal: 'g', at: 1 })
       const d2 = await h.service.manageTask({ action: 'dispatch', task_id: c2.id, access: 'read', preset: 'standard', instruction: 'override to standard' })
       const r2 = /started (run-\d+)/.exec(d2)![1]!
       const run2 = h.store.work.run(r2)!
-      expect(run2.expectedPreset).toBeUndefined()
-      expect(h.calls.some(call => call.startsWith(`create ${run2.sessionId} `) && !call.includes('preset='))).toBe(true)
+      expect(run2.expectedPreset).toBe('standard')
+      expect(h.calls.some(call => call.startsWith(`create ${run2.sessionId} `) && call.endsWith(' preset=standard'))).toBe(true)
 
       const c3 = await h.service.createWorkChange({ title: 'ExplicitPtc', cwd: '/w3', goal: 'g', at: 1 })
       const d3 = await h.service.manageTask({ action: 'dispatch', task_id: c3.id, access: 'read', preset: 'ptc', instruction: 'override to ptc' })
       const r3 = /started (run-\d+)/.exec(d3)![1]!
       expect(h.store.work.run(r3)!.expectedPreset).toBe('ptc')
 
-      // 3. Broken or absent dot-worker falls back to host 'standard' without throwing
-      presets = [{ id: 'standard' }, { id: 'dot-worker', broken: 'mount error' }]
-      const c4 = await h.service.createWorkChange({ title: 'BrokenWorkerFallback', cwd: '/w4', goal: 'g', at: 1 })
-      const d4 = await h.service.manageTask({ action: 'dispatch', task_id: c4.id, access: 'read', instruction: 'fallback check' })
-      const r4 = /started (run-\d+)/.exec(d4)![1]!
-      expect(h.store.work.run(r4)!.expectedPreset).toBeUndefined()
+      const c4 = await h.service.createWorkChange({ title: 'RetiredPreset', cwd: '/w4', goal: 'g', at: 1 })
+      await expect(h.service.manageTask({ action: 'dispatch', task_id: c4.id, access: 'read', preset: 'dot-worker', instruction: 'dispatch' })).rejects.toThrow(/no preset "dot-worker"/)
     } finally {
       await h.service.dispose()
     }
   })
 
-  it('enforces guardRunWriteTool, sealChildSession, TASK_ONLY_TOOLS isolation, and approval/question relay on dot-worker runs identically to standard', async () => {
-    const h = setup({ defaultTaskPreset: 'dot-worker', approvals: 'dot', questions: 'dot' })
+  it('enforces guardRunWriteTool, sealChildSession, TASK_ONLY_TOOLS isolation, and approval/question relay on named host presets', async () => {
+    const h = setup({ approvals: 'dot', questions: 'dot' })
     h.host.listPresets = async () => ({
       fallback: 'standard',
-      presets: [{ id: 'standard' }, { id: 'dot-worker' }],
+      presets: [{ id: 'standard' }, { id: 'custom' }],
     })
 
     const ctx = new Context()
@@ -8337,13 +8338,13 @@ describe('dot-worker preset selection and security hook parity', () => {
     try {
       await h.service.ensureDot()
 
-      // 1. Read-only dot-worker run: denies child tools, registers dot_peer, blocks write tool
+      // 1. Read-only run: denies child tools, registers dot_peer, blocks write tool
       const readChange = await h.service.createWorkChange({ title: 'ReadWorker', cwd: '/repo', goal: 'inspect', at: 1 })
-      const readRes = await h.service.manageTask({ action: 'dispatch', task_id: readChange.id, access: 'read', instruction: 'inspect safely' })
+      const readRes = await h.service.manageTask({ action: 'dispatch', task_id: readChange.id, access: 'read', preset: 'custom', instruction: 'inspect safely' })
       const readRunId = /started (run-\d+)/.exec(readRes)![1]!
       const readSid = h.store.work.run(readRunId)!.sessionId!
       const readAgent = liveAgents.get(readSid)!
-      expect(h.store.work.run(readRunId)!.expectedPreset).toBe('dot-worker')
+      expect(h.store.work.run(readRunId)!.expectedPreset).toBe('custom')
       expect(ctx.tools.get('dot_peer', readAgent as never)).toBeDefined()
       expect(ctx.tools.get('subagent', readAgent as never)).toBeUndefined()
 
@@ -8358,19 +8359,20 @@ describe('dot-worker preset selection and security hook parity', () => {
       expect(readExec.results[0]?.result).toMatchObject({ isError: true })
       expect(readExec.results[1]?.result).toMatchObject({ isError: true })
 
-      // 2. Scoped write dot-worker run: allows declared file, blocks undeclared file
+      // 2. Scoped write run: allows declared file, blocks undeclared file
       const writeChange = await h.service.createWorkChange({ title: 'WriteWorker', cwd: '/repo', goal: 'edit one file', at: 1 })
       const writeRes = await h.service.manageTask({
         action: 'dispatch',
         task_id: writeChange.id,
         access: 'write',
+        preset: 'custom',
         paths: JSON.stringify([{ path: 'src/ok.ts', type: 'file' }]),
         instruction: 'edit src/ok.ts',
       })
       const writeRunId = /started (run-\d+)/.exec(writeRes)![1]!
       const writeSid = h.store.work.run(writeRunId)!.sessionId!
       const writeAgent = liveAgents.get(writeSid)!
-      expect(h.store.work.run(writeRunId)!.expectedPreset).toBe('dot-worker')
+      expect(h.store.work.run(writeRunId)!.expectedPreset).toBe('custom')
 
       const writeExec = await ctx.tools.execute({
         agent: writeAgent as never,
@@ -8390,7 +8392,7 @@ describe('dot-worker preset selection and security hook parity', () => {
         expect(() => patchSettings(h.store.settings, { capabilities: { grants: { [`tool:${toolName}`]: 'auto' } } })).toThrow(/task runs/)
       }
 
-      // 4. Approval & user-question relay works identically on dot-worker sessions
+      // 4. Approval & user-question relay works identically on named presets
       const approvalRoute = h.service.relayRequest({
         kind: 'approval',
         sessionId: writeSid,

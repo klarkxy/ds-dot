@@ -20,8 +20,8 @@
 {"kind":"recording","file":"recordings/mcp-servers.json"}
 {"kind":"recording","file":"recordings/entry-knowledge.json"}
 {"kind":"post","file":"posts/welcome.json"}
-{"kind":"post","file":"posts/parallel-and-diff.json"}
 {"kind":"post","file":"posts/notes-and-quiet.json"}
+{"kind":"post","file":"posts/parallel-and-diff.json"}
 {"kind":"post","file":"posts/github-watch.json"}
 {"kind":"post","file":"posts/oranges-and-hello.json"}
 {"kind":"post","file":"posts/recipe-book.json"}

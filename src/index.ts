@@ -49,7 +49,6 @@ import { DotStore, type DotDomainHandle } from './store.ts'
 import { DOT_INHERITED_ALLOW } from './tools.ts'
 import { copyLocale, fillText, t } from './ui-copy.ts'
 import { WATCHDOG_INSTRUCTIONS, WATCHDOG_PRESET_ID } from './watchdog.ts'
-import { registerWorkerPreset } from './worker-preset.ts'
 
 export const name = PLUGIN_NAME
 export const inject = ['storageDomain', 'sessions', 'sessionController', 'workspaceRegistry', 'sessionQuery', 'agentPresets', 'agents', 'agentDefaultModel', 'webServer', 'connection'] as const
@@ -445,8 +444,6 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       invokePresetDispose(current)
     }
   }, 'dot.reflection-preset')
-
-  ctx.effect(() => registerWorkerPreset(ctx, logger), 'dot.worker-preset')
 
   // The internal read-only watchdog judge preset: zero file/shell/task tools.
   ctx.effect(() => {

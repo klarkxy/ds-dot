@@ -11,9 +11,9 @@ export type { SettingsSection } from './chat-hooks.ts'
 import { CapabilitiesMcpPanel, SegmentedChoice } from './capabilities-mcp-panel.tsx'
 import {
   DEFAULT_GITHUB_POLL_SETTINGS, GITHUB_ADMISSION_ACTIONS, GITHUB_EVENT_TYPES, GITHUB_POLL_DEFAULT_SOURCE_ID,
-  GITHUB_POLL_MAX_INTERVAL_SEC, GITHUB_POLL_MIN_INTERVAL_SEC, GITHUB_SENDER_CLASSES, TASK_PRESET_OPTIONS,
+  GITHUB_POLL_MAX_INTERVAL_SEC, GITHUB_POLL_MIN_INTERVAL_SEC, GITHUB_SENDER_CLASSES,
   WATCHDOG_MODES,
-  type ApprovalMode, type CapabilityCatalogView, type CapabilityGrant, type DefaultTaskPreset, type DotMcpListView,
+  type ApprovalMode, type CapabilityCatalogView, type CapabilityGrant, type DotMcpListView,
   type DotSettings, type FactoryResetPreview, type FactoryResetResult, type GithubAdmissionAction,
   type GithubAdmissionRule, type GithubEventType, type GithubPollSettings, type GithubPollStatusView,
   type GithubPollTestResult, type GithubSenderClass, type KeepaliveInfo, type ModelChoice, type SettingField,
@@ -1469,9 +1469,6 @@ export function SettingsPanel({ locale, api, settings, section = 'all', proposal
                   />}
                 />
               ) : null}
-              <Field label={t(locale, 'sDefaultTaskPreset')} tip={t(locale, 'sDefaultTaskPresetDesc')}>
-                <SegmentedChoice locale={locale} label={t(locale, 'sDefaultTaskPreset')} value={settings.defaultTaskPreset ?? 'standard'} options={TASK_PRESET_OPTIONS} labelKeyOf={opt => `sDefaultTaskPreset_${opt}`} onChange={next => save({ defaultTaskPreset: next })} />
-              </Field>
               <Field label={t(locale, 'sWatchdogMode')} tip={t(locale, 'sWatchdogModeDesc')}>
                 <SegmentedChoice
                   locale={locale}

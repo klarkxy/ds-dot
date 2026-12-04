@@ -87,7 +87,7 @@ describe('routine check setting', () => {
     await act(async () => { await Promise.resolve() })
     const cards = [...document.querySelectorAll<HTMLElement>('.dsh-dot-pane-section')]
     expect(cards[0]?.textContent).toContain('Cache duration')
-    expect(cards[0]?.textContent).toContain('Task preset')
+    expect(cards[0]?.textContent).not.toContain('Task preset')
     expect(cards[0]?.textContent).toContain('Stall detection')
     expect(cards[1]?.textContent).toContain('Locked settings')
     const lockRows = [...document.querySelectorAll<HTMLElement>('.dsh-dot-lock-check')]
@@ -1355,7 +1355,7 @@ describe('dispatch settings layout', () => {
     }
   })
 
-  it('renders default task preset select, saves changes, keeps select enabled when locked, and formats proposals', async () => {
+  it('hides the retired preset picker without changing the stored value or proposal history', async () => {
     const saves: Array<Partial<DotSettings>> = []
     const proposals = [
       {
@@ -1376,7 +1376,7 @@ describe('dispatch settings layout', () => {
       },
     ]
     const decisions: Array<{ id: string; allow: boolean }> = []
-    let current: DotSettings = { ...DEFAULT_SETTINGS }
+    let current: DotSettings = { ...DEFAULT_SETTINGS, defaultTaskPreset: 'dot-worker' }
     const api = {
       models: async () => catalog,
       settings: async () => current,
@@ -1397,17 +1397,14 @@ describe('dispatch settings layout', () => {
     await act(async () => { await Promise.resolve() })
 
     expect(document.querySelector('select[aria-label="Task preset"]')).toBeNull()
-    const tablist = () => document.querySelector('[role="tablist"][aria-label="Task preset"]')!
-    expect(tablist()).not.toBeNull()
-    expect([...tablist().querySelectorAll('[role="tab"]')].map(el => el.textContent)).toEqual(['Standard', 'Lightweight'])
-    expect(document.querySelector('button.dsh-dot-help-tip[aria-label="About Task preset"]')).not.toBeNull()
-    const lightweight = [...tablist().querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(el => el.textContent === 'Lightweight')!
-    await act(async () => lightweight.click())
-    expect(saves.at(-1)).toEqual({ defaultTaskPreset: 'dot-worker' })
+    expect(document.querySelector('[role="tablist"][aria-label="Task preset"]')).toBeNull()
+    expect(document.querySelector('button.dsh-dot-help-tip[aria-label="About Task preset"]')).toBeNull()
+    expect(saves).toEqual([])
 
     await act(async () => root.render(<Harness locale="zh" section="advanced" />))
-    expect(document.body.textContent).toContain('任务预设')
-    expect(document.body.textContent).toContain('轻量')
+    expect(document.querySelector('[role="tablist"][aria-label="任务预设"]')).toBeNull()
+    expect(document.querySelector('button.dsh-dot-help-tip[aria-label="关于任务预设"]')).toBeNull()
+    expect(document.body.textContent).not.toContain('轻量')
 
     await act(async () => root.render(<Harness locale="en" section="proposals" />))
     await act(async () => { await Promise.resolve() })

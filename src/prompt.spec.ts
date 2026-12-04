@@ -118,7 +118,8 @@ describe('coordinator prompt contract', () => {
     expect(DOT_INSTRUCTIONS).toContain('You never edit files or run commands yourself, even if a tool for it appears; those tools belong to runs.')
     expect(DOT_INSTRUCTIONS).toContain(`reading a delivered file or two with read or ${TOOL.workspace} action=read`)
     expect(DOT_INSTRUCTIONS).toContain('Files attached in chat arrive as saved read-only paths')
-    expect(DOT_INSTRUCTIONS).toContain('Choose task presets by fit: "ptc" for scripted batch work, "cordis" for DSH plugin development.')
+    expect(DOT_INSTRUCTIONS).toContain(`use ${TOOL.task} action=presets to see the host's usable presets`)
+    expect(DOT_INSTRUCTIONS).toContain("pick a preset by the task's needs")
   })
   it('carries no leftover vocabulary from the removed regimes', () => {
     for (const stale of ['approvalNotice', 'assessApprovalRisk', 'EPERM', 'call action=list', 'dot_start_task', 'check_only', 'Every reply to the human ends with', 'every reply goes inside a card', 'end with one show_view']) {

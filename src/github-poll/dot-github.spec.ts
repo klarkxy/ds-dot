@@ -77,6 +77,15 @@ describe('dot_github', () => {
     expect(output).toMatch(/^<(dot-inbox-untrusted-[^>]+)>\nbuild\tfail\n<\/\1>$/)
   })
 
+  it.each(['', 'required '])('returns a fenced empty list when no %schecks are reported', async (required) => {
+    const cli = new GhCli({ exec: async () => {
+      throw Object.assign(new Error('gh reported no checks'), { code: 1, stderr: `no ${required}checks reported on the 'topic' branch\n` })
+    } })
+    const args = json('pr', 'checks', '5', '--repo', 'acme/widgets', ...(required ? ['--required'] : []))
+    expect(await readDotGithub(args, () => cli)).toMatch(/^<(dot-inbox-untrusted-[^>]+)>\n\[\]\n<\/\1>$/)
+    expect(await readDotGithub(json('api', 'user'), () => cli)).toMatch(/^Refused: GitHub request failed/)
+  })
+
   it.each([
     [{ code: 'ENOENT' }, /GitHub CLI is unavailable/],
     [{ code: 1, stderr: 'To get started with GitHub CLI, please run:  gh auth login' }, /not authenticated/],

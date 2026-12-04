@@ -1,6 +1,6 @@
 import { fenceUntrustedBlock } from '../inbox.ts'
 import { GITHUB_REPO_RE } from '../settings.ts'
-import { type GhCli, isGhAuthenticationError, redactGithubTokens } from './gh-cli.ts'
+import { CliError, type GhCli, isGhAuthenticationError, redactGithubTokens } from './gh-cli.ts'
 
 const MAX_OUTPUT = 16_000
 const FALLBACK = 'Use web_fetch for public data or dispatch a task.'
@@ -102,6 +102,10 @@ export async function readDotGithub(input: string | undefined, createCli: () => 
   } catch (error) {
     if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error
     const message = error instanceof Error ? error.message : ''
+    if (command.resultExitCodes && error instanceof CliError && error.exitCode === 1
+      && /^no (?:required )?checks reported on the '[^\r\n]+' branch$/i.test(message)) {
+      return fenceUntrustedBlock('[]')
+    }
     if (isGhAuthenticationError(error) || /not logged (?:in|into)|set the GH_TOKEN environment variable/i.test(message)) {
       return `Refused: GitHub CLI is not authenticated. ${FALLBACK}`
     }

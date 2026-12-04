@@ -3040,7 +3040,7 @@ describe('DotService.relayRequest', () => {
     routed.withdraw()
   })
 
-  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'stale approval', '200 lines', 'changed head', 'ready'] as const)(
+  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'stale approval', '200 lines', 'changed head', 'changed base', 'ready'] as const)(
     'dispatches a linked task PR merge only with complete evidence: %s', async scenario => {
       const home = mkdtempSync(join(tmpdir(), 'dot-merge-service-'))
       const h = setup({}, undefined, home)
@@ -3057,7 +3057,7 @@ describe('DotService.relayRequest', () => {
         await h.service.manageTask({ action: 'link', task_id: task.id, ref })
         expect(h.store.linksFor(task.id)).toMatchObject([{ repo: 'acme/widgets', number: 42, targetKind: 'pr' }])
         const pr = {
-          state: 'OPEN', isDraft: scenario === 'draft', mergeStateStatus: 'CLEAN', headRefOid: head,
+          state: 'OPEN', isDraft: scenario === 'draft', mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev',
           author: { login: scenario === 'wrong author' ? 'someone' : 'dot' },
           headRefName: scenario === 'wrong branch' ? 'feature' : branch,
           headRepositoryOwner: { login: 'acme' }, headRepository: { name: 'widgets' },
@@ -3068,7 +3068,9 @@ describe('DotService.relayRequest', () => {
           const value = args[0] === 'api'
             ? args[1] === 'user' ? { login: 'dot' } : [{ user: { login: 'reviewer' }, state: 'APPROVED', commit_id: scenario === 'stale approval' ? 'b'.repeat(40) : head }]
             : args[1] === 'checks' ? scenario === 'missing checks' ? [] : [{ bucket: scenario === 'failed checks' ? 'fail' : 'pass' }]
-            : scenario === 'changed head' && args.at(-1)?.startsWith('headRefOid,') ? { ...pr, headRefOid: 'b'.repeat(40) } : pr
+            : args.at(-1)?.startsWith('headRefOid,')
+              ? { ...pr, headRefOid: scenario === 'changed head' ? 'b'.repeat(40) : head, baseRefName: scenario === 'changed base' ? 'main' : 'dev' }
+              : pr
           return fenceUntrustedBlock(JSON.stringify(value))
         })
         const dispatch = h.service.manageTask({ action: 'merge', task_id: task.id, ref })

@@ -10,6 +10,7 @@ const Pull = z.object({
   mergeStateStatus: z.literal('CLEAN'),
   headRefName: z.string(),
   headRefOid: z.string().regex(SHA),
+  baseRefName: z.string().min(1),
   headRepositoryOwner: Login,
   headRepository: z.object({ name: z.string() }),
   reviewDecision: z.enum(['APPROVED', '']),
@@ -36,11 +37,11 @@ export async function verifyTaskMerge(input: {
   branch: string
   lineLimit: number
   read: (args: string[]) => Promise<string>
-}): Promise<{ head: string } | { refusal: string }> {
+}): Promise<{ head: string; base: string } | { refusal: string }> {
   const { repo, number, branch, lineLimit, read } = input
   const target = [String(number), '--repo', repo]
   const readJson = async (args: string[]) => githubJson(await read(args))
-  const view = ['pr', 'view', ...target, '--json', 'author,state,isDraft,mergeStateStatus,headRefName,headRefOid,headRepositoryOwner,headRepository,reviewDecision,additions,deletions']
+  const view = ['pr', 'view', ...target, '--json', 'author,state,isDraft,mergeStateStatus,headRefName,headRefOid,baseRefName,headRepositoryOwner,headRepository,reviewDecision,additions,deletions']
   const [pull, viewer] = await Promise.all([
     readJson(view),
     readJson(['api', 'user']),
@@ -68,9 +69,9 @@ export async function verifyTaskMerge(input: {
   if (!Checks.safeParse(await readJson(['pr', 'checks', ...target, '--json', 'bucket'])).success) {
     return { refusal: 'CI checks are missing or not all green' }
   }
-  const current = z.object({ headRefOid: z.literal(data.headRefOid), state: z.literal('OPEN'), isDraft: z.literal(false), mergeStateStatus: z.literal('CLEAN'), reviewDecision: z.literal(data.reviewDecision) })
-  if (!current.safeParse(await readJson(['pr', 'view', ...target, '--json', 'headRefOid,state,isDraft,mergeStateStatus,reviewDecision'])).success) {
+  const current = z.object({ headRefOid: z.literal(data.headRefOid), baseRefName: z.literal(data.baseRefName), state: z.literal('OPEN'), isDraft: z.literal(false), mergeStateStatus: z.literal('CLEAN'), reviewDecision: z.literal(data.reviewDecision) })
+  if (!current.safeParse(await readJson(['pr', 'view', ...target, '--json', 'headRefOid,baseRefName,state,isDraft,mergeStateStatus,reviewDecision'])).success) {
     return { refusal: 'the PR changed during verification' }
   }
-  return { head: data.headRefOid }
+  return { head: data.headRefOid, base: data.baseRefName }
 }

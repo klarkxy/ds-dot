@@ -4058,7 +4058,7 @@ export class DotService {
     return this.startWorkSession({
       title: `Merge ${repo}#${number}`,
       cwd: isolation.worktree, access: 'write',
-      instruction: `Run exactly this command without other flags or commands: ${taskMergeCommand(merge)}. If it fails, stop and report the error; do not retry unpinned, bypass protection, or enable auto-merge. Report the PR URL and outcome.`,
+      instruction: `Immediately before merging, read the PR's baseRefName with gh pr view. It must still equal ${JSON.stringify(evidence.base)}; otherwise stop and report. Then run exactly this merge command: ${taskMergeCommand(merge)}. If it fails, stop and report the error; do not retry unpinned, bypass protection, or enable auto-merge. Report the PR URL and outcome.`,
       taskMerge: merge,
       ...(origin ? { origin } : {}),
     })

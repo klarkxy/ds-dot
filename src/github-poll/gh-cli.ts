@@ -298,6 +298,7 @@ export class GhCli {
 
   private buildEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = { ...process.env }
+    delete env.GH_HOST
     for (const [key, value] of Object.entries(this.extraEnv)) {
       if (value === undefined) delete env[key]
       else env[key] = value

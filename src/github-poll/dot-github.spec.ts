@@ -5,9 +5,26 @@ import { readDotGithub } from './dot-github.ts'
 const json = (...args: string[]) => JSON.stringify(args)
 
 describe('dot_github', () => {
+  it('projects merge methods before capture and truncation', async () => {
+    const selected = { allow_merge_commit: true, allow_squash_merge: false, allow_rebase_merge: true }
+    const full = { ...selected, parent: { description: 'x'.repeat(16_001) } }
+    const cli = new GhCli({ exec: async (_file, argv) => ({
+      stdout: JSON.stringify(argv.includes('{allow_merge_commit,allow_squash_merge,allow_rebase_merge}') ? selected : full), stderr: '',
+    }) })
+    expect(await readDotGithub(json('api', 'repos/acme/widgets'), () => cli)).toContain('truncated')
+    const result = await readDotGithub(json('api', 'repos/acme/widgets', '--repo-fields', 'merge_methods'), () => cli)
+    expect(result).toContain(JSON.stringify(selected))
+    expect(result).not.toContain('truncated')
+  })
   it.each([
     [['api', 'repos/acme/widgets/pulls?state=open'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/pulls?state=open']],
+    [['api', 'repos/acme/widgets', '--repo-fields', 'default_branch'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets', '--jq', '{default_branch}']],
+    [['api', 'repos/acme/widgets/branches?protected=true&per_page=100', '--protected-task-branch', 'dot/task-abc'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/branches?protected=true&per_page=100', '--jq', 'length >= 100 or any(.[]; .name == "dot/task-abc")']],
+    [['api', 'repos/acme/widgets/pulls/42/reviews?per_page=100', '--review-fields'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/pulls/42/reviews?per_page=100', '--jq', 'if length < 100 then map(select(.user != null) | {user: {login: .user.login}, state, commit_id}) else {} end']],
     [['api', 'repos/acme/widgets/contents/docs/a%20b.md?ref=topic%2Fdocs'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/contents/docs/a%20b.md?ref=topic%2Fdocs']],
+    [['api', 'repos/acme/widgets/rules/branches/dot%2Ftask-abc'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/rules/branches/dot%2Ftask-abc']],
+    [['api', 'repos/acme/widgets/rules/branches/release%2F1.2%2Bhotfix'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/rules/branches/release%2F1.2%2Bhotfix']],
+    [['api', 'repos/acme/widgets/rules/branches/%E5%8F%91%E5%B8%83'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/rules/branches/%E5%8F%91%E5%B8%83']],
     [['pr', 'view', '5', '-R', 'acme/widgets', '--json', 'number,headRefOid'], ['pr', 'view', '5', '--repo', 'github.example.com/acme/widgets', '--json', 'number,headRefOid']],
     [['pr', 'view', '5', '-R', 'acme/widgets', '--comments', '--json', 'title'], ['pr', 'view', '5', '--repo', 'github.example.com/acme/widgets', '--json', 'title,comments']],
     [['pr', 'checks', '5', '--repo', 'acme/widgets', '--required'], ['pr', 'checks', '5', '--repo', 'github.example.com/acme/widgets', '--required']],
@@ -30,6 +47,7 @@ describe('dot_github', () => {
     ['api', 'user', '--raw-field=a=b'], ['api', 'user', '--field=a=@/secret'],
     ['api', 'user', '--header', 'X-HTTP-Method-Override: DELETE'], ['api', 'user', '--verbose'],
     ['api', 'user', '--hostname=other.example'], ['api', 'user', '--template', '{{.}}'],
+    ['api', 'repos/acme/widgets', '--repo-fields', '.'], ['api', 'user', '--repo-fields', 'merge_methods'],
     ['api', 'https://other.example/user'], ['api', '//other.example/user'], ['api', '{owner}/{repo}'],
     ['api', 'repos/acme/widgets/%2e%2e'], ['api', 'repos/acme/widgets/../issues'], ['api', 'graphql?query=mutation'],
     ['api', 'repos/acme/widgets/%252e%252e'], ['api', 'repos/acme/widgets/a%2fb'], ['api', 'repos/acme/widgets/a%5Cb'],

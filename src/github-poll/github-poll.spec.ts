@@ -376,6 +376,23 @@ describe('gh-cli & upstream commands/read contracts', () => {
 
 
 describe('gh transport cache and probe invalidation', () => {
+  it('does not inherit GH_HOST when selecting a GitHub host', async () => {
+    vi.stubEnv('GH_HOST', 'example.org')
+    try {
+      const exec = vi.fn<ExecFileRunner>(async (_bin, _args, options) => {
+        expect(options.env.GH_HOST).toBeUndefined()
+        return { stdout: '{}', stderr: '' }
+      })
+      await new GhCli({ exec }).apiRaw('user')
+      await new GhCli({ exec, hostname: 'github.example.com' }).apiRaw('user')
+      expect(exec.mock.calls.map(([, args]) => args)).toEqual([
+        ['api', 'user'], ['api', '--hostname', 'github.example.com', 'user'],
+      ])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   const streams = { issues: true, pulls: false, comments: false, ci: false }
 
   async function enablePolling(h: ReturnType<typeof makeHarness>, ghPath = 'gh'): Promise<void> {

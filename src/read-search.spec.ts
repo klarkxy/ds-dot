@@ -80,6 +80,22 @@ describe('Dorothy read-only search', () => {
     expect(mixed.split('\n').sort()).toEqual([literal, JSON.stringify(join(workspace, 'chapter-12.md'))].sort())
   })
 
+  it('matches literal parentheses in an exact path or a glob with wildcards', async () => {
+    for (const folder of ['(marketing)', 'marketing', '@(marketing)']) {
+      const dir = join(workspace, 'app', folder)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'page.tsx'), 'public page\n')
+    }
+    const literal = JSON.stringify(join(workspace, 'app', '(marketing)', 'page.tsx'))
+    for (const pattern of ['app/(marketing)/page.tsx', 'app/(marketing)/*.tsx']) {
+      await expect(readSearch('glob', { path: workspace, pattern }, home, roots)).resolves.toBe(literal)
+      await expect(readSearch('grep', { path: workspace, pattern: 'page', include: pattern }, home, roots)).resolves.toBe(`${literal}:1: public page`)
+    }
+    await expect(readSearch('glob', { path: workspace, pattern: 'app/@(marketing)/page.tsx' }, home, roots)).resolves.toBe(
+      JSON.stringify(join(workspace, 'app', '@(marketing)', 'page.tsx')),
+    )
+  })
+
   it('searches all safe files when grep.include is omitted without reading credential paths', async () => {
     const result = await readSearch('grep', { path: workspace, pattern: 'public f[i]xture' }, home, roots)
     expect(result).toBe(`${JSON.stringify(join(workspace, 'src', 'public.txt'))}:2: public fixture`)

@@ -103,7 +103,7 @@ function searchInput(tool: ReadSearchTool, args: unknown, baseDir: string, roots
   return { pattern, filter, root: resolve(baseDir, expandHome(target)), scope }
 }
 
-function stockBraceRanges(filter: string): string {
+function stockGlobPattern(filter: string): string {
   const frames: Array<{ open: number; hasComma: boolean; hasDots: boolean }> = []
   const parts: string[] = []
   // Ripgrep uses braces for alternatives, not for ranges.
@@ -123,7 +123,7 @@ function stockBraceRanges(filter: string): string {
         continue
       }
     }
-    parts.push(part)
+    parts.push(part === '(' || part === ')' ? `\\${part}` : part)
   }
   return parts.join('')
 }
@@ -213,7 +213,7 @@ export async function readSearch(tool: ReadSearchTool, args: unknown, baseDir: s
   const { files, truncated } = await searchFiles(root, scope, active)
   const paths = files.map(file => relative(root, file).split(sep).join('/') || basename(file))
   const selected = await runMatcher<number[]>({
-    filter: filter && stockBraceRanges(filter), globMatcher: GLOB_MATCHER, paths,
+    filter: filter && stockGlobPattern(filter), globMatcher: GLOB_MATCHER, paths,
     limit: tool === 'glob' ? MAX_RESULTS + 1 : MAX_SEARCH_FILES + 1,
   }, active)
   if (tool === 'glob') {

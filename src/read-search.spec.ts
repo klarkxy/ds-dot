@@ -1,5 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { lstat, open } from 'node:fs/promises'
+import { lstat, open, opendir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -126,6 +126,27 @@ describe('Dorothy read-only search', () => {
       expect(result).toContain('Search limited')
       expect(result.split('\n').length).toBeLessThanOrEqual(101)
       expect(Buffer.byteLength(result)).toBeLessThanOrEqual(16 * 1024)
+    }
+  })
+
+  it('keeps searchable siblings and marks results incomplete when a subdirectory is unreadable', async () => {
+    const denied = join(workspace, 'denied')
+    mkdirSync(denied)
+    writeFileSync(join(denied, 'unreadable.txt'), 'fixture\n')
+    const dir = vi.mocked(opendir).mockImplementation((path, options) => {
+      if (path === denied) return Promise.reject(Object.assign(new Error('Permission denied'), { code: 'EACCES' }))
+      return fs.opendir(path, options)
+    })
+    try {
+      for (const tool of ['glob', 'grep'] as const) {
+        const result = await readSearch(tool, { path: workspace, pattern: tool === 'glob' ? '**/*.txt' : 'fixture' }, home, roots)
+        expect(result).toContain('public.txt')
+        expect(result).not.toContain('unreadable.txt')
+        expect(result).toContain('Search limited')
+      }
+      await expect(readSearch('glob', { path: denied, pattern: '*' }, home, roots)).rejects.toThrow('Permission denied')
+    } finally {
+      dir.mockReset()
     }
   })
 

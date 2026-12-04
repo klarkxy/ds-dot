@@ -111,13 +111,20 @@ async function searchFiles(root: string, scope: Parameters<typeof dotReadRefusal
   const walk = async (dir: string, depth: number): Promise<void> => {
     if (!checked(dir)) return
     if (depth > MAX_DEPTH) { truncated = true; return }
-    for await (const entry of await opendir(dir)) {
+    try {
+      for await (const entry of await opendir(dir)) {
+        signal.throwIfAborted()
+        if (++seen > MAX_ENTRIES) { truncated = true; return }
+        const file = join(dir, entry.name)
+        if (entry.isDirectory() && !EXCLUDED_DIRS.has(entry.name.toLowerCase())) await walk(file, depth + 1)
+        else if (entry.isFile() && checked(file)) files.push(file)
+        if (seen > MAX_ENTRIES) return
+      }
+    } catch (error) {
       signal.throwIfAborted()
-      if (++seen > MAX_ENTRIES) { truncated = true; return }
-      const file = join(dir, entry.name)
-      if (entry.isDirectory() && !EXCLUDED_DIRS.has(entry.name.toLowerCase())) await walk(file, depth + 1)
-      else if (entry.isFile() && checked(file)) files.push(file)
-      if (seen > MAX_ENTRIES) return
+      const code = (error as NodeJS.ErrnoException).code
+      if (depth === 0 || (code !== 'EACCES' && code !== 'EPERM')) throw error
+      truncated = true
     }
   }
   signal.throwIfAborted()

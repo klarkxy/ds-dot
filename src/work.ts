@@ -48,7 +48,7 @@ export function runStoppedByUser(
   change?: Pick<ChangeRecord, 'control'>,
 ): boolean {
   if (change?.control === 'cancelled') return true
-  if (run.closeReason === 'watchdog' || run.closeReason === 'identity-rejected') return false
+  if (run.closeReason === 'watchdog' || run.closeReason === 'identity-rejected' || run.closeReason === 'fake-running') return false
   if (run.closeReason === 'unsent' && run.closeIntent !== 'stopped') return false
   if (run.closeIntent === 'stopped') return true
   if (run.phase === 'stopped' && run.closeReason !== 'closeout' && run.closeReason !== 'rework') return true
@@ -745,6 +745,7 @@ export class InputShapeError extends Error {
 
 export interface ReserveInput {
   readonly changeId: string
+  readonly expected?: { readonly cwd: string; readonly inputRef: string }
   readonly kind?: RunKind
   readonly stepRefs?: readonly string[]
   readonly cwd?: string
@@ -897,13 +898,21 @@ export class WorkBook {
   failedRounds(changeId: string): number {
     const change = this.changes.get(changeId)
     if (!change) return 0
-    return this.countFailedRounds(changeId, true)
+    return this.countFailedRounds(changeId, { ref: change.currentInputRef, revision: change.currentRevision })
+  }
+
+  hasExhaustedEarlierInput(changeId: string, limit: number): boolean {
+    const current = this.changes.get(changeId)
+    const material = current ? this.inputs.get(current.currentInputRef) : undefined
+    return material !== undefined && this.inputsFor(changeId).some(input =>
+      input.revision < material.revision && input.goal === material.goal &&
+      this.countFailedRounds(changeId, { ref: input.id, revision: input.revision }) >= limit)
   }
 
   /** Failed rounds across every input revision, for whole-change outcome stats. */
   failedRoundsAcrossInputs(changeId: string): number {
     if (!this.changes.has(changeId)) return 0
-    return this.countFailedRounds(changeId, false)
+    return this.countFailedRounds(changeId)
   }
 
   /**
@@ -912,10 +921,9 @@ export class WorkBook {
    * pairing never looks across an input revision; a run whose terminal update
    * postdates the verdict stays unpaired, which can only overcount.
    */
-  private countFailedRounds(changeId: string, currentInput: boolean): number {
-    const change = this.changes.get(changeId)!
+  private countFailedRounds(changeId: string, input?: { readonly ref: string; readonly revision: number }): number {
     const sameInput = (row: { readonly inputRef: string; readonly inputRevision: number }) =>
-      !currentInput || (row.inputRef === change.currentInputRef && row.inputRevision === change.currentRevision)
+      input === undefined || (row.inputRef === input.ref && row.inputRevision === input.revision)
     const failedRuns = [...this.runs.values()].filter(run =>
       run.changeId === changeId && run.kind !== 'review' && run.phase === 'failed' && sameInput(run))
     const failedById = new Map(failedRuns.map(run => [run.id, run]))
@@ -1277,6 +1285,9 @@ export class WorkBook {
       if (refused) return refused
       const change = this.changes.get(input.changeId)
       if (!change) return { ok: false, code: 'missing', message: `unknown change ${input.changeId}` }
+      if (input.expected && (change.cwd !== input.expected.cwd || change.currentInputRef !== input.expected.inputRef)) {
+        return { ok: false, code: 'stale', message: `${change.id} changed while preparing dispatch; read it before trying again` }
+      }
       if (change.control === 'paused') return { ok: false, code: 'paused', message: `${change.id} is paused` }
       if (change.control === 'cancelled') return { ok: false, code: 'cancelled', message: `${change.id} is cancelled` }
       if (change.closeout) return { ok: false, code: 'closed', message: `${change.id} is closed out; revise it with a new goal before reserving another run` }
@@ -2117,7 +2128,8 @@ export class WorkBook {
       if (run.updatedAt !== seenUpdatedAt) return { ok: false, code: 'stale', message: `${runId} changed while it was stopping` }
       if (run.phase !== 'settling') return { ok: false, code: 'closed-run', message: `${runId} is ${run.phase}` }
       const owner = this.changes.get(run.changeId)
-      if (run.kind === 'review' && owner && owner.control !== 'cancelled' && !owner.closeout) {
+      if (run.kind === 'review' && owner && owner.control !== 'cancelled' && !owner.closeout &&
+        !(phase === 'stopped' && run.closeReason === 'fake-running')) {
         return { ok: false, code: 'unknown', message: `${runId} stays reserved until closeout` }
       }
       if (run.closeIntent !== phase) return { ok: false, code: 'unknown', message: `${runId} has no persisted ${phase} close` }
@@ -2252,6 +2264,24 @@ export class WorkBook {
       this.changes.set(next.id, next)
       this.currentRevision += 1
       return { ok: true }
+    })
+  }
+
+  isolateUnstartedChange(expected: ChangeRecord, cwd: string, isolation: TaskIsolation): Promise<ChangeRecord | WorkRefusal> {
+    return this.exclusive(async () => {
+      const refused = this.recoveryRefusal()
+      if (refused) return refused
+      const current = this.changes.get(expected.id)
+      if (current?.control !== 'open' || current.cwd !== expected.cwd || current.currentInputRef !== expected.currentInputRef ||
+        current.isolation || current.closeout || [...this.runs.values()].some(run => run.changeId === expected.id) ||
+        [...this.verifications.values()].some(row => row.changeId === expected.id)) {
+        return { ok: false, code: 'stale', message: `${expected.id} already has execution history or changed while preparing isolation. Keep it intact; create a separate isolated task if that still meets the goal.` }
+      }
+      const next: ChangeRecord = { ...current, cwd: canonicalPath(cwd, this.platform), isolation, updatedAt: isolation.at }
+      await this.commit('changes', next.id, next)
+      this.changes.set(next.id, next)
+      this.currentRevision += 1
+      return this.change(next.id)!
     })
   }
 

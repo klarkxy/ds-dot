@@ -42,7 +42,7 @@ describe('coordinator prompt contract', () => {
   it('keeps capability-specific gates until their implementation changes', () => {
     expect(DOT_INSTRUCTIONS).toContain('Acceptance never authorizes publishing or spending.')
     expect(DOT_INSTRUCTIONS).toContain(`With ${TOOL.settings} action=propose, unlocked defaultTaskPreset, reflection, idleCheckMinutes, and narrowing scope to tracked take effect immediately; report what changed and how to undo it`)
-    expect(DOT_INSTRUCTIONS).toContain('Use action=check first when the human may be working in that directory, and ask them if their own session is active there.')
+    expect(DOT_INSTRUCTIONS).toContain('If the human has an active session in the checkout, use isolation=worktree and tell them where you dispatched. Ask only if safe isolation is unavailable')
   })
   it('lets Dorothy manage recipes and settle reflection proposals without granting inbox authority', () => {
     expect(DOT_INSTRUCTIONS).toContain(`After a successful delivery for a task likely to recur, you may save the recipe yourself with ${TOOL.recipe} action=save from_task=<id>. Tell the human what you saved`)
@@ -109,6 +109,7 @@ describe('coordinator prompt contract', () => {
     expect(DOT_INSTRUCTIONS).toMatch(/reviews are read-only/)
     expect(DOT_INSTRUCTIONS).toMatch(/Cancellation does not authorize deleting/)
     expect(DOT_INSTRUCTIONS).toMatch(/three failed rounds/)
+    expect(DOT_INSTRUCTIONS).toContain('If a second revision for that goal also reaches three failed rounds, ask the human')
     expect(DOT_INSTRUCTIONS).toMatch(/one recommended next step/)
     expect(DOT_INSTRUCTIONS).toMatch(/Silence is not consent/)
     expect(DOT_INSTRUCTIONS).toMatch(/one recommended option/)

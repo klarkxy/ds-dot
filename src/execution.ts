@@ -220,7 +220,7 @@ export async function finishWork(book: WorkBook, host: RunSessionHost, runId: st
   const current = book.run(runId)
   const owner = current ? book.change(current.changeId) : undefined
   // A review keeps the workspace until closeout. finish must not release it or look like a missing stop.
-  if (current?.kind === 'review' && owner && owner.control !== 'cancelled' && !owner.closeout && current.phase !== 'completed' && current.phase !== 'failed' && current.phase !== 'stopped') {
+  if (current?.kind === 'review' && owner && owner.control !== 'cancelled' && !owner.closeout && current.phase !== 'completed' && current.phase !== 'failed' && current.phase !== 'stopped' && !(phase === 'stopped' && closeReason === 'fake-running')) {
     return { ok: false, code: 'unknown', message: `${runId} stays reserved until closeout; use action=closeout or action=reject for the review instead of finish` }
   }
   const prepared = await book.prepareFinish(runId, phase, at, closeReason)
@@ -387,7 +387,7 @@ async function continueClose(book: WorkBook, host: RunSessionHost, runId: string
       const resumed = await book.resumeCloseout(current.changeId, at)
       return { ok: true, action: resumed.ok && resumed.released ? 'closed' : 'held', created: false, prompted: false }
     }
-    if (change?.control !== 'cancelled') {
+    if (change?.control !== 'cancelled' && !(current.closeIntent === 'stopped' && current.closeReason === 'fake-running')) {
       // A review waiting for accept keeps the workspace. Generic finish must not release it.
       if (current.creation !== 'confirmed') return { ok: true, action: 'held', created: false, prompted: false }
       const sessionId = current.sessionId ?? current.requestedSessionId

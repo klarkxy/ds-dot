@@ -2470,6 +2470,88 @@ describe('idle delivery and reconciliation', () => {
     }
   })
 
+  it('stops only the reported fake-running run and preserves the revision and lock until settlement', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-fake-recovery-home-'))
+    const dir = mkdtempSync(join(tmpdir(), 'dot-fake-recovery-'))
+    const h = setup({ idleCheckMinutes: 1 }, undefined, home)
+    writeFileSync(join(dir, 'a.ts'), 'initial')
+    try {
+      await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Recover', cwd: dir, goal: 'g', at: 1 })
+      const dispatch = { action: 'dispatch', task_id: change.id, access: 'write', paths: [{ path: 'a.ts', type: 'file' }], message: 'go', expected_input_revision: change.currentRevision }
+      const runId = /started (run-\d+)/.exec(await h.service.manageTask(dispatch))![1]!
+      const current = h.store.work.run(runId)!
+      const sid = current.sessionId!
+      const cancel = { action: 'cancel', task_id: change.id, run_id: runId }
+      h.running.add(sid)
+      await expect(h.service.manageTask(cancel)).rejects.toThrow(/still fake-running after a routine check/)
+      await h.service.flushNotices()
+      h.advance(15 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      expect(h.relayed.some(item => item.text.includes('still marked running'))).toBe(true)
+      await expect(h.service.manageTask({ ...cancel, task_id: 'another-task' })).rejects.toThrow(/not a confirmed run/)
+      expect(h.calls).not.toContain(`stop-activity ${sid}`)
+
+      const settle = vi.spyOn(h.host, 'stopActivity').mockImplementationOnce(async () => {
+        expect(h.store.work.occupying().map(run => run.id)).toContain(runId)
+        await expect(h.service.manageTask(dispatch)).rejects.toThrow(/has no reserved run for that scope/)
+        h.running.delete(sid)
+        return { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true }
+      })
+      const stopped = await h.service.manageTask(cancel)
+      expect(stopped).toContain(`stopped ${runId}`)
+      const retry = JSON.parse(stopped.split('\n').at(-1)!) as Record<string, unknown>
+      expect(retry).toMatchObject({
+        action: 'dispatch', task_id: change.id, expected_input_revision: change.currentRevision,
+        role: 'work', access: 'write', paths: JSON.stringify(dispatch.paths), step_refs: JSON.stringify(current.stepRefs),
+        message: expect.any(String),
+      })
+      expect(settle).toHaveBeenCalledWith(sid)
+      expect(h.store.work.run(runId)).toMatchObject({ phase: 'stopped', closeReason: 'fake-running' })
+      expect(h.store.work.change(change.id)).toMatchObject({ control: 'open', currentInputRef: current.inputRef })
+      expect(h.store.work.occupying()).toHaveLength(0)
+      expect(h.store.work.failedRounds(change.id)).toBe(0)
+      await expect(h.service.manageTask({ ...dispatch, expected_input_revision: change.currentRevision + 1 })).rejects.toMatchObject({ code: 'dot/stale' })
+      const replacement = /started (run-\d+)/.exec(await h.service.manageTask(retry))![1]!
+      expect(replacement).not.toBe(runId)
+      expect(h.store.work.run(replacement)).toMatchObject({ changeId: change.id, inputRef: current.inputRef, inputRevision: current.inputRevision, writeScope: current.writeScope })
+    } finally { await h.service.dispose(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
+  })
+
+  it('releases a reported fake-running review only after a verified stop', async () => {
+    const h = setup({ idleCheckMinutes: 1 })
+    try {
+      await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Review', cwd: '/fake-review', goal: 'g', at: 1 })
+      const dispatch = { action: 'dispatch', task_id: change.id, role: 'review', message: 'review' }
+      const runId = /started (run-\d+)/.exec(await h.service.manageTask(dispatch))![1]!
+      const sid = h.store.work.run(runId)!.sessionId!
+      h.running.add(sid)
+      await h.service.flushNotices()
+      h.advance(15 * 60_000)
+      h.fire()
+      await new Promise(resolve => setImmediate(resolve))
+      await h.service.flushNotices()
+      const stop = vi.spyOn(h.host, 'stopActivity').mockImplementationOnce(async () => {
+        expect(h.store.work.occupying().map(run => run.id)).toContain(runId)
+        return { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: 'unknown' }
+      }).mockImplementationOnce(async () => {
+        expect(h.store.work.occupying().map(run => run.id)).toContain(runId)
+        h.running.delete(sid)
+        return { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true }
+      })
+      await expect(h.service.manageTask({ action: 'cancel', task_id: change.id, run_id: runId })).rejects.toThrow(/not confirmed stopped/)
+      expect(stop).toHaveBeenCalledWith(sid)
+      expect(h.store.work.run(runId)?.phase).toBe('settling')
+      await expect(h.service.reconcileWorkRun(runId)).resolves.toMatchObject({ ok: true, action: 'closed' })
+      expect(h.store.work.run(runId)).toMatchObject({ phase: 'stopped', closeReason: 'fake-running' })
+      expect(h.store.work.occupying()).toHaveLength(0)
+      expect(await h.service.manageTask(dispatch)).toMatch(/started run-\d+/)
+    } finally { await h.service.dispose() }
+  })
+
 
   it('schedules a follow-up check exactly when a run crosses the fake-running threshold', async () => {
     const h = setup({ idleCheckMinutes: 10 })
@@ -3679,6 +3761,8 @@ describe('DotService work dispatch', () => {
     try {
       const created = JSON.parse(await h.service.manageTask({ action: 'create', title: 'Ship', goal: 'land', dir })) as { id: string }
       await expect(h.service.manageTask({ action: 'dispatch', task_id: created.id, message: 'go', access: 'write' })).rejects.toThrow(/RUNNING|locked|blocked/)
+      await expect(h.service.manageTask({ action: 'dispatch', task_id: created.id, message: 'go', access: 'write' })).rejects.toThrow(/worktree.*could not be prepared[\s\S]*Ask the human/)
+      expect(h.store.work.listRuns()).toHaveLength(0)
       expect(calls).toContain(true)
     } finally { await h.service.dispose(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
   })
@@ -3702,9 +3786,9 @@ describe('DotService work dispatch', () => {
       const current = h.store.work.change(created.id)!
       const rework = await h.service.recordWorkVerification(created.id, [{ requirementRef: 'goal', applicability: 'applicable', verdict: 'fail', evidenceRefs: ['run:run-1'] }], [], { inputRef: current.currentInputRef, inputRevision: current.currentRevision })
       expect(rework).toMatchObject({ verdict: 'rework' })
-      await expect(h.service.manageTask({ action: 'dispatch', task_id: created.id, message: 'again', access: 'write' })).rejects.toThrow(/Stop and ask the human/)
+      await expect(h.service.manageTask({ action: 'dispatch', task_id: created.id, message: 'again', access: 'write' })).rejects.toThrow(/Change your approach without asking the human/)
       await expect(h.service.manageTask({ action: 'dispatch', task_id: created.id, message: 'again', access: 'write' })).rejects.toThrow(/action=revise/)
-      await expect(h.service.manageTask({ action: 'dispatch', task_id: created.id, message: 'again', access: 'write' })).rejects.toThrow(/Recommended next step/)
+      await expect(h.service.manageTask({ action: 'dispatch', task_id: created.id, message: 'again', access: 'write' })).rejects.toThrow(/new plan, a different allowed model, or a smaller work order/)
       const read = JSON.parse(await h.service.manageTask({ action: 'read', task_id: created.id })) as { failedRounds: number }
       expect(read.failedRounds).toBe(3)
       // Review dispatches stay available to inspect the failed delivery.
@@ -3712,7 +3796,7 @@ describe('DotService work dispatch', () => {
       const reviewRunId = /(?:started|reserved) (run-\d+)/.exec(review)?.[1]
       expect(reviewRunId, review).toBeTruthy()
       await h.service.manageTask({ action: 'reject', task_id: created.id, review_run_id: reviewRunId })
-      // A human-decided revise starts a fresh revision and clears the count.
+      // Dorothy can revise directly and start a fresh round without a question.
       await h.service.manageTask({ action: 'revise', task_id: created.id, goal: 'different approach' })
       const again = JSON.parse(await h.service.manageTask({ action: 'read', task_id: created.id })) as { failedRounds: number }
       expect(again.failedRounds).toBe(0)
@@ -3749,7 +3833,14 @@ describe('DotService work dispatch', () => {
       expect(h.store.work.failedRounds(created.id)).toBe(2)
       await round(3)
       expect(h.store.work.failedRounds(created.id)).toBe(3)
-      await expect(h.service.manageTask({ action: 'dispatch', task_id: created.id, message: 'again', access: 'write' })).rejects.toThrow(/Stop and ask the human/)
+      await expect(h.service.manageTask({ action: 'dispatch', task_id: created.id, message: 'again', access: 'write' })).rejects.toThrow(/action=revise/)
+      await h.service.manageTask({ action: 'revise', task_id: created.id, constraints: [{ constraintRef: 'approach', text: 'Try the smaller implementation' }] })
+      expect(h.store.work.failedRounds(created.id)).toBe(0)
+      await round(4)
+      await round(5)
+      await round(6)
+      expect(h.store.work.failedRounds(created.id)).toBe(3)
+      await expect(h.service.manageTask({ action: 'dispatch', task_id: created.id, message: 'again', access: 'write' })).rejects.toThrow(/earlier revision.*Ask the human one question with one recommended next step/)
     } finally { await h.service.dispose(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
   })
 
@@ -6041,6 +6132,57 @@ async function finishIsolated(h: ReturnType<typeof setup>, changeId: string, wri
 }
 
 describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_000 }, () => {
+  it('captures relative write paths under the isolated task subdirectory, not the worktree root', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-human-subdir-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    const dir = join(repo, 'src')
+    try {
+      mkdirSync(dir)
+      writeFileSync(join(dir, 'a.ts'), 'nested')
+      await runGit(['add', 'src/a.ts'], repo)
+      await runGit(['commit', '-m', 'nested file'], repo)
+      h.host.listSessions = async () => [{ sessionId: 'human', cwd: dir, running: true, updatedAt: 1, blank: false, subagent: false, archived: false }]
+      const dispatch = { action: 'dispatch', access: 'write', paths: [{ path: 'a.ts', type: 'file' }] }
+      const result = await h.service.manageTask({ ...dispatch, dir, goal: 'land' })
+      const runId = /reserved (run-\d+)/.exec(result)![1]!
+      const run = h.store.work.run(runId)!
+      expect(run.workspaceRoot).not.toBe(run.cwd)
+      expect(run.writeScope.kind).toBe('paths')
+      if (run.writeScope.kind !== 'paths') throw new Error('expected a path scope')
+      expect(run.writeScope.paths.map(entry => ({ ...entry, path: canonicalPath(entry.path) })))
+        .toEqual([{ path: canonicalPath(join(run.cwd, 'a.ts')), type: 'file' }])
+      const baseline = readSnapshot(join(home, 'artifacts', run.baselineRefs[0]!.artifactRef))
+      expect(baseline.manifest.saved.map(item => item.path)).toEqual(['src/a.ts'])
+      await expect(h.service.manageTask({ ...dispatch, run_id: runId, message: 'go' })).resolves.toContain(`started ${runId}`)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
+  it.each(['existing', 'quick'])('dispatches a %s writer to a new worktree when the human is running in the checkout', async mode => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-human-iso-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const created = mode === 'existing'
+        ? JSON.parse(await h.service.manageTask({ action: 'create', title: 'Ship', goal: 'land', dir: repo })) as { id: string; currentRevision: number }
+        : undefined
+      const input = created ? h.store.work.change(created.id)!.currentInputRef : undefined
+      h.host.listSessions = async () => [{ sessionId: 'human', cwd: repo, running: true, updatedAt: 1, blank: false, subagent: false, archived: false }]
+      const initial = readFileSync(join(repo, 'a.ts'), 'utf8')
+      writeFileSync(join(repo, 'a.ts'), 'human uncommitted work')
+      const result = await h.service.manageTask({
+        action: 'dispatch', ...(created ? { task_id: created.id } : { dir: repo, goal: 'land' }),
+        access: 'write', message: 'go', paths: [{ path: join(repo, 'a.ts'), type: 'file' }],
+      })
+      expect(result).toMatch(/started run-.*\nA human session.*Using isolated worktree/)
+      const [run] = h.store.work.listRuns()
+      const change = h.store.work.change(run!.changeId)!
+      expect(change.isolation).toMatchObject({ kind: 'worktree', state: 'active' })
+      if (created) expect(change).toMatchObject({ id: created.id, currentInputRef: input })
+      expect(run!.cwd).toBe(change.cwd)
+      expect(readFileSync(join(run!.cwd, 'a.ts'), 'utf8')).toBe(initial)
+      expect(readFileSync(join(repo, 'a.ts'), 'utf8')).toBe('human uncommitted work')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('creates an isolated change inside a managed worktree', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-iso-')
     const h = setup(undefined, undefined, home, { git: runGit })

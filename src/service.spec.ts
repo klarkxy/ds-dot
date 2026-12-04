@@ -3040,7 +3040,7 @@ describe('DotService.relayRequest', () => {
     routed.withdraw()
   })
 
-  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'stale approval', '200 lines', 'changed head', 'changed base', 'paused', 'linear history', 'ready'] as const)(
+  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'stale approval', '200 lines', 'changed head', 'changed base', 'paused', 'linear history', 'release base', 'unicode base', 'ready'] as const)(
     'dispatches a linked task PR merge only with complete evidence: %s', async scenario => {
       const home = mkdtempSync(join(tmpdir(), 'dot-merge-service-'))
       const h = setup({}, undefined, home)
@@ -3049,6 +3049,7 @@ describe('DotService.relayRequest', () => {
       const head = 'a'.repeat(40)
       const branch = 'dot/task-test'
       const ref = 'https://github.com/acme/widgets/pull/42'
+      const base = scenario === 'release base' ? 'release/1.2+hotfix' : scenario === 'unicode base' ? '发布' : 'dev'
       try {
         const task = await h.service.createWorkChange({
           title: 'Task delivery', cwd: worktree, goal: 'g',
@@ -3058,7 +3059,7 @@ describe('DotService.relayRequest', () => {
         if (scenario === 'paused') await h.service.manageTask({ action: 'pause', task_id: task.id })
         expect(h.store.linksFor(task.id)).toMatchObject([{ repo: 'acme/widgets', number: 42, targetKind: 'pr' }])
         const pr = {
-          state: 'OPEN', isDraft: scenario === 'draft', mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev',
+          state: 'OPEN', isDraft: scenario === 'draft', mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: base,
           author: { login: scenario === 'wrong author' ? 'someone' : 'dot' },
           headRefName: scenario === 'wrong branch' ? 'feature' : branch,
           headRepositoryOwner: { login: 'acme' }, headRepository: { name: 'widgets' },
@@ -3074,14 +3075,15 @@ describe('DotService.relayRequest', () => {
               : [{ user: { login: 'reviewer' }, state: 'APPROVED', commit_id: scenario === 'stale approval' ? 'b'.repeat(40) : head }]
             : args[1] === 'checks' ? scenario === 'missing checks' ? [] : [{ bucket: scenario === 'failed checks' ? 'fail' : 'pass' }]
             : args.at(-1)?.startsWith('headRefOid,')
-              ? { ...pr, headRefOid: scenario === 'changed head' ? 'b'.repeat(40) : head, baseRefName: scenario === 'changed base' ? 'main' : 'dev' }
+              ? { ...pr, headRefOid: scenario === 'changed head' ? 'b'.repeat(40) : head, baseRefName: scenario === 'changed base' ? 'main' : base }
               : pr
           return fenceUntrustedBlock(JSON.stringify(value))
         })
         const dispatch = h.service.manageTask({ action: 'merge', task_id: task.id, ref })
-        if (scenario === 'ready' || scenario === 'linear history') {
+        if (scenario === 'ready' || scenario === 'linear history' || scenario === 'release base' || scenario === 'unicode base') {
           await expect(dispatch).resolves.toMatch(new RegExp(`^started .+ on ${task.id}$`))
           expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo acme/widgets --match-head-commit ${head} --${scenario === 'linear history' ? 'rebase' : 'merge'}`)
+          expect(read).toHaveBeenCalledWith(JSON.stringify(['api', `repos/acme/widgets/rules/branches/${encodeURIComponent(base)}`]))
           const run = h.store.work.listRuns().find(row => row.changeId === task.id)
           expect(run?.sessionId).toBeTruthy()
           await h.service.manageTask({ action: 'cancel', task_id: task.id })

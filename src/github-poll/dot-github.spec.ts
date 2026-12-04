@@ -20,6 +20,8 @@ describe('dot_github', () => {
     [['api', 'repos/acme/widgets/pulls?state=open'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/pulls?state=open']],
     [['api', 'repos/acme/widgets/contents/docs/a%20b.md?ref=topic%2Fdocs'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/contents/docs/a%20b.md?ref=topic%2Fdocs']],
     [['api', 'repos/acme/widgets/rules/branches/dot%2Ftask-abc'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/rules/branches/dot%2Ftask-abc']],
+    [['api', 'repos/acme/widgets/rules/branches/release%2F1.2%2Bhotfix'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/rules/branches/release%2F1.2%2Bhotfix']],
+    [['api', 'repos/acme/widgets/rules/branches/%E5%8F%91%E5%B8%83'], ['api', '--hostname', 'github.example.com', '--method', 'GET', 'repos/acme/widgets/rules/branches/%E5%8F%91%E5%B8%83']],
     [['pr', 'view', '5', '-R', 'acme/widgets', '--json', 'number,headRefOid'], ['pr', 'view', '5', '--repo', 'github.example.com/acme/widgets', '--json', 'number,headRefOid']],
     [['pr', 'view', '5', '-R', 'acme/widgets', '--comments', '--json', 'title'], ['pr', 'view', '5', '--repo', 'github.example.com/acme/widgets', '--json', 'title,comments']],
     [['pr', 'checks', '5', '--repo', 'acme/widgets', '--required'], ['pr', 'checks', '5', '--repo', 'github.example.com/acme/widgets', '--required']],

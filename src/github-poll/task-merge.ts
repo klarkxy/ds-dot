@@ -4,6 +4,9 @@ import type { TaskMerge } from '../approval-risk.ts'
 
 const SHA = /^[a-f0-9]{40}$/
 const Login = z.object({ login: z.string().min(1) })
+const Branch = z.string().refine(name => name.length > 0 && !name.endsWith('.') && !name.includes('..')
+  && !name.includes('@{') && !/[\x00-\x20\x7f~^:?*\[\\]/.test(name)
+  && name.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock')))
 const Pull = z.object({
   author: Login,
   state: z.literal('OPEN'),
@@ -11,7 +14,7 @@ const Pull = z.object({
   mergeStateStatus: z.literal('CLEAN'),
   headRefName: z.string(),
   headRefOid: z.string().regex(SHA),
-  baseRefName: z.string().regex(/^[A-Za-z0-9_./-]+$/),
+  baseRefName: Branch,
   headRepositoryOwner: Login,
   headRepository: z.object({ name: z.string() }),
   reviewDecision: z.enum(['APPROVED', '']),
@@ -76,7 +79,7 @@ export async function verifyTaskMerge(input: {
   }
   const [repoResult, ruleResult] = await Promise.all([
     readJson(['api', `repos/${repo}`, '--repo-fields', 'merge_methods']),
-    readJson(['api', `repos/${repo}/rules/branches/${encodeURIComponent(data.baseRefName)}`]),
+    readJson(['api', `repos/${repo}/rules/branches/${encodeURIComponent(data.baseRefName).replace(/[!'()*]/g, char => `%${char.charCodeAt(0).toString(16)}`)}`]),
   ])
   const methods = RepoMethods.safeParse(repoResult)
   const rules = Rules.safeParse(ruleResult)

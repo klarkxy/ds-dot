@@ -84,7 +84,8 @@ export async function verifyTaskMerge(input: {
     return { refusal: 'GitHub did not verify an allowed direct merge method' }
   }
   const permitted = {
-    merge: methods.data.allow_merge_commit, squash: methods.data.allow_squash_merge, rebase: methods.data.allow_rebase_merge,
+    merge: methods.data.allow_merge_commit && !rules.data.some(rule => rule.type === 'required_linear_history'),
+    squash: methods.data.allow_squash_merge, rebase: methods.data.allow_rebase_merge,
   }
   const method = (['squash', 'merge', 'rebase'] as const).find(method => permitted[method]
     && rules.data.every(rule => rule.type !== 'pull_request' || rule.parameters?.allowed_merge_methods?.includes(method) === true))

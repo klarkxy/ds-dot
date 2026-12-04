@@ -3040,7 +3040,7 @@ describe('DotService.relayRequest', () => {
     routed.withdraw()
   })
 
-  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'stale approval', '200 lines', 'changed head', 'changed base', 'paused', 'ready'] as const)(
+  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'stale approval', '200 lines', 'changed head', 'changed base', 'paused', 'linear history', 'ready'] as const)(
     'dispatches a linked task PR merge only with complete evidence: %s', async scenario => {
       const home = mkdtempSync(join(tmpdir(), 'dot-merge-service-'))
       const h = setup({}, undefined, home)
@@ -3068,8 +3068,9 @@ describe('DotService.relayRequest', () => {
           const args = JSON.parse(raw!) as string[]
           const value = args[0] === 'api'
             ? args[1] === 'user' ? { login: 'dot' }
-              : args[1]?.includes('/rules/branches/') ? [{ type: 'pull_request', parameters: { allowed_merge_methods: ['merge'] } }]
-              : args[3] === 'merge_methods' ? { allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true }
+              : args[1]?.includes('/rules/branches/') ? scenario === 'linear history' ? [{ type: 'required_linear_history' }]
+                : [{ type: 'pull_request', parameters: { allowed_merge_methods: ['merge'] } }]
+              : args[3] === 'merge_methods' ? { allow_merge_commit: true, allow_squash_merge: scenario !== 'linear history', allow_rebase_merge: true }
               : [{ user: { login: 'reviewer' }, state: 'APPROVED', commit_id: scenario === 'stale approval' ? 'b'.repeat(40) : head }]
             : args[1] === 'checks' ? scenario === 'missing checks' ? [] : [{ bucket: scenario === 'failed checks' ? 'fail' : 'pass' }]
             : args.at(-1)?.startsWith('headRefOid,')
@@ -3078,9 +3079,9 @@ describe('DotService.relayRequest', () => {
           return fenceUntrustedBlock(JSON.stringify(value))
         })
         const dispatch = h.service.manageTask({ action: 'merge', task_id: task.id, ref })
-        if (scenario === 'ready') {
+        if (scenario === 'ready' || scenario === 'linear history') {
           await expect(dispatch).resolves.toMatch(new RegExp(`^started .+ on ${task.id}$`))
-          expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo acme/widgets --match-head-commit ${head} --merge`)
+          expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo acme/widgets --match-head-commit ${head} --${scenario === 'linear history' ? 'rebase' : 'merge'}`)
           const run = h.store.work.listRuns().find(row => row.changeId === task.id)
           expect(run?.sessionId).toBeTruthy()
           await h.service.manageTask({ action: 'cancel', task_id: task.id })

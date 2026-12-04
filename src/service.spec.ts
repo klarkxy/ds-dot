@@ -8373,6 +8373,21 @@ describe('DotService background quiet wait', () => {
 })
 
 describe('task preset selection and security hook parity', () => {
+  it('lists the effective dispatch default when it differs from the host default', async () => {
+    const h = setup({ defaultTaskPreset: 'standard' })
+    const presets = [{ id: 'standard' }, { id: 'reviewer' }]
+    h.host.listPresets = async () => ({ fallback: 'reviewer', presets })
+    try {
+      expect(JSON.parse(await h.service.manageTask({ action: 'presets' }))).toEqual({ presets, default: 'standard' })
+      const change = await h.service.createWorkChange({ title: 'ConfiguredDefault', cwd: '/proj', goal: 'inspect', at: 1 })
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'inspect' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      expect(h.store.work.run(runId)!.expectedPreset).toBe('standard')
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
   it('falls back to the live host default with a stored dot-worker setting and honors explicit presets', async () => {
     const h = setup({ defaultTaskPreset: 'dot-worker' })
     h.host.listPresets = async () => ({

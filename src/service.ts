@@ -2419,8 +2419,7 @@ export class DotService {
     }
   }
 
-  private async taskPreset(requested?: string): Promise<TaskPresetChoice> {
-    const catalog = await this.taskPresetCatalog()
+  private taskPreset(catalog: TaskPresetCatalog, requested?: string): TaskPresetChoice {
     try { return pickTaskPreset(catalog, requested, this.store.settings.defaultTaskPreset) } catch (error) {
       if (error instanceof TaskPresetError) throw new DotError(error.code, error.message)
       throw error
@@ -2441,7 +2440,7 @@ export class DotService {
     if (action === 'presets') return this.track(async () => {
       const catalog = await this.taskPresetCatalog()
       const presets = usablePresets(catalog)
-      return JSON.stringify({ presets, ...(presets.some(preset => preset.id === catalog.fallback) ? { default: catalog.fallback } : {}) })
+      return JSON.stringify({ presets, default: presets.length ? this.taskPreset(catalog).id : undefined })
     })
     const awaitsHost = ['create', 'finish', 'cancel', 'supplement', 'dispatch', 'check', 'closeout', 'reject', 'merge'].includes(action)
     const origin = this.activeTurnOrigin ?? DEFAULT_RUN_ORIGIN
@@ -6133,7 +6132,7 @@ export class DotService {
         throw new DotError('dot/invalid', `${change.id} has ${failed} failed rounds on ${change.currentInputRef}@${change.currentRevision}. Stop and ask the human before another dispatch on this input. Recommended next step: report what failed and what you recommend to the requester, then wait for their decision. action=revise after the human decides starts a fresh revision.`)
       }
     }
-    const preset = await this.taskPreset(input.preset)
+    const preset = this.taskPreset(await this.taskPresetCatalog(), input.preset)
     const model = await this.taskModel(input.model)
     const selected = input.taskMerge ? undefined : this.pickReserved(change.id, role, input)
     if (selected && input.access === 'write' && !scopeWrites(selected.writeScope)) {

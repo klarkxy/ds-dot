@@ -1,9 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { lstat, open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CREDENTIAL_READ_REFUSAL, OUTSIDE_READ_REFUSAL } from './read-guard.ts'
 import { readSearch } from './read-search.ts'
+
+vi.mock('node:fs/promises', { spy: true })
+const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
 
 let sandbox: string
 let home: string
@@ -26,7 +30,10 @@ beforeEach(() => {
   writeFileSync(join(outside, 'elsewhere.txt'), 'public fixture outside readable roots\n')
 })
 
-afterEach(() => rmSync(sandbox, { recursive: true, force: true }))
+afterEach(() => {
+  vi.restoreAllMocks()
+  rmSync(sandbox, { recursive: true, force: true })
+})
 
 describe('Dorothy read-only search', () => {
   it('lists safe files without naming hidden or ordinary credential files in a broad glob', async () => {
@@ -37,6 +44,19 @@ describe('Dorothy read-only search', () => {
   it('searches all safe files when grep.include is omitted without reading credential paths', async () => {
     const result = await readSearch('grep', { path: workspace, pattern: 'public f[i]xture' }, home, roots)
     expect(result).toBe(`${JSON.stringify(join(workspace, 'src', 'public.txt'))}:2: public fixture`)
+  })
+
+  it('does not read a descriptor whose identity no longer matches the guarded path after open', async () => {
+    const candidate = join(workspace, 'src', 'public.txt')
+    const replacement = join(outside, 'elsewhere.txt')
+    const handle = await fs.open(replacement)
+    const read = vi.spyOn(handle, 'read')
+    const originalLstat = vi.mocked(lstat)
+    originalLstat.mockImplementationOnce(fs.lstat).mockImplementationOnce(() => fs.lstat(replacement))
+    vi.mocked(open).mockResolvedValueOnce(handle)
+    await expect(readSearch('grep', { path: workspace, pattern: 'fixture' }, home, roots)).resolves.toBe('No matches.')
+    expect(lstat).toHaveBeenCalledWith(await fs.realpath(candidate))
+    expect(read).not.toHaveBeenCalled()
   })
 
   it('uses Dorothy home by default and accepts a relative path and an include glob', async () => {

@@ -149,7 +149,10 @@ async function readCandidate(file: string, scope: Parameters<typeof dotReadRefus
   try {
     const opened = await handle.stat()
     if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino ||
-      await realpath(file) !== real || dotReadRefusal(file, scope) || dotReadRefusal(real, scope)) return undefined
+      await realpath(file) !== real) return undefined
+    const guarded = await lstat(real)
+    if (!guarded.isFile() || opened.dev !== guarded.dev || opened.ino !== guarded.ino ||
+      dotReadRefusal(file, scope) || dotReadRefusal(real, scope)) return undefined
     if (opened.size > maxBytes) return { truncated: true } as const
     signal.throwIfAborted()
     const buffer = Buffer.alloc(opened.size + 1)

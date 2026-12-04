@@ -458,6 +458,7 @@ describe('sectioned settings, switches, and help tips', () => {
   })
 
   it.each([[true, 'Approved'], [false, 'Declined']] as const)('keeps the last reflection recipe proposal visible after deciding (%s)', async (allow, status) => {
+    const onProposalCount = vi.fn()
     const row = {
       id: 'rpp-one', source: 'reflection', status: 'pending', recipeName: 'Weekly',
       target: { kind: 'recipe', recipeId: 'rcp-one', baseRevision: 2, action: 'restore' },
@@ -470,7 +471,8 @@ describe('sectioned settings, switches, and help tips', () => {
       decideProposal: vi.fn().mockResolvedValue('ok'),
     }
     const root = createRoot(document.getElementById('root')!)
-    await act(async () => root.render(<SettingsPanel locale="en" api={api as never} section="proposals" settings={DEFAULT_SETTINGS} onSaved={() => {}} />))
+    await act(async () => root.render(<SettingsPanel locale="en" api={api as never} section="proposals" settings={DEFAULT_SETTINGS} onSaved={() => {}} onProposalCount={onProposalCount} />))
+    expect(onProposalCount).toHaveBeenLastCalledWith(0)
     const proposal = () => document.querySelector('.dsh-dot-proposal')
     await act(async () => proposal()!.querySelectorAll('button')[allow ? 0 : 1]!.click())
     expect(api.decideProposal).toHaveBeenCalledWith(row.id, allow)

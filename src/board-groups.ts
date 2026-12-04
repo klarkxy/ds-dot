@@ -100,7 +100,7 @@ export function attentionItems(cards: readonly DotCardRecord[], view: BoardView,
     })
   }
   for (const proposal of proposals) {
-    if (proposal.status !== 'pending') continue
+    if (!isHumanPendingProposal(proposal)) continue
     const target = proposal.target
     const title = target.kind === 'setting'
       ? t(locale, `field_${target.field}` as TextKey)
@@ -111,6 +111,9 @@ export function attentionItems(cards: readonly DotCardRecord[], view: BoardView,
   }
   return items.sort((a, b) => (a.since ?? Number.POSITIVE_INFINITY) - (b.since ?? Number.POSITIVE_INFINITY) || a.id.localeCompare(b.id))
 }
+
+export const isHumanPendingProposal = (row: ProposalView): boolean => (row.status ?? 'pending') === 'pending'
+  && !(row.source === 'reflection' && row.target.kind === 'recipe')
 
 /** Title and directory of every session the board knows, for the notices and tool rows in the chat. */
 export function sessionLookup(view: BoardView | undefined): Map<string, { title: string; cwd?: string }> {

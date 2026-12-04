@@ -6573,6 +6573,7 @@ describe('recipe proposals', () => {
     expect(message).toContain('proposal')
     const proposal = h.store.proposals.filter(row => row.target.kind === 'recipe')[0]!
     expect(proposal).toMatchObject({ source: 'reflection', target: { action: 'revise', baseRevision: 2 } })
+    expect(h.service.attention().items.map(item => item.id)).not.toContain(`proposal:${proposal.id}`)
     const text = await h.service.decideProposal(proposal.id, true)
     expect(text).toContain(`Revised recipe ${recipe.id}`)
     const stored = h.store.recipes[0]!

@@ -457,6 +457,28 @@ describe('sectioned settings, switches, and help tips', () => {
     await act(async () => root.unmount())
   })
 
+  it.each([[true, 'Approved'], [false, 'Declined']] as const)('keeps the last reflection recipe proposal visible after deciding (%s)', async (allow, status) => {
+    const row = {
+      id: 'rpp-one', source: 'reflection', status: 'pending', recipeName: 'Weekly',
+      target: { kind: 'recipe', recipeId: 'rcp-one', baseRevision: 2, action: 'restore' },
+      before: null, after: { targetRevision: 1 }, reason: 'try prior results', createdAt: 1,
+    }
+    const api = {
+      models: async () => ({ groups: [] }),
+      proposals: vi.fn().mockResolvedValueOnce([row]).mockImplementation(() => new Promise(() => {})),
+      settings: async () => DEFAULT_SETTINGS,
+      decideProposal: vi.fn().mockResolvedValue('ok'),
+    }
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(<SettingsPanel locale="en" api={api as never} section="proposals" settings={DEFAULT_SETTINGS} onSaved={() => {}} />))
+    const proposal = () => document.querySelector('.dsh-dot-proposal')
+    await act(async () => proposal()!.querySelectorAll('button')[allow ? 0 : 1]!.click())
+    expect(api.decideProposal).toHaveBeenCalledWith(row.id, allow)
+    expect(proposal()?.textContent).toContain(status)
+    expect(proposal()?.querySelector('button')).toBeNull()
+    await act(async () => root.unmount())
+  })
+
   it('disables proposal decisions while an install is in flight', async () => {
     let current: DotSettings = { ...DEFAULT_SETTINGS }
     let finishDecision!: () => void

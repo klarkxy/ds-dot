@@ -311,7 +311,12 @@ export function useProposals(
             const { undoable: _, ...rest } = row
             return rest
           })
-          : current.filter(row => row.id !== id)
+          : current.flatMap(row => {
+            if (row.id !== id) return [row]
+            return row.source === 'reflection' && row.target.kind === 'recipe'
+              ? [{ ...row, status: action ? 'approved' as const : 'declined' as const }]
+              : []
+          })
         onCountRef.current?.(next.filter(isPendingProposal).length)
         return next
       })

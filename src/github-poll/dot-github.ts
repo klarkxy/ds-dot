@@ -22,10 +22,11 @@ function isRestEndpoint(endpoint: string): boolean {
   const path = endpoint.split('?', 1)[0]!
   try {
     const parts = path.split('/').map(segment => decodeURIComponent(segment))
-    const branchRules = /^repos\/[^/]+\/[^/]+\/rules\/branches\/[^/]+$/.test(path)
+    const branchSegment = /^repos\/[^/]+\/[^/]+\/rules\/branches\/[^/]+$/.test(path) ? 5
+      : /^repos\/[^/]+\/[^/]+\/branches\/[^/]+(?:\/protection)?$/.test(path) ? 4 : -1
     return parts[0]?.toLowerCase() !== 'graphql' && parts.every((part, index) =>
       part && !/[\\\x00-\x1f\x7f]|%[a-f0-9]{2}/i.test(part)
-      && (!part.includes('/') || (branchRules && index === 5))
+      && (!part.includes('/') || index === branchSegment)
       && part.split('/').every(piece => piece && piece !== '.' && piece !== '..'))
   } catch {
     return false

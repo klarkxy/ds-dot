@@ -90,8 +90,14 @@ export async function verifyTaskMerge(input: {
   const requiredApprovals = Math.max(data.reviewDecision === 'APPROVED' ? 1 : 0, ...rules.data
     .filter(rule => rule.type === 'pull_request').map(rule => rule.parameters?.required_approving_review_count ?? 0))
   if (approvals.length < requiredApprovals) return { refusal: 'required approvals could not be verified on the current head' }
+  const branchEndpoint = `repos/${repo}/branches/${encodeURIComponent(data.baseRefName).replace(/[!'()*]/g, char => `%${char.charCodeAt(0).toString(16)}`)}`
+  const branchProtection = z.object({ protection: z.object({ enabled: z.boolean() }) }).safeParse(await readJson(['api', branchEndpoint]))
+  const classic = branchProtection.success && !branchProtection.data.protection.enabled
+    ? false
+    : z.object({ required_linear_history: z.object({ enabled: z.boolean() }) })
+      .safeParse(await readJson(['api', `${branchEndpoint}/protection`])).data?.required_linear_history.enabled
   const permitted = {
-    merge: methods.data.allow_merge_commit && !rules.data.some(rule => rule.type === 'required_linear_history'),
+    merge: methods.data.allow_merge_commit && classic === false && !rules.data.some(rule => rule.type === 'required_linear_history'),
     squash: methods.data.allow_squash_merge, rebase: methods.data.allow_rebase_merge,
   }
   const method = (['squash', 'merge', 'rebase'] as const).find(method => permitted[method]

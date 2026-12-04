@@ -3040,7 +3040,7 @@ describe('DotService.relayRequest', () => {
     routed.withdraw()
   })
 
-  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'only skipped checks', 'stale approval', 'stale approval with empty decision', 'too few approvals with empty decision', 'changes requested', '200 lines', 'unapproved limit', 'agreed limit', 'changed head', 'changed base', 'paused', 'linear history', 'unspecified methods', 'release base', 'unicode base', 'ready'] as const)(
+  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'only skipped checks', 'stale approval', 'stale approval with empty decision', 'too few approvals with empty decision', 'changes requested', '200 lines', 'unapproved limit', 'agreed limit', 'changed head', 'changed base', 'paused', 'linear history', 'classic linear history', 'unknown classic protection', 'unspecified methods', 'release base', 'unicode base', 'ready'] as const)(
     'dispatches a linked task PR merge only with complete evidence: %s', async scenario => {
       const home = mkdtempSync(join(tmpdir(), 'dot-merge-service-'))
       const h = setup({}, undefined, home)
@@ -3069,13 +3069,16 @@ describe('DotService.relayRequest', () => {
         let hookState = 'ready'
         const read = vi.spyOn(h.service, 'readGithub').mockImplementation(async raw => {
           const args = JSON.parse(raw!) as string[]
+          const rebase = scenario === 'linear history' || scenario === 'classic linear history' || scenario === 'unknown classic protection'
           const value = args[0] === 'api'
             ? args[1] === 'user' ? { login: 'dot' }
               : args[1]?.includes('/rules/branches/') ? scenario === 'linear history' ? [{ type: 'required_linear_history' }]
-                : [{ type: 'pull_request', parameters: scenario === 'unspecified methods' ? {} : {
+                : [{ type: 'pull_request', parameters: scenario === 'unspecified methods' || rebase ? {} : {
                   allowed_merge_methods: ['merge'], required_approving_review_count: scenario === 'too few approvals with empty decision' ? 2 : 1,
                 } }]
-              : args[3] === 'merge_methods' ? { allow_merge_commit: true, allow_squash_merge: scenario !== 'linear history', allow_rebase_merge: true }
+              : args[1]?.endsWith('/protection') ? scenario === 'classic linear history' ? { required_linear_history: { enabled: true } } : {}
+              : args[1]?.includes('/branches/') ? { protection: { enabled: rebase && scenario !== 'linear history' } }
+              : args[3] === 'merge_methods' ? { allow_merge_commit: true, allow_squash_merge: !rebase, allow_rebase_merge: true }
               : hookState === 'revoked review' ? [] : [{ user: { login: 'reviewer' }, state: scenario === 'changes requested' ? 'CHANGES_REQUESTED' : 'APPROVED', commit_id: scenario.startsWith('stale approval') ? 'b'.repeat(40) : head }]
             : args[1] === 'checks' ? scenario === 'missing checks' ? [] : [
               { bucket: 'skipping' }, ...(scenario === 'only skipped checks' ? [] : [{ bucket: scenario === 'failed checks' || hookState === 'regressed checks' ? 'fail' : 'pass' }]),
@@ -3085,9 +3088,9 @@ describe('DotService.relayRequest', () => {
           return fenceUntrustedBlock(JSON.stringify(value))
         })
         const dispatch = h.service.manageTask({ action: 'merge', task_id: task.id, ref, ...(scenario === 'unapproved limit' ? { merge_line_limit: 300 } : {}) })
-        if (scenario === 'ready' || scenario === 'linear history' || scenario === 'unspecified methods' || scenario === 'release base' || scenario === 'unicode base' || scenario === 'agreed limit') {
+        if (scenario === 'ready' || scenario.includes('linear history') || scenario === 'unknown classic protection' || scenario === 'unspecified methods' || scenario === 'release base' || scenario === 'unicode base' || scenario === 'agreed limit') {
           await expect(dispatch).resolves.toMatch(new RegExp(`^started .+ on ${task.id}$`))
-          expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo github.com/acme/widgets --match-head-commit ${head} --${scenario === 'linear history' ? 'rebase' : scenario === 'unspecified methods' ? 'squash' : 'merge'}`)
+          expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo github.com/acme/widgets --match-head-commit ${head} --${scenario.includes('linear history') || scenario === 'unknown classic protection' ? 'rebase' : scenario === 'unspecified methods' ? 'squash' : 'merge'}`)
           expect(read).toHaveBeenCalledWith(JSON.stringify(['api', `repos/acme/widgets/rules/branches/${encodeURIComponent(base)}`]), expect.any(AbortSignal), 'github.com')
           const run = h.store.work.listRuns().find(row => row.changeId === task.id)
           expect(run?.sessionId).toBeTruthy()

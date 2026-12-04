@@ -29,7 +29,20 @@ describe('approval risk', () => {
     for (const request of [
       base, command.replace('42', '43'), command.replace(merge.head, 'b'.repeat(40)),
       `${command} --admin`, 'gh api -X PUT repos/acme/widgets/pulls/42/merge', 'gh release create v1', 'pnpm publish',
+      'gh pr -R acme/widgets merge 42', 'gh pr --repo=acme/widgets merge 42',
+      'git -C "/another checkout" push origin main', 'git -C"/another checkout" push origin main',
+      'gh api graphql -f query="mutation { mergePullRequest(input: {}) { clientMutationId } }"',
+      'gh api graphql -f query="mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }"',
+      ['gh api -X PUT \\', '  repos/acme/widgets/pulls/42/merge'].join('\n'),
+      JSON.stringify({ command, env: { GH_HOST: 'example.org' } }),
     ]) expect(assess(request).reasons, request).toContain('publish')
+    for (const toolName of ['mcp__github__mergePullRequest', 'mcp__github__merge_pull_request_0123456789ab']) {
+      expect(assessApprovalRisk({ toolName }).reasons).toContain('publish')
+    }
+    expect(assessApprovalRisk({
+      toolName: 'bash', ownWorktree: true, pushBranch: branch,
+      arguments: JSON.stringify({ command: `git push origin HEAD:refs/heads/${branch}`, env: { GIT_DIR: '/other/.git' } }),
+    }).reasons).toContain('publish')
   })
 
   it('leaves a routine command to the model', () => {

@@ -103,16 +103,17 @@ export function mcpToolMayWrite(toolName: string, servers?: readonly string[]): 
 }
 
 const SANDBOX = /danger-full-access|sandbox_permissions/i
-const PUBLISH = /\b(?:npm|pnpm|yarn|bun|cargo)(?:\s+--?[A-Za-z0-9-]+(?:=\S+|\s+(?!publish\b)[^-\s]\S*)?)*\s+publish\b|\bgit(?:\s+(?:-[Cc]\s+\S+|--?[A-Za-z0-9-]+(?:=\S+|\s+(?!push\b)[^-\s]\S*)?))*\s+push\b|\bgh(?:\s+--?[A-Za-z0-9-]+(?:=\S+|\s+(?!release\b|pr\b)[^-\s]\S*)?)*\s+(?:release\b|pr\s+merge\b)|\btwine\s+upload\b/i
-const OTHER_PR_MERGE = /\bgh\s+api\b[^\r\n]*\bpulls\/\d+\/merge\b|^mcp__[^\s]+__(?:merge_pull_request|merge_pr)$/i
+const PACKAGE_PUBLISH = /\b(?:npm|pnpm|yarn|bun|cargo)(?:\s+--?[A-Za-z0-9-]+(?:=\S+|\s+(?!publish\b)[^-\s]\S*)?)*\s+publish\b|\btwine\s+upload\b/i
+const MCP_MERGE = /^mcp__[^\s]+__merge_?(?:pull_?request|pr)(?:_[a-f0-9]{12})?$/i
 
-function approvalCommand(raw: string | undefined): string {
+function approvalCommand(raw: string | undefined, exact = false): string {
   if (!raw) return ''
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown> | null
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
     const keys = ['command', 'cmd', 'script', 'CommandLine'].filter(key => Object.hasOwn(parsed, key))
     if (keys.length !== 1) return ''
+    if (exact && Object.keys(parsed).some(key => ![keys[0], 'workdir', 'cwd', 'workingDirectory', 'working_directory', 'description', 'timeout', 'timeout_ms', 'sandbox_permissions', 'justification'].includes(key))) return ''
     const command = parsed[keys[0]!]
     return typeof command === 'string' ? command.trim() : ''
   } catch { return raw.trim() }
@@ -120,7 +121,7 @@ function approvalCommand(raw: string | undefined): string {
 
 export function taskPushRemote(toolName: string, raw: string | undefined, branch: string): string | undefined {
   if (!SHELLS.has(toolName.trim().toLowerCase()) || !/^dot\/task-[a-z0-9-]+$/.test(branch)) return undefined
-  const command = approvalCommand(raw)
+  const command = approvalCommand(raw, true)
   const match = /^git[ \t]+push[ \t]+(?:--set-upstream[ \t]+|-u[ \t]+)?([a-zA-Z0-9][a-zA-Z0-9._-]*)[ \t]+([^ \t]+)$/.exec(command)
   if (!match) return undefined
   const ref = `refs/heads/${branch}`
@@ -129,6 +130,14 @@ export function taskPushRemote(toolName: string, raw: string | undefined, branch
 const SHELL_TOKEN = String.raw`\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|\S+`
 const NON_FLAG_VALUE = String.raw`\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|[^-\s]\S*`
 const GIT_OTHER_FLAG = String.raw`--[A-Za-z0-9-]+(?:=(?:${SHELL_TOKEN})|\s+(?!reset\b|clean\b)(?:${NON_FLAG_VALUE}))?|-[A-BD-Za-z0-9][A-Za-z0-9-]*(?:=(?:${SHELL_TOKEN})|\s+(?!reset\b|clean\b)(?:${NON_FLAG_VALUE}))?`
+const GIT_PUSH = new RegExp(String.raw`\bgit(?:\s+(?:-[Cc]\s*(?:${SHELL_TOKEN})|${GIT_OTHER_FLAG}))*\s+push\b`, 'i')
+const GH_FLAG = String.raw`--?[A-Za-z0-9-]+(?:=(?:${SHELL_TOKEN})|\s+(?!release\b|pr\b|api\b|merge\b)(?:${NON_FLAG_VALUE}))?`
+const GH_PUBLISH = new RegExp(String.raw`\bgh(?:\s+${GH_FLAG})*\s+(?:release\b|pr(?:\s+${GH_FLAG})*\s+merge\b|api\b[^\r\n]*(?:\bpulls/\d+/merge\b|\b(?:mergePullRequest|enablePullRequestAutoMerge)\b))`, 'i')
+
+function publishes(text: string): boolean {
+  const command = text.replace(/\\\r?\n/g, '')
+  return PACKAGE_PUBLISH.test(command) || GIT_PUSH.test(command) || GH_PUBLISH.test(command)
+}
 const DESTROY_GIT = new RegExp(
   String.raw`\bgit(?:\s+(?:-[Cc]\s*(?:${SHELL_TOKEN})|${GIT_OTHER_FLAG}))*\s+(?:reset\s+--hard|clean\s+-[A-Za-z]*f[A-Za-z]*)\b`,
   'i',
@@ -180,10 +189,12 @@ export function assessApprovalRisk(input: {
   const sandbox = SANDBOX.test(haystack)
   const destroyGit = DESTROY_GIT.test(haystack)
   const destroyOther = DESTROY.test(haystack)
-  const publish = PUBLISH.test(haystack) || PUBLISH.test(approvalCommand(input.arguments)) || OTHER_PR_MERGE.test(haystack) || OTHER_PR_MERGE.test(normalizedTool)
-  const softPublish = SHELLS.has(normalizedTool) && !input.readOnly && !input.viaSubagent && !PUBLISH.test(input.reason ?? '') && !OTHER_PR_MERGE.test(input.reason ?? '') && (
+  const command = approvalCommand(input.arguments)
+  const publish = publishes(haystack) || publishes(command) || MCP_MERGE.test(normalizedTool)
+  const exactCommand = approvalCommand(input.arguments, true)
+  const softPublish = SHELLS.has(normalizedTool) && !input.readOnly && !input.viaSubagent && !publishes(input.reason ?? '') && !GIT_RETARGET.test(haystack) && (
     (input.ownWorktree && input.pushBranch !== undefined && taskPushRemote(normalizedTool, input.arguments, input.pushBranch) !== undefined)
-    || (input.taskMerge !== undefined && approvalCommand(input.arguments) === taskMergeCommand(input.taskMerge))
+    || (input.taskMerge !== undefined && exactCommand === taskMergeCommand(input.taskMerge))
   )
   if (sandbox) cautions.push('sandbox-escalation')
   if (publish) (softPublish ? cautions : reasons).push('publish')

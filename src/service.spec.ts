@@ -3088,9 +3088,11 @@ describe('DotService.relayRequest', () => {
           expect(read).toHaveBeenCalledWith(JSON.stringify(['api', `repos/acme/widgets/rules/branches/${encodeURIComponent(base)}`]), expect.any(AbortSignal))
           const run = h.store.work.listRuns().find(row => row.changeId === task.id)
           expect(run?.sessionId).toBeTruthy()
+          expect(h.service['taskMerges'].has(run!.id)).toBe(true)
           await h.service.manageTask({ action: 'cancel', task_id: task.id })
           expect(h.calls).toContain(`stop-activity ${run!.sessionId}`)
           expect(h.store.work.run(run!.id)?.phase).toBe('stopped')
+          expect(h.service['taskMerges'].has(run!.id)).toBe(false)
         } else if (scenario === 'paused') {
           await expect(dispatch).rejects.toThrow('open task')
           expect(read).not.toHaveBeenCalled()

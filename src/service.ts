@@ -4495,6 +4495,7 @@ export class DotService {
     }
     const result = await cancelWork(this.store.work, this.runHost(), changeId, this.now())
     if (result.ok) {
+      for (const run of result.runs) this.taskMerges.delete(run.id)
       const isolation = this.store.work.change(changeId)?.isolation
       if (isolation?.kind === 'worktree') {
         await removeTaskWorktree({ repoRoot: isolation.repoRoot, worktree: isolation.worktree, branch: isolation.branch, baseSha: isolation.baseSha }, this.git()).catch(() => undefined)

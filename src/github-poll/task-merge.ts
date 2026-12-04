@@ -91,7 +91,7 @@ export async function verifyTaskMerge(input: {
     squash: methods.data.allow_squash_merge, rebase: methods.data.allow_rebase_merge,
   }
   const method = (['squash', 'merge', 'rebase'] as const).find(method => permitted[method]
-    && rules.data.every(rule => rule.type !== 'pull_request' || rule.parameters?.allowed_merge_methods?.includes(method) === true))
+    && rules.data.every(rule => rule.type !== 'pull_request' || (rule.parameters?.allowed_merge_methods?.includes(method) ?? true)))
   if (!method) return { refusal: 'GitHub did not verify an allowed direct merge method' }
   const current = z.object({ headRefOid: z.literal(data.headRefOid), baseRefName: z.literal(data.baseRefName), state: z.literal('OPEN'), isDraft: z.literal(false), mergeStateStatus: z.literal('CLEAN'), reviewDecision: z.literal(data.reviewDecision) })
   if (!current.safeParse(await readJson(['pr', 'view', ...target, '--json', 'headRefOid,baseRefName,state,isDraft,mergeStateStatus,reviewDecision'])).success) {

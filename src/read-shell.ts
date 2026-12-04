@@ -177,22 +177,23 @@ function run(bwrap: string, binds: readonly string[], argv: readonly string[], s
   })
 }
 
-export function createReadShell(bwrap = SYSTEM_BWRAP) {
+export function createReadShell(bwrap = SYSTEM_BWRAP, programs: Readonly<Record<Program, string>> = PROGRAMS) {
   let cached: Availability | undefined
   const availability = () => cached ??= readShellAvailability(process.platform, () => probeBubblewrap(bwrap))
   return {
     availability,
+    supports: (program: Program) => !!runtimeBinds(programs[program]),
     execute: async (input: unknown, baseDir: string, roots: readonly string[], caller?: AbortSignal): Promise<string> => {
       const state = availability()
       if (!state.available) throw new Error(state.reason)
-      return readShell(bwrap, input, baseDir, roots, caller)
+      return readShell(bwrap, programs, input, baseDir, roots, caller)
     },
   }
 }
 
 export const localReadShell = createReadShell()
 
-async function readShell(bwrap: string, input: unknown, baseDir: string, roots: readonly string[], caller?: AbortSignal): Promise<string> {
+async function readShell(bwrap: string, programs: Readonly<Record<Program, string>>, input: unknown, baseDir: string, roots: readonly string[], caller?: AbortSignal): Promise<string> {
   const { command, cwd } = readShellInput(input)
   const timeout = AbortSignal.timeout(TIMEOUT_MS)
   const signal = caller ? AbortSignal.any([caller, timeout]) : timeout
@@ -201,9 +202,10 @@ async function readShell(bwrap: string, input: unknown, baseDir: string, roots: 
   const refusal = dotReadRefusal(cwd, scope)
   if (refusal) throw new Error(refusal)
   const source = resolve(baseDir, expandHome(cwd))
-  const program = command.program === 'tsc' ? '/runtime/node' : PROGRAMS[command.program]
-  const binds = runtimeBinds(PROGRAMS[command.program], program)
-  if (!binds) throw new Error('The trusted command runtime is unavailable.')
+  const binary = programs[command.program]
+  const program = command.program === 'tsc' ? '/runtime/node' : binary
+  const binds = runtimeBinds(binary, program)
+  if (!binds) throw new Error(`${command.program} is unavailable: the trusted executable at ${binary} or its runtime libraries could not be loaded. Use another guarded command or dispatch a task.`)
   if (command.program === 'tsc') {
     const lib = dirname(createRequire(import.meta.url).resolve('typescript/lib/tsc.js'))
     for (const name of await readdir(lib)) {

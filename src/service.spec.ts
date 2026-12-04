@@ -3040,7 +3040,7 @@ describe('DotService.relayRequest', () => {
     routed.withdraw()
   })
 
-  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'stale approval', '200 lines', 'changed head', 'changed base', 'ready'] as const)(
+  it.each(['draft', 'wrong branch', 'wrong author', 'failed checks', 'missing checks', 'stale approval', '200 lines', 'changed head', 'changed base', 'paused', 'ready'] as const)(
     'dispatches a linked task PR merge only with complete evidence: %s', async scenario => {
       const home = mkdtempSync(join(tmpdir(), 'dot-merge-service-'))
       const h = setup({}, undefined, home)
@@ -3055,6 +3055,7 @@ describe('DotService.relayRequest', () => {
           isolation: { kind: 'worktree', repoRoot: home, worktree, branch, baseSha: head, state: 'active', at: 1 },
         })
         await h.service.manageTask({ action: 'link', task_id: task.id, ref })
+        if (scenario === 'paused') await h.service.manageTask({ action: 'pause', task_id: task.id })
         expect(h.store.linksFor(task.id)).toMatchObject([{ repo: 'acme/widgets', number: 42, targetKind: 'pr' }])
         const pr = {
           state: 'OPEN', isDraft: scenario === 'draft', mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev',
@@ -3078,13 +3079,21 @@ describe('DotService.relayRequest', () => {
         })
         const dispatch = h.service.manageTask({ action: 'merge', task_id: task.id, ref })
         if (scenario === 'ready') {
-          await expect(dispatch).resolves.toMatch(/^started /)
+          await expect(dispatch).resolves.toMatch(new RegExp(`^started .+ on ${task.id}$`))
           expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo acme/widgets --match-head-commit ${head} --merge`)
+          const run = h.store.work.listRuns().find(row => row.changeId === task.id)
+          expect(run?.sessionId).toBeTruthy()
+          await h.service.manageTask({ action: 'cancel', task_id: task.id })
+          expect(h.calls).toContain(`cancel-wait ${run!.sessionId}`)
+        } else if (scenario === 'paused') {
+          await expect(dispatch).rejects.toThrow('open task')
+          expect(read).not.toHaveBeenCalled()
+          expect(h.store.work.listRuns()).toHaveLength(0)
         } else {
           await expect(dispatch).rejects.toThrow('Merge not dispatched:')
           expect(h.calls.some(call => call.startsWith('create ') || call.startsWith('prompt '))).toBe(false)
         }
-        expect(read).toHaveBeenCalled()
+        if (scenario !== 'paused') expect(read).toHaveBeenCalled()
       } finally {
         await h.service.dispose()
         rmSync(home, { recursive: true, force: true })

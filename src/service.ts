@@ -4035,10 +4035,10 @@ export class DotService {
     const target = typeof args.ref === 'string' ? parseLinkRef(args.ref) : undefined
     const number = target?.number
     const link = target && this.store.link(taskLinkId(changeId, target))
-    if (!change || isolation?.kind !== 'worktree' || isolation.state !== 'active' || !link || link.targetKind !== 'pr'
+    if (!change || change.control !== 'open' || isolation?.kind !== 'worktree' || isolation.state !== 'active' || !link || link.targetKind !== 'pr'
       || link.state !== 'open' || number === undefined || !Number.isSafeInteger(number) || number <= 0
       || !target || effectiveGithubPollSettings(this.store.settings).hostname) {
-      throw new DotError('dot/invalid', 'Merge requires an open GitHub PR linked to an active task worktree.')
+      throw new DotError('dot/invalid', 'Merge requires an open GitHub PR linked to an open task with an active worktree.')
     }
     const lineLimit = args.merge_line_limit ?? 200
     if (typeof lineLimit !== 'number' || !Number.isSafeInteger(lineLimit) || lineLimit < 1) {
@@ -4057,7 +4057,7 @@ export class DotService {
     const merge = { repo, number, head: evidence.head, method: evidence.method }
     return this.startWorkSession({
       title: `Merge ${repo}#${number}`,
-      cwd: isolation.worktree, access: 'write',
+      taskId: changeId, access: 'write',
       instruction: `Immediately before merging, read the PR's baseRefName with gh pr view. It must still equal ${JSON.stringify(evidence.base)}; otherwise stop and report. Then run exactly this merge command: ${taskMergeCommand(merge)}. If it fails, stop and report the error; do not retry unpinned, bypass protection, or enable auto-merge. Report the PR URL and outcome.`,
       taskMerge: merge,
       ...(origin ? { origin } : {}),
@@ -6069,7 +6069,7 @@ export class DotService {
     }
     const preset = await this.taskPreset(input.preset)
     const model = await this.taskModel(input.model)
-    const selected = this.pickReserved(change.id, role, input)
+    const selected = input.taskMerge ? undefined : this.pickReserved(change.id, role, input)
     if (selected && input.access === 'write' && !scopeWrites(selected.writeScope)) {
       throw new DotError('dot/invalid', `${selected.id} is read-only, so access "write" does not start it. Reserve a write run with access "write" and paths covering the files. Example: paths ${WRITE_PATHS_EXAMPLE}. This run was not started.`)
     }

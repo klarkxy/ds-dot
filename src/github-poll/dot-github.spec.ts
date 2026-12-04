@@ -102,6 +102,9 @@ describe('dot_github', () => {
     expect(output).toMatch(message)
     expect(output).toMatch(/web_fetch/)
     expect(output).not.toMatch(/PRIVATEERROR|PRIVATERESULT/)
-    expect(exec).toHaveBeenCalledTimes(1)
+    expect(exec).toHaveBeenCalled()
+    expect(exec.mock.calls.map(([, args]) => args)).toEqual(
+      exec.mock.calls.map(() => ['api', '--method', 'GET', 'user']),
+    )
   })
 })

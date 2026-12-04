@@ -6555,9 +6555,11 @@ describe('recipe proposals', () => {
 
   it('dismisses an older detector proposal', async () => {
     const h = setup()
+    const notices = vi.spyOn(h.service['batcher'], 'hold')
     const proposal = await legacyDetectorProposal(h, await regressed(h))
     expect(await h.service.decideProposal(proposal.id, false)).toContain('Declined')
     expect(h.store.proposal(proposal.id)).toMatchObject({ status: 'declined' })
+    expect(notices).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('declined by the human') }))
     await h.service.dispose()
   })
   it('approves a revise proposal through the revise path', async () => {
@@ -6614,15 +6616,17 @@ describe('recipe proposals', () => {
     const decide = (id: string, allow: boolean) => h.service.manageRecipe({ action: 'decide', proposal_id: id, allow })
     await expect(decide(old.id, true)).rejects.toThrow(/only decide reflection recipe/)
     await h.service.decideProposal(old.id, false)
+    notices.mockClear()
     await h.service.reflectionRecipePropose({ recipe: recipe.id, action: 'revise', goal: 'new goal', reason: 'observed repeated rework' })
     const revise = h.store.pendingProposals[0]!
     expect(h.store.recipe(recipe.id)?.revision).toBe(2)
     await expect(decide(revise.id, true)).resolves.toContain('rev 3')
     expect(h.store.proposal(revise.id)).toMatchObject({ status: 'approved', source: 'reflection' })
-    expect(notices).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('approved by Dorothy') }))
+    expect(notices).not.toHaveBeenCalled()
     await h.service.reflectionRecipePropose({ recipe: recipe.id, action: 'restore', revision: 1, reason: 'try an older body' })
     const restore = h.store.pendingProposals[0]!
     await expect(decide(restore.id, false)).resolves.toContain('Declined')
+    expect(notices).not.toHaveBeenCalled()
     expect(h.store.proposal(restore.id)?.status).toBe('declined')
     expect(h.service.proposalViews()).toEqual([])
     expect(h.service.proposalViews(true)).toEqual(expect.arrayContaining([

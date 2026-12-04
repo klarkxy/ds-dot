@@ -3241,10 +3241,9 @@ export class DotService {
     if (proposal.target.kind !== 'recipe') throw new DotError('dot/invalid', `proposal ${proposal.id} is not a recipe proposal`)
     const target = proposal.target
     const decidedAt = this.now()
-    const decider = actor === 'dot' ? 'Dorothy' : 'the human'
     if (!allow) {
       await this.store.putProposal({ ...proposal, status: 'declined', decidedAt })
-      this.queueRecipeNotice(`Recipe proposal ${proposal.id} for ${target.recipeId} was declined by ${decider}.`)
+      if (actor === 'human') this.queueRecipeNotice(`Recipe proposal ${proposal.id} for ${target.recipeId} was declined by the human.`)
       return `Declined recipe proposal ${proposal.id}.`
     }
     const recipe = this.store.recipes.find(row => row.id === target.recipeId)
@@ -3270,7 +3269,7 @@ export class DotService {
       text = await this.recipeRevise(recipe, patchArgs)
     }
     await this.store.putProposal({ ...proposal, status: 'approved', decidedAt })
-    this.queueRecipeNotice(`Recipe proposal ${proposal.id} for ${recipe.id} "${recipe.name}" was approved by ${decider}. ${text}`)
+    if (actor === 'human') this.queueRecipeNotice(`Recipe proposal ${proposal.id} for ${recipe.id} "${recipe.name}" was approved by the human. ${text}`)
     return `${text} Proposal ${proposal.id} approved.`
   }
 

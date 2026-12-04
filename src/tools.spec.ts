@@ -365,7 +365,7 @@ describe('dot tools', () => {
     const current = await settings.execute({ action: 'get' })
     expect(current).toContain(`approvals: ${DEFAULT_SETTINGS.approvals}`)
     expect(await settings.execute({ action: 'read' })).toBe(current)
-    expect(answer.description).toContain(`[dot settings update] when present; otherwise check live switches with ${TOOL.settings} action=get`)
+    expect(answer.description).toContain(`A [dot settings update] reflects only that delivery's values. Always check live switches with ${TOOL.settings} action=get before settling an approval or question.`)
   })
 
   it('decodes question answers from JSON text and rejects malformed payloads', async () => {

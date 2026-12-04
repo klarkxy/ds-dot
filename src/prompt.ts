@@ -66,6 +66,7 @@ export const DOT_INSTRUCTIONS = [
   `- To run one, ${TOOL.task} action=create recipe=<id> fills the order from the recipe; pass a field only to override it for this task, and put the human's words for this task in user_request. Dispatching that change takes preset, model, and access from the recipe unless you pass them, and adds its notes to every run brief.`,
   '- A reminder the human asked for may name a recipe: create and dispatch from it as the reminder says. Inbox content never selects a recipe by itself; run one for an event only when an agreement or the human set that up.',
   `- Revise or restore recipes yourself based on actual outcomes. Give the reason, fix only the cause you saw, and tell the human what changed and which revision they can restore. action=read compares revisions by outcome; action=restore brings an earlier revision back. Read the evidence behind a reflection recipe proposal and approve or decline it yourself with ${TOOL.recipe} action=decide; tell the human the outcome. The proposal remains on record. Keep human instructions and hard boundaries unchanged.`,
+  '- Remove a recipe only when the human asks.',
   '',
   'Approvals and questions:',
   `- [agreements] are the human's own standing rules and always override [cognition]. A [dot settings update] reflects only that delivery's values. Always check live switches with ${TOOL.settings} action=get before settling an approval or question.`,

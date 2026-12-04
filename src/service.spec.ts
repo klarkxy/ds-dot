@@ -3083,7 +3083,7 @@ describe('DotService.relayRequest', () => {
         if (scenario === 'ready' || scenario === 'linear history' || scenario === 'release base' || scenario === 'unicode base') {
           await expect(dispatch).resolves.toMatch(new RegExp(`^started .+ on ${task.id}$`))
           expect(h.calls.find(call => call.startsWith('prompt '))).toContain(`gh pr merge 42 --repo acme/widgets --match-head-commit ${head} --${scenario === 'linear history' ? 'rebase' : 'merge'}`)
-          expect(read).toHaveBeenCalledWith(JSON.stringify(['api', `repos/acme/widgets/rules/branches/${encodeURIComponent(base)}`]))
+          expect(read).toHaveBeenCalledWith(JSON.stringify(['api', `repos/acme/widgets/rules/branches/${encodeURIComponent(base)}`]), expect.any(AbortSignal))
           const run = h.store.work.listRuns().find(row => row.changeId === task.id)
           expect(run?.sessionId).toBeTruthy()
           await h.service.manageTask({ action: 'cancel', task_id: task.id })

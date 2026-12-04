@@ -412,7 +412,7 @@ export function apply(ctx: Context): void {
   // Callers pass either allow or answers, never both.
   tool(defineToolInput({
     name: TOOL.answerPending,
-    description: 'Inspect untruncated approval parameters with action=read, or settle a pending approval or question from another session by request id. For an approval, pass allow=true or false; for a question, pass answers as a JSON array string covering every question id exactly once. Honor [settings snapshot], [agreements], and the approval principles in your system prompt (requests marked human-required cannot be answered here, and a truncated request must be read with action=read before allowing). If a request is already settled elsewhere, do not retry it and stay silent unless another update requires the human.',
+    description: `Inspect untruncated approval parameters with action=read, or settle a pending approval or question from another session by request id. For an approval, pass allow=true or false; for a question, pass answers as a JSON array string covering every question id exactly once. Honor [agreements] and the approval principles in your system prompt. A [dot settings update] reflects only that delivery's values. Always check live switches with ${TOOL.settings} action=get before settling an approval or question. Requests marked human-required cannot be answered here, and a truncated request must be read with action=read before allowing. If a request is already settled elsewhere, do not retry it and stay silent unless another update requires the human.`,
     parameters: {
       id: { type: 'string', required: true, description: 'Pending request id from the notice.' },
       action: { type: 'string', enum: ['read'], description: 'Pass "read" to inspect full recorded approval arguments without settling the request.' },
@@ -542,7 +542,7 @@ export function apply(ctx: Context): void {
   // ── dot_agreement ─────────────────────────────────────────────────────────
   tool(defineToolInput({
     name: TOOL.agreement,
-    description: "Manage the human's standing rules in [agreements], preserved in their own words. action=add: call only when the human explicitly states a standing rule or asks you to remember one; record a single concise line verbatim without paraphrasing. action=remove: remove an entry the human asked to drop by quoting enough of it to match uniquely. Updates take effect in the prompt prefix on the next segment.",
+    description: "Manage the human's standing rules in [agreements], preserved in their own words. action=add: call only when the human explicitly asks you to remember a standing rule; record a single concise line verbatim without paraphrasing. action=remove: remove an entry the human asked to drop by quoting enough of it to match uniquely. Updates take effect in the prompt prefix on the next segment.",
     parameters: {
       action: { type: 'string', enum: ['add', 'remove'], required: true, description: 'Operation: add or remove.' },
       text: { type: 'string', required: true, description: "add: single-line rule in the human's exact words. remove: exact rule text or a unique substring." },
@@ -593,14 +593,12 @@ export function apply(ctx: Context): void {
   }))
 
   // ── dot_settings (merged from dot_read_settings + dot_propose_settings) ──
-  // Core hard-switch state is always visible in the [settings snapshot] system-prompt
-  // block; call dot_settings only to read full detail or propose a change.
   const self = () => dot().selfSettings
   tool(defineToolInput({
     name: TOOL.settings,
-    description: `Read full settings or submit a setting-change proposal for human approval. Live core switches (scope, approvals, questions, taskPermission, defaultTaskPreset, reflection, idleCheckMinutes, watchdogMode) are already shown in [settings snapshot]; call action=read only when you need full values, lock states, or pending proposals. action=propose queues one unlocked setting change for approval in Settings (nothing changes until approved). Supported fields: model, approvals, questions, scope, taskModels, taskPermission, defaultTaskPreset, reflection, idleCheckMinutes (0–1440; 0 disables), watchdogMode (off | observe | auto), watchdogModel ("provider/model" or null for host default), persona, address, agreements (agreements bulk text). Pass value as a JSON-encoded string matching action=read (e.g. "\\"human\\"", "true", "{\\"provider\\":\\"p\\",\\"model\\":\\"m\\"}", or "null" to reset a clearable default). Locks and homeDir are human-only; use ${TOOL.agreement} and ${TOOL.cognition} for normal knowledge updates.`,
+    description: `Read full settings or submit a setting-change proposal for human approval. action=get (alias: action=read) returns live core switches (scope, approvals, questions, taskPermission, defaultTaskPreset, reflection, idleCheckMinutes, watchdogMode), full values, lock states, and pending proposals. action=propose queues one unlocked setting change for approval in Settings (nothing changes until approved). Supported fields: model, approvals, questions, scope, taskModels, taskPermission, defaultTaskPreset, reflection, idleCheckMinutes (0–1440; 0 disables), watchdogMode (off | observe | auto), watchdogModel ("provider/model" or null for host default), persona, address, agreements (agreements bulk text). Pass value as a JSON-encoded string matching action=get (e.g. "\\"human\\"", "true", "{\\"provider\\":\\"p\\",\\"model\\":\\"m\\"}", or "null" to reset a clearable default). Locks and homeDir are human-only; use ${TOOL.agreement} and ${TOOL.cognition} for normal knowledge updates.`,
     parameters: {
-      action: { type: 'string', enum: ['read', 'propose'], required: true, description: 'Operation: read or propose.' },
+      action: { type: 'string', enum: ['get', 'read', 'propose'], required: true, description: 'Operation: get (read is an alias) or propose.' },
       field: { type: 'string', description: 'propose: target setting field name.' },
       value: { type: 'string', description: 'propose: JSON-encoded target value wrapped as a string, e.g. "\\"human\\"", "true", "{\\"provider\\":\\"p\\",\\"model\\":\\"m\\"}", or "null".' },
       reason: { type: 'string', description: 'propose: concise human-facing explanation of why this change helps.' },

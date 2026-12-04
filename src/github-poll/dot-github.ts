@@ -104,8 +104,8 @@ function parseReadCommand(input: string | undefined): ReadCommand | undefined {
 
 function redactOutput(stdout: string): string {
   for (const key of TOKEN_ENV_KEYS) {
-    const token = process.env[key]
-    if (token) stdout = stdout.replaceAll(token, '[REDACTED]')
+    const token = process.env[key]?.trim()
+    if (token && token.length >= 6) stdout = stdout.replaceAll(token, '[REDACTED]')
   }
   return redactGithubTokens(stdout)
 }
@@ -132,6 +132,8 @@ export async function readDotGithub(input: string | undefined, createCli: () => 
     }
     if (/\((?:ENOENT|EACCES|ENOEXEC)\)$/.test(message)) return `Refused: GitHub CLI is unavailable. ${FALLBACK}`
     if (message.endsWith('output exceeded buffer limit')) return `Refused: GitHub output exceeded the capture limit. Narrow the read. ${FALLBACK}`
-    return `Refused: GitHub request failed. Verify the repository and arguments. ${FALLBACK}`
+    const code = error instanceof CliError ? error.code : undefined
+    const status = code !== undefined && Number.isInteger(code) && code >= 100 && code <= 599 ? ` (HTTP ${code})` : ''
+    return `Refused: GitHub request failed${status}. Verify the repository and arguments. ${FALLBACK}`
   }
 }

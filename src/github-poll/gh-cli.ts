@@ -258,6 +258,7 @@ export function parseIncludeResponse(stdout: string): { readonly status: number;
 
 export interface GhCliOptions {
   readonly ghPath?: string
+  readonly resolvedBinary?: string
   readonly hostname?: string
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly exec?: ExecFileRunner
@@ -276,8 +277,11 @@ export class GhCli {
   private readonly onError?: (error: unknown) => void
   private resolvedBin?: string
 
+  get resolvedBinary(): string | undefined { return this.resolvedBin }
+
   constructor(options: GhCliOptions = {}) {
     this.ghPath = options.ghPath?.trim() || 'gh'
+    this.resolvedBin = options.resolvedBinary
     this.hostname = normalizeGhHostname(options.hostname)
     this.extraEnv = options.env ?? {}
     this.runner = options.exec ?? defaultExecFile
@@ -308,9 +312,8 @@ export class GhCli {
     if (args[0] === 'auth' && args[1] === 'token') {
       throw new CliError('Refused: gh auth token must never be called')
     }
-    const candidates = this.resolvedBin
-      ? [this.resolvedBin]
-      : (this.platform === 'win32' ? windowsGhCandidates(this.ghPath, this.fileExists) : [this.ghPath])
+    const fallback = this.platform === 'win32' ? windowsGhCandidates(this.ghPath, this.fileExists) : [this.ghPath]
+    const candidates = this.resolvedBin ? [this.resolvedBin, ...fallback.filter(bin => bin !== this.resolvedBin)] : fallback
     const env = this.buildEnv()
     let lastError: unknown
     for (const bin of candidates) {
@@ -328,7 +331,10 @@ export class GhCli {
       } catch (error) {
         lastError = error
         const { code, stdout } = (error ?? {}) as { code?: unknown; stdout?: unknown }
-        if (code === 'ENOENT') continue
+        if (code === 'ENOENT') {
+          if (this.resolvedBin === bin) this.resolvedBin = undefined
+          continue
+        }
         if (!signal?.aborted && typeof code === 'number' && resultExitCodes.includes(code) && typeof stdout === 'string' && stdout.trim()) {
           this.resolvedBin = bin
           return { stdout, stderr: '', binary: bin }

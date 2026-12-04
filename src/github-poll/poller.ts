@@ -165,6 +165,7 @@ export class GithubPoller {
   private consecutiveFailures = 0
   private readonly transientRepoStatus = new Map<string, { lastPollAt?: number }>()
   private availabilityCache?: { readonly key: string; readonly checkedAt: number; readonly result: GithubPollTestResult }
+  private readonly readBinaries = new Map<string, string>()
 
   constructor(private readonly deps: GithubPollerDeps) {}
 
@@ -181,10 +182,11 @@ export class GithubPoller {
     else clearTimeout(handle as ReturnType<typeof setTimeout>)
   }
 
-  private createCli(settings: GithubPollSettings, ghPath = settings.ghPath): GhCli {
-    if (this.deps.cliFactory) return this.deps.cliFactory(settings)
+  private createCli(settings: GithubPollSettings, resolvedBinary?: string): GhCli {
+    if (this.deps.cliFactory) return this.deps.cliFactory(resolvedBinary ? { ...settings, ghPath: resolvedBinary } : settings)
     return new GhCli({
-      ghPath,
+      ghPath: settings.ghPath,
+      ...(resolvedBinary ? { resolvedBinary } : {}),
       ...(settings.hostname ? { hostname: settings.hostname } : {}),
       ...(this.deps.exec ? { exec: this.deps.exec } : {}),
       onError: error => { if (isGhAuthenticationError(error)) this.availabilityCache = undefined },
@@ -244,12 +246,19 @@ export class GithubPoller {
     })
   }
 
-  readGithub(args: string | undefined, signal?: AbortSignal): Promise<string> {
-    return readDotGithub(args, () => {
-      const settings = this.deps.settings()
-      const cached = this.cachedAvailability(settings, this.now)
-      return this.createCli(settings, cached?.resolvedPath)
-    }, signal)
+  async readGithub(args: string | undefined, signal?: AbortSignal): Promise<string> {
+    const settings = this.deps.settings()
+    const key = settings.ghPath.trim() || 'gh'
+    let cli: GhCli | undefined
+    try {
+      return await readDotGithub(args, () => {
+        const cached = this.cachedAvailability(settings, this.now)
+        return cli = this.createCli(settings, cached?.resolvedPath ?? this.readBinaries.get(key))
+      }, signal)
+    } finally {
+      if (cli?.resolvedBinary) this.readBinaries.set(key, cli.resolvedBinary)
+      else if (cli) this.readBinaries.delete(key)
+    }
   }
 
   status(): GithubPollStatusView {

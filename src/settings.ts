@@ -271,7 +271,7 @@ export function patchSettings(current: DotSettings, patch: unknown, locale: Copy
   return next as unknown as DotSettings
 }
 
-/** Dorothy can only propose unlocked fields; neither model nor panel proposals can change locks. */
+/** Dorothy can only change unlocked fields; proposals cannot change locks. */
 export function lockedField(current: DotSettings, field: string): SettingField | undefined {
   if (!SETTING_FIELDS.some(key => key === field)) throw new SettingsError(`unknown setting: ${field}`)
   const key = field as SettingField

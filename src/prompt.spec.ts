@@ -43,7 +43,7 @@ describe('coordinator prompt contract', () => {
   it('keeps capability-specific gates until their implementation changes', () => {
     expect(DOT_INSTRUCTIONS).toContain('Acceptance never authorizes pushing, publishing, or spending.')
     expect(DOT_INSTRUCTIONS).toContain('Save one only when the human asks or agrees')
-    expect(DOT_INSTRUCTIONS).toContain(`Propose unlocked setting changes with ${TOOL.settings} action=propose; the human approves them.`)
+    expect(DOT_INSTRUCTIONS).toContain(`With ${TOOL.settings} action=propose, unlocked scope, defaultTaskPreset, reflection, and idleCheckMinutes take effect immediately; report what changed and how to undo it`)
     expect(DOT_INSTRUCTIONS).toContain('Use action=check first when the human may be working in that directory, and ask them if their own session is active there.')
   })
   it('names only real actions and real tools, without the removed ceremony', () => {

@@ -7,7 +7,7 @@ import { DotStore } from './store.ts'
 
 function setup() {
   const store = new DotStore(undefined)
-  const state = { entries: [] as AgreementEntry[], writes: [] as string[], nextId: 0 }
+  const state = { entries: [] as AgreementEntry[], writes: [] as string[], nextId: 0, updates: 0 }
   const view = async () => ({
     agreements: { entries: state.entries, canUndo: false },
     cognition: { entries: [] as unknown[], history: [] },
@@ -16,7 +16,8 @@ function setup() {
     store,
     knowledgeView: view,
     setAgreements: async (text: string) => { state.entries = agreementEntriesFromText(text, state.entries, 1, () => `a${++state.nextId}`); state.writes.push(text); return view() },
-    settingsChanged: async () => {},
+    settingsChanged: async () => { state.updates++ },
+    checkMcpSettings: () => {},
     serialSettings: async <T>(work: () => Promise<T>) => work(),
   }
   const self = new SelfSettings(service as never)
@@ -31,16 +32,40 @@ function setup() {
 }
 
 describe('Dorothy self settings', () => {
-  it('defaults to unlocked and changes nothing until the human approves', async () => {
+  it('applies an unlocked routine change immediately and leaves an undoable approval record', async () => {
     const h = setup()
     expect(await h.self.read()).toContain('scope: tracked')
     const result = await h.self.propose({ field: 'scope', value: 'all', reason: 'watch every session' })
-    expect(result).toMatch(/setting-.*Nothing changed yet/)
-    expect(h.store.settings.scope).toBe('tracked')
+    expect(result).toContain('Applied scope immediately')
     const id = h.store.proposals[0]!.id
-    expect(await h.self.decide(id, true)).toContain('scope is now all')
     expect(h.store.settings.scope).toBe('all')
-    expect(h.store.proposals[0]?.status).toBe('approved')
+    const applied = h.store.proposals[0]!
+    expect(applied).toMatchObject({ source: 'dot', status: 'approved', before: 'tracked', after: 'all' })
+    expect(h.state.updates).toBe(1)
+    expect(h.self.canUndo(applied)).toBe(true)
+    await expect(h.self.undoNow(applied)).resolves.toContain('Restored scope to tracked')
+    expect(h.store.settings.scope).toBe('tracked')
+    expect(h.self.canUndo(h.store.proposal(id)!)).toBe(false)
+  })
+
+  it.each([
+    ['approvals', 'deny'], ['watchdogMode', 'off'],
+    ['mcpServers', { docs: { url: 'https://example.com/mcp', enabled: true } }],
+  ] as const)('keeps %s pending for the human', async (field, value) => {
+    const h = setup()
+    const before = h.store.settings
+    await expect(h.self.propose({ field, value, reason: 'test' })).resolves.toContain('Nothing changed yet')
+    expect(h.store.settings).toBe(before)
+    expect(h.store.proposals[0]).toMatchObject({ status: 'pending', target: { kind: 'setting', field }, after: value })
+    expect(h.state.updates).toBe(0)
+  })
+
+  it('does not overwrite a newer human edit when undoing a direct change', async () => {
+    const h = setup()
+    await h.self.propose({ field: 'idleCheckMinutes', value: 8, reason: 'less noise' })
+    await h.store.setSettings({ ...h.store.settings, idleCheckMinutes: 11 })
+    await expect(h.self.undoNow(h.store.proposals[0]!)).rejects.toMatchObject({ code: 'dot/proposal-stale' })
+    expect(h.store.settings.idleCheckMinutes).toBe(11)
   })
 
   it('honours locks for proposals, existing requests and the agreements field', async () => {
@@ -153,16 +178,15 @@ describe('Dorothy self settings', () => {
     expect(h.store.proposals[0]!.after).toBe('- likes tea\n')
   })
 
-  it('reads, proposes, approves, and enforces locks on defaultTaskPreset', async () => {
+  it('reads, applies, and enforces locks on defaultTaskPreset', async () => {
     const h = setup()
     expect(await h.self.read()).toContain('defaultTaskPreset: standard')
 
-    await h.self.propose({ field: 'defaultTaskPreset', value: 'dot-worker', reason: 'prefer 15s auto-promote' })
+    await expect(h.self.propose({ field: 'defaultTaskPreset', value: 'dot-worker', reason: 'prefer 15s auto-promote' })).resolves.toContain('Applied defaultTaskPreset immediately')
     const proposal = h.store.proposals[0]!
     expect(proposal).toMatchObject({ target: { kind: 'setting', field: 'defaultTaskPreset' }, before: 'standard', after: 'dot-worker' })
     expect(parseProposal(proposal)).toMatchObject({ target: { kind: 'setting', field: 'defaultTaskPreset' }, after: 'dot-worker' })
 
-    expect(await h.self.decide(proposal.id, true)).toContain('defaultTaskPreset is now dot-worker')
     expect(h.store.settings.defaultTaskPreset).toBe('dot-worker')
 
     await h.store.setSettings({ ...h.store.settings, locks: { defaultTaskPreset: true } })

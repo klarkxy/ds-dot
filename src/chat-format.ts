@@ -552,6 +552,9 @@ export function toolDisplay(name: string, detail: string, failure?: { readonly c
     const parsed: unknown = JSON.parse(detail)
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) value = parsed as Record<string, unknown>
   } catch { /* text output has no JSON display fields */ }
+  if (name === TOOL.settings && detail.startsWith('Applied ')) {
+    return { version: 1, fields: { summary: detail.split('\n', 1)[0] } }
+  }
   const fields = value && Object.fromEntries(['status', 'ok', 'summary', 'message', 'error', 'code', 'turns'].filter(key => value![key] !== undefined).map(key => [key, value![key]]))
   if (fields && Array.isArray(fields.turns)) fields.turns = fields.turns.map(turn => {
     const row = turn !== null && typeof turn === 'object' ? turn as Record<string, unknown> : {}

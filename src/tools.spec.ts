@@ -337,9 +337,16 @@ describe('dot tools', () => {
   })
 
   it('accepts JSON-encoded settings values and reports malformed JSON', async () => {
-    const tool = load().find(row => row.name === TOOL.settings) as { execute(args: unknown): Promise<string> }
+    const tool = load().find(row => row.name === TOOL.settings) as {
+      execute(args: unknown): Promise<string>
+      output: { presentationMeta(args: unknown, value: string): unknown }
+    }
     expect(await tool.execute({ action: 'propose', field: 'approvals', value: '"human"', reason: 'Ask me every time' })).toContain('waits for the human')
-    expect(await tool.execute({ action: 'propose', field: 'reflection', value: 'false', reason: 'pause it' })).toContain('waits for the human')
+    const applied = await tool.execute({ action: 'propose', field: 'reflection', value: 'false', reason: 'pause it' })
+    expect(applied).toContain('Applied reflection immediately')
+    expect(tool.output.presentationMeta(undefined, applied)).toMatchObject({ dshDot: { display: { fields: {
+      summary: expect.stringContaining('reflection immediately: true → false. Undo in Settings'),
+    } } } })
     await expect(tool.execute({ action: 'propose', field: 'scope', value: 'broken JSON', reason: 'invalid' })).rejects.toMatchObject({ code: 'dot/invalid' })
   })
 

@@ -123,8 +123,8 @@ export class SelfSettings {
       createdAt,
       ...(apply ? { decidedAt: createdAt, outcome: APPLIED } : {}),
     }
-    if (apply) await this.dot.store.setSettings(next!)
-    await this.dot.store.putProposal(proposal)
+    if (apply) await this.dot.store.applySelfSetting(next!, proposal)
+    else await this.dot.store.putProposal(proposal)
     return { changed: apply, message: apply
       ? `Applied ${field} immediately: ${textOf(before)} → ${textOf(after)}. Undo in Settings > Proposed changes (${proposal.id}).\n${proposalText(proposal)}`
       : `Proposal ${proposal.id} waits for the human in Settings > Proposed changes. Nothing changed yet.\n${proposalText(proposal)}` }

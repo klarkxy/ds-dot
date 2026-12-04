@@ -1,10 +1,29 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { COGNITION_HISTORY_MAX, DEFAULT_SETTINGS, type CognitionEntry } from './contracts.ts'
+import { COGNITION_HISTORY_MAX, DEFAULT_SETTINGS, type CognitionEntry, type Proposal } from './contracts.ts'
 import type { DotCardRecord } from './card-state.ts'
 import { MAX_PAST_SEGMENTS, reasonBeforeDelivery } from './segments.ts'
 import { parseProposal, STATE_KEY } from './storage.ts'
 import { DotStore, MAX_STORED_CARDS, type DotDomainHandle } from './store.ts'
+import { SELF_SETTING_APPLIED } from './settings.ts'
+
+it.each(['before settings write', 'after settings write'] as const)('recovers a self-setting apply interrupted %s', async failure => {
+  const row: Proposal = {
+    id: 'setting-1', source: 'dot', target: { kind: 'setting', field: 'idleCheckMinutes' },
+    before: DEFAULT_SETTINGS.idleCheckMinutes, after: 25, status: 'approved', createdAt: 1, decidedAt: 1,
+    outcome: SELF_SETTING_APPLIED, reason: 'reduce interruptions',
+  }
+  let proposalWrites = 0
+  let interrupted = true
+  const { domain } = fakeDomain({}, { failPut: table => interrupted && (failure === 'before settings write'
+    ? table === 'state' : table === 'proposals' && proposalWrites++ > 0) })
+  const store = new DotStore(domain)
+  await expect(store.applySelfSetting({ ...DEFAULT_SETTINGS, idleCheckMinutes: 25 }, row)).rejects.toThrow('injected put failure')
+  interrupted = false
+  const reloaded = new DotStore(domain)
+  expect(reloaded.settings.idleCheckMinutes).toBe(failure === 'before settings write' ? DEFAULT_SETTINGS.idleCheckMinutes : 25)
+  expect(reloaded.proposal(row.id)).toEqual(failure === 'before settings write' ? undefined : row)
+})
 
 function fakeDomain(seed: Record<string, Record<string, unknown>> = {}, options: { failPut?: (table: string, key: string) => boolean } = {}) {
   const tables: Record<string, Map<string, unknown>> = {

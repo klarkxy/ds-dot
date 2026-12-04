@@ -32,6 +32,7 @@ export interface DotDomainHandle {
 }
 
 type CommitStep = (domain: DotDomainHandle) => Promise<unknown>
+const SELF_SETTING_INTENT = 'setting:self-apply-intent'
 
 interface SplitLoad {
   readonly migrated: boolean
@@ -268,8 +269,18 @@ export class DotStore {
     const deletes: CommitStep[] = []
     let migrated = false
     for (const [key, value] of table.entries()) {
-      const proposal = parseProposal(value)
+      let proposal = parseProposal(value)
       if (!proposal || proposal.id !== String(key)) continue
+      if (proposal.outcome === SELF_SETTING_INTENT) {
+        migrated = true
+        const target = proposal.target
+        if (target.kind !== 'setting' || !SELF_MANAGED_FIELDS.some(field => field === target.field && this.current[field] === proposal!.after)) {
+          deletes.push(this.deleteStep('proposals', proposal.id))
+          continue
+        }
+        proposal = { ...proposal, status: 'approved', outcome: SELF_SETTING_APPLIED, decidedAt: proposal.createdAt }
+        puts.push(this.putStep('proposals', proposal.id, proposal))
+      }
       this.proposalRows.set(proposal.id, proposal)
       const legacySettingRow = typeof value === 'object' && value !== null && 'field' in value && !('target' in value)
       if (legacySettingRow) {
@@ -885,6 +896,13 @@ export class DotStore {
       this.putStep('proposals', record.id, record),
       ...evicted.map(row => this.deleteStep('proposals', row.id)),
     ])
+  }
+
+  async applySelfSetting(next: DotSettings, record: Proposal): Promise<void> {
+    const intent = { ...record, status: 'pending', outcome: SELF_SETTING_INTENT }
+    await this.commit([this.putStep('proposals', record.id, intent)])
+    await this.setSettings(next)
+    await this.putProposal(record)
   }
 
   schedule(id: string): ScheduleRecord | undefined { return this.reminders.get(id) }

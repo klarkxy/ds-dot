@@ -6146,7 +6146,10 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const runId = /reserved (run-\d+)/.exec(result)![1]!
       const run = h.store.work.run(runId)!
       expect(run.workspaceRoot).not.toBe(run.cwd)
-      expect(run.writeScope).toEqual({ kind: 'paths', paths: [{ path: join(run.cwd, 'a.ts'), type: 'file' }] })
+      expect(run.writeScope.kind).toBe('paths')
+      if (run.writeScope.kind !== 'paths') throw new Error('expected a path scope')
+      expect(run.writeScope.paths.map(entry => ({ ...entry, path: canonicalPath(entry.path) })))
+        .toEqual([{ path: canonicalPath(join(run.cwd, 'a.ts')), type: 'file' }])
       const baseline = readSnapshot(join(home, 'artifacts', run.baselineRefs[0]!.artifactRef))
       expect(baseline.manifest.saved.map(item => item.path)).toEqual(['src/a.ts'])
       await expect(h.service.manageTask({ ...dispatch, run_id: runId, message: 'go' })).resolves.toContain(`started ${runId}`)

@@ -279,7 +279,7 @@ export function useProposals(
     if (!enabled) return
     const life = new AbortController()
     const load = () => api.proposals(life.signal).then(
-      next => { setRows(next); setLoaded(true); onCountRef.current?.(next.length); setError('') },
+      next => { setRows(next); setLoaded(true); onCountRef.current?.(pendingProposalCount(next)); setError('') },
       failure => { if (!life.signal.aborted) { setLoaded(true); setError(failure instanceof Error ? failure.message : String(failure)) } },
     )
     void load()
@@ -293,7 +293,7 @@ export function useProposals(
     api.decideProposal(id, allow).then(() => {
       setRows(current => {
         const next = current.filter(row => row.id !== id)
-        onCountRef.current?.(next.length)
+        onCountRef.current?.(pendingProposalCount(next))
         return next
       })
       setRefresh(value => value + 1)
@@ -309,6 +309,14 @@ export function useProposals(
   }, [api])
 
   return { rows, error, loaded, decide, inFlight, revision: decidedRev }
+}
+
+function proposalDecisionLabel(row: ProposalView): 'decisionApprove' | 'decisionDecline' | undefined {
+  return row.status === 'approved' ? 'decisionApprove' : row.status === 'declined' ? 'decisionDecline' : undefined
+}
+
+export function pendingProposalCount(rows: readonly ProposalView[]): number {
+  return rows.filter(row => !proposalDecisionLabel(row)).length
 }
 
 function Proposals({ locale, choices, state, showTitle }: { locale: CopyLocale; choices: readonly ModelMenuChoice[]; state: ProposalsState; showTitle: boolean }) {
@@ -357,6 +365,7 @@ function Proposals({ locale, choices, state, showTitle }: { locale: CopyLocale; 
           }
           const installing = row.installing === true
           const deciding = installing || inFlight.has(row.id)
+          const decision = proposalDecisionLabel(row)
           return (
             <section className="dsh-dot-proposal" key={row.id}>
               <div className="dsh-dot-proposal-head">
@@ -366,10 +375,10 @@ function Proposals({ locale, choices, state, showTitle }: { locale: CopyLocale; 
               <p className="dsh-dot-proposal-reason">{row.reason}</p>
               {body}
               {installing ? <span className="dsh-ui-meta">{t(locale, 'sProposalInstalling')}</span> : null}
-              <div className="dsh-ui-actions">
+              {decision ? <span className="dsh-ui-meta">{t(locale, decision)}</span> : <div className="dsh-ui-actions">
                 <Button variant="primary" size="sm" disabled={deciding} onClick={() => decide(row.id, true)}>{t(locale, 'sApprove')}</Button>
                 <Button variant="ghost" size="sm" disabled={deciding} onClick={() => decide(row.id, false)}>{t(locale, 'sDecline')}</Button>
-              </div>
+              </div>}
             </section>
           )
         })}

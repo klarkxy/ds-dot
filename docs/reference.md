@@ -181,6 +181,8 @@ Dorothy never writes her own *running* copy.
 
 Recipes saved from an isolated self-maintenance task store the original checkout plus `isolation: "worktree"`, so they still run after the temporary worktree is removed.
 
+Dorothy can save a successful, recurring delivery as a recipe and revise or restore it based on recorded outcomes. She tells you what changed. Reflection can propose revisions or restores, but only the main Dorothy session decides whether to apply them. Decisions remain in Proposed changes; ask Dorothy to restore an earlier revision if needed. Neither a saved recipe nor inbox content starts a new recipe run without an existing instruction to do so.
+
 ---
 
 ## Upgrading from earlier versions

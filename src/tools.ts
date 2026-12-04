@@ -632,7 +632,9 @@ export function apply(ctx: Context): void {
     name: TOOL.recipe,
     description: `Manage saved, versioned work-order recipes you reuse through ${TOOL.task} action=create recipe=<id or name>. action=save records a new recipe under a unique name — pass from_task to copy goal, requirements, constraints, deliverable language, dir, preset and access from a change you were happy with, or pass the fields directly. action=revise replaces any subset of fields (or renames) and always requires a reason naming what changed; it refuses a no-op. action=restore brings an earlier revision back as a new revision (reason required). action=list shows every recipe with its current-revision outcome stats; action=read shows the full body, revision history, per-revision accepted/cancelled stats and recent outcomes; action=remove deletes the recipe while tagged changes keep their tag but no longer inherit its dispatch defaults; finish or cancel those tasks first if their remaining runs still need those defaults.`,
     parameters: {
-      action: { type: 'string', enum: ['list', 'read', 'save', 'revise', 'restore', 'remove'], required: true, description: 'Operation: list, read, save, revise, restore, or remove.' },
+      action: { type: 'string', enum: ['list', 'read', 'save', 'revise', 'restore', 'remove', 'decide'], required: true, description: 'Operation: list, read, save, revise, restore, remove, or decide a reflection recipe proposal.' },
+      proposal_id: { type: 'string', description: 'decide: id of a pending reflection recipe proposal from the notice or action=read.' },
+      allow: { type: 'boolean', description: 'decide: true to approve and apply, false to decline without changing the recipe.' },
       recipe: { type: 'string', description: 'read/revise/restore/remove: recipe id or exact name (case-insensitive).' },
       name: { type: 'string', description: 'save: unique recipe name. revise: new name (rename).' },
       from_task: { type: 'string', description: 'save: change id to copy goal, requirements, constraints, deliverable_language, dir, preset and access from; explicit fields override the copied ones.' },

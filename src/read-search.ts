@@ -29,9 +29,9 @@ const MATCH_WORKER = `
     const matches = []
     if (paths) {
       const matchBase = filter && !filter.includes('/')
-      const match = filter && require(globMatcher)(filter, { dot: true, nonegate: true, posix: true })
+      const match = filter && require(globMatcher).makeRe(filter, { dot: true, nonegate: true, posix: true, literalBrackets: false })
       for (let i = 0; i < paths.length; i++) {
-        if (!match || match(matchBase ? basename(paths[i]) : paths[i])) matches.push(i)
+        if (!match || match.test(matchBase ? basename(paths[i]) : paths[i])) matches.push(i)
         if (matches.length === limit) break
       }
     } else {
@@ -101,6 +101,31 @@ function searchInput(tool: ReadSearchTool, args: unknown, baseDir: string, roots
   const refusal = dotReadRefusal(target, scope)
   if (refusal) throw new Error(refusal)
   return { pattern, filter, root: resolve(baseDir, expandHome(target)), scope }
+}
+
+function stockBraceRanges(filter: string): string {
+  const frames: Array<{ open: number; hasComma: boolean; hasDots: boolean }> = []
+  const parts: string[] = []
+  // Ripgrep uses braces for alternatives, not for ranges.
+  for (const part of filter.match(/\\.|\[(?:\\.|\[:[^:\]]+:\]|[^\]\\])*\]|\.\.|./gs) ?? []) {
+    const frame = frames.at(-1)
+    if (part === '{') frames.push({ open: parts.length, hasComma: false, hasDots: false })
+    if (frame && part === ',') frame.hasComma = true
+    if (frame && part === '..') {
+      frame.hasDots = true
+      parts.push('[.][.]')
+      continue
+    }
+    if (part === '}') {
+      frames.pop()
+      if (frame?.hasDots && !frame.hasComma) {
+        parts[frame.open] = ''
+        continue
+      }
+    }
+    parts.push(part)
+  }
+  return parts.join('')
 }
 
 async function searchFiles(root: string, scope: Parameters<typeof dotReadRefusal>[1], signal: AbortSignal) {
@@ -187,7 +212,10 @@ export async function readSearch(tool: ReadSearchTool, args: unknown, baseDir: s
   const { root, scope, pattern, filter } = searchInput(tool, args, baseDir, roots)
   const { files, truncated } = await searchFiles(root, scope, active)
   const paths = files.map(file => relative(root, file).split(sep).join('/') || basename(file))
-  const selected = await runMatcher<number[]>({ filter, globMatcher: GLOB_MATCHER, paths, limit: tool === 'glob' ? MAX_RESULTS + 1 : MAX_SEARCH_FILES + 1 }, active)
+  const selected = await runMatcher<number[]>({
+    filter: filter && stockBraceRanges(filter), globMatcher: GLOB_MATCHER, paths,
+    limit: tool === 'glob' ? MAX_RESULTS + 1 : MAX_SEARCH_FILES + 1,
+  }, active)
   if (tool === 'glob') {
     return boundedResult(selected.flatMap(i => {
       const file = files[i]!

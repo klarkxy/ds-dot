@@ -68,6 +68,18 @@ describe('Dorothy read-only search', () => {
     }
   })
 
+  it('treats brace ranges as literal alternatives, not ranges or character classes', async () => {
+    for (const name of ['chapter-1.md', 'chapter-2.md', 'chapter-12.md', 'chapter-1..12.md', 'chapter-{1..12}.md', 'chapter-1[.][.]12.md']) {
+      writeFileSync(join(workspace, name), 'public chapter\n')
+    }
+    const literal = JSON.stringify(join(workspace, 'chapter-1..12.md'))
+    const range = 'chapter-{1..12}.md'
+    await expect(readSearch('glob', { path: workspace, pattern: range }, home, roots)).resolves.toBe(literal)
+    await expect(readSearch('grep', { path: workspace, pattern: 'chapter', include: range }, home, roots)).resolves.toBe(`${literal}:1: public chapter`)
+    const mixed = await readSearch('glob', { path: workspace, pattern: 'chapter-{1..12,12}.md' }, home, roots)
+    expect(mixed.split('\n').sort()).toEqual([literal, JSON.stringify(join(workspace, 'chapter-12.md'))].sort())
+  })
+
   it('searches all safe files when grep.include is omitted without reading credential paths', async () => {
     const result = await readSearch('grep', { path: workspace, pattern: 'public f[i]xture' }, home, roots)
     expect(result).toBe(`${JSON.stringify(join(workspace, 'src', 'public.txt'))}:2: public fixture`)

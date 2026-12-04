@@ -87,7 +87,7 @@ const num = (args: unknown, key: string): number | undefined => {
 const bool = (args: unknown, key: string): boolean =>
   (args as Record<string, unknown> | null)?.[key] === true
 
-export const TASK_ACTIONS = ['create', 'revise', 'dispatch', 'check', 'read', 'list', 'supplement', 'finish', 'step', 'closeout', 'pause', 'resume', 'cancel', 'decide', 'reject', 'link', 'unlink', 'merge'] as const
+export const TASK_ACTIONS = ['create', 'revise', 'dispatch', 'check', 'read', 'list', 'supplement', 'finish', 'step', 'closeout', 'pause', 'resume', 'cancel', 'decide', 'reject', 'link', 'unlink', 'merge', 'presets'] as const
 
 const CREDENTIAL_GUARD_TOOLS: ReadonlySet<string> = new Set(['read', 'read_image', 'office_render', 'office_convert', 'office_recalculate'])
 const CREDENTIAL_GUARD_KEYS = ['file_path', 'path', 'input', 'output_dir', 'output'] as const
@@ -315,8 +315,8 @@ export function apply(ctx: Context): void {
     name: TOOL.task,
     description: `Drive a contract-backed change from goal definition to verified closeout. create/revise define or update the input contract; dispatch reserves scope, captures the baseline, and launches a run (omit task_id to open a quick run on a new change in dir/workspace_id, or pass run_id to launch a saved reservation); finish settles a writer run once its report arrives; closeout snapshots the delivery, evaluates checks, and accepts it (or opens human oversight when human_review is set). check reports conflicting run reservations and active user sessions for dir/workspace_id (+ optional paths) without starting anything; with task_id it inherits the same pinned recipe access as dispatch. When overriding access or paths, pass the same values to check that you will pass to dispatch so the preflight evaluates the planned write scope rather than the recipe/default scope. Optional independent review: dispatch with role=review, then closeout or reject. read/list inspect state; supplement delivers context once to an active run without changing requirements; step records progress notes; pause/resume/cancel control execution; decide requests a human decision on a recorded verification. link attaches the PR/issue/branch a task works on and unlink removes it, so follow-up inbox events arrive with the task's context. create accepts recipe=<id or name> to fill the order from a saved recipe (see ${TOOL.recipe}). Recipe-created dispatches start from the saved work order even without message; other dispatches without message still only reserve. Service refusals preserve scope and version invariants.`,
     parameters: {
-      action: { type: 'string', enum: [...TASK_ACTIONS], required: true, description: 'Lifecycle action to perform.' },
-      task_id: { type: 'string', description: 'Change id (required except on create, list, or initial dispatch of a new change).' },
+      action: { type: 'string', enum: [...TASK_ACTIONS], required: true, description: 'Lifecycle action to perform; presets lists the usable host presets and their descriptions.' },
+      task_id: { type: 'string', description: 'Change id (required except on create, list, presets, or initial dispatch of a new change).' },
       ref: { type: 'string', description: 'link/unlink: the GitHub target the task works on — a pull/issue URL, owner/repo#N, or owner/repo@branch. merge: the task-owned PR URL, already linked to the task; dispatches a short pinned merge run only after read-only GitHub verification.' },
       merge_line_limit: { type: 'integer', description: 'merge: optional exclusive changed-line limit. The server uses 200 unless a human agreement has the exact form "merge_line_limit owner/repo N"; if supplied, this argument must match that limit.' },
       title: { type: 'string', description: 'create/revise/dispatch: concise human-facing change title.' },
@@ -340,7 +340,7 @@ export function apply(ctx: Context): void {
       paths: { type: 'string', description: 'dispatch/check: JSON array of {path,type} ("file" or "directory") bounding write access, e.g. [{"path":"src/app.ts","type":"file"}]. Omit with access="write" only to reserve the entire change directory.' },
       message: { type: 'string', description: 'dispatch: English supplementary notes appended after the rendered work-order brief (include only context not already in the input; never restate requirements or scope). supplement: English context delivered once to an active run without altering requirements.' },
       model: { type: 'string', description: 'dispatch: allowed provider/model key from dot_list_models; omit for default.' },
-      preset: { type: 'string', description: 'dispatch: task preset id ("standard", "dot-worker" for 15s foreground-to-background shell auto-promotion, "ptc" for scripted batch work, "cordis" for DSH plugin work); omit for default.' },
+      preset: { type: 'string', description: 'dispatch: task preset id from action=presets; omit for default.' },
       run_id: { type: 'string', description: 'finish/step/supplement: target run id. dispatch: continue a previously reserved run.' },
       verdict: { type: 'string', enum: ['pass', 'fail'], description: 'finish: writer outcome after checking its Report (review runs close via closeout or reject).' },
       step_refs: { type: 'string', description: 'dispatch: JSON array of stepRef ids assigned to this run; omit to include all current steps.' },

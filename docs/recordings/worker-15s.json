@@ -10,8 +10,8 @@
     "ja": "タスクプリセットの説明が 15 秒表示に"
   },
   "desc": {
-    "zh": "打开设置里的任务预设说明，轻量档的命令超过 15 秒就会自动转后台。",
-    "en": "Open the task preset guidance in Settings; lightweight commands over 15 seconds move to the background automatically.",
-    "ja": "設定でタスクプリセットの説明を開くと、軽量プリセットでは 15 秒を超えるコマンドが自動でバックグラウンドに移ります。"
+    "zh": "旧版录屏：当时轻量预设会把超过 15 秒的命令转到后台，这个预设现在已撤下。",
+    "en": "From an older version: the now-retired lightweight preset moved commands to the background after 15 seconds.",
+    "ja": "旧バージョンの記録です。現在は廃止された軽量プリセットでは、15 秒を超えたコマンドをバックグラウンドに移していました。"
   }
 }

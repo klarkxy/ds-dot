@@ -71,7 +71,7 @@ import { formatWorkspaceFiles, listWorkspaceFiles as listWorkspaceTree, readWork
 import { eventTier } from './tiers.ts'
 import { ArenaQueryError } from './arena-models.ts'
 import { TaskModelError, formatTaskModels, pickTaskModel, type TaskModelCatalog, type TaskModelQuery } from './task-models.ts'
-import { TaskPresetError, pickTaskPreset, type TaskPresetCatalog, type TaskPresetChoice } from './task-presets.ts'
+import { TaskPresetError, pickTaskPreset, usablePresets, type TaskPresetCatalog, type TaskPresetChoice } from './task-presets.ts'
 import { inboundMessageCount, stamp, transcriptRows, type TranscriptRow } from './transcript.ts'
 import { formatDuration, formatTokens } from './ui-copy.ts'
 import type { RawEvent } from './chat.ts'
@@ -2413,15 +2413,13 @@ export class DotService {
     }
   }
 
-  /**
-   * The preset a new task runs on. Leaving it out keeps the host default even
-   * when the roster cannot be read; a named preset has to be on the roster.
-   */
-  private async taskPreset(requested?: string): Promise<TaskPresetChoice> {
-    let catalog: TaskPresetCatalog
-    try { catalog = await this.host.listPresets() } catch (error) {
+  private async taskPresetCatalog(): Promise<TaskPresetCatalog> {
+    try { return await this.host.listPresets() } catch (error) {
       throw new DotError('dot/presets-unavailable', `the host's preset list could not be read: ${messageOf(error)}. Cannot safely select a task preset.`)
     }
+  }
+
+  private taskPreset(catalog: TaskPresetCatalog, requested?: string): TaskPresetChoice {
     try { return pickTaskPreset(catalog, requested, this.store.settings.defaultTaskPreset) } catch (error) {
       if (error instanceof TaskPresetError) throw new DotError(error.code, error.message)
       throw error
@@ -2439,6 +2437,11 @@ export class DotService {
 
   manageTask(args: Record<string, unknown>): Promise<string> {
     const action = typeof args.action === 'string' ? args.action : ''
+    if (action === 'presets') return this.track(async () => {
+      const catalog = await this.taskPresetCatalog()
+      const presets = usablePresets(catalog)
+      return JSON.stringify({ presets, default: presets.length ? this.taskPreset(catalog).id : undefined })
+    })
     const awaitsHost = ['create', 'finish', 'cancel', 'supplement', 'dispatch', 'check', 'closeout', 'reject', 'merge'].includes(action)
     const origin = this.activeTurnOrigin ?? DEFAULT_RUN_ORIGIN
     const work = awaitsHost
@@ -6129,7 +6132,7 @@ export class DotService {
         throw new DotError('dot/invalid', `${change.id} has ${failed} failed rounds on ${change.currentInputRef}@${change.currentRevision}. Stop and ask the human before another dispatch on this input. Recommended next step: report what failed and what you recommend to the requester, then wait for their decision. action=revise after the human decides starts a fresh revision.`)
       }
     }
-    const preset = await this.taskPreset(input.preset)
+    const preset = this.taskPreset(await this.taskPresetCatalog(), input.preset)
     const model = await this.taskModel(input.model)
     const selected = input.taskMerge ? undefined : this.pickReserved(change.id, role, input)
     if (selected && input.access === 'write' && !scopeWrites(selected.writeScope)) {

@@ -498,7 +498,7 @@ describe('dot tools', () => {
 
   it('exposes exactly the high-level task operations and rejects removed actions', async () => {
     const tool = load().find(row => row.name === TOOL.task) as { parameters: { properties: Record<string, { enum?: string[] }> }; execute(args: unknown): Promise<string> }
-    expect(tool.parameters.properties.action.enum).toEqual(['create', 'revise', 'dispatch', 'check', 'read', 'list', 'supplement', 'finish', 'step', 'closeout', 'pause', 'resume', 'cancel', 'decide', 'reject', 'link', 'unlink', 'merge'])
+    expect(tool.parameters.properties.action.enum).toEqual(['create', 'revise', 'dispatch', 'check', 'read', 'list', 'supplement', 'finish', 'step', 'closeout', 'pause', 'resume', 'cancel', 'decide', 'reject', 'link', 'unlink', 'merge', 'presets'])
     expect(tool.parameters.properties.action.enum).toEqual([...TASK_ACTIONS])
     for (const action of ['reserve', 'baseline', 'subject', 'evidence', 'verify', 'hold', 'accept', 'move', 'note', 'delete', 'board', 'update', 'start']) await expect(tool.execute({ action })).rejects.toThrow()
     for (const field of ['subject', 'subject_ref', 'evidence_ref', 'to', 'status', 'summary', 'session_id', 'origin']) expect(tool.parameters.properties).not.toHaveProperty(field)
@@ -608,7 +608,7 @@ describe('settingsUpdateBlock', () => {
     expect(settingsUpdateBlock({ ...DEFAULT_SETTINGS, reflection: false })).toContain('reflection: false')
   })
 
-  it('documents defaultTaskPreset, watchdogMode, watchdogModel and dot-worker in dot_settings and dot_task tool schemas', () => {
+  it('documents defaultTaskPreset, watchdog settings and catalog-based preset selection', () => {
     const tools = load()
     const settingsTool = tools.find(row => row.name === TOOL.settings) as { description: string }
     const taskTool = tools.find(row => row.name === TOOL.task) as { parameters: { properties: { preset: { description: string } } } }
@@ -616,7 +616,7 @@ describe('settingsUpdateBlock', () => {
     expect(settingsTool.description).toContain('defaultTaskPreset')
     expect(settingsTool.description).toContain('watchdogMode')
     expect(settingsTool.description).toContain('watchdogModel')
-    expect(taskTool.parameters.properties.preset.description).toContain('dot-worker')
+    expect(taskTool.parameters.properties.preset.description).toContain('action=presets')
     expect(watchdogTool.hostEffect).toBe('read-only')
     expect(watchdogTool.description).toContain('Read-only')
   })

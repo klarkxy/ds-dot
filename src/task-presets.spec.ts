@@ -62,11 +62,12 @@ describe('task presets', () => {
     }, undefined, 'dot-worker')).toEqual({ id: 'standard', named: false })
     expect(pickTaskPreset(withWorker, undefined, 'dot')).toEqual({ id: 'standard', named: false })
 
-    // Explicit broken/unknown request still throws even if defaultPreset is valid.
-    expect(() => pickTaskPreset({
+    // The legacy preset falls back even when explicitly requested and unavailable.
+    expect(pickTaskPreset({
       fallback: 'standard',
       presets: [{ id: 'standard' }, { id: 'dot-worker', broken: 'failed to mount' }],
-    }, 'dot-worker', 'standard')).toThrowError(expect.objectContaining({ code: 'dot/preset-broken' }))
-    expect(() => pickTaskPreset(CATALOG, 'dot-worker', 'standard')).toThrowError(expect.objectContaining({ code: 'dot/unknown-preset' }))
+    }, 'dot-worker', 'standard')).toEqual({ id: 'standard', named: false })
+    expect(pickTaskPreset(CATALOG, ' Dot-Worker ', 'ptc')).toEqual({ id: 'ptc', named: true })
+    expect(pickTaskPreset(withWorker, 'dot-worker', 'standard')).toEqual({ id: 'dot-worker', named: true })
   })
 })

@@ -3,6 +3,7 @@
  * and instructions a session works with; the host keeps the roster, and this
  * file holds the pure decisions about dot's request.
  */
+import { WORKER_PRESET_ID } from './contracts.ts'
 import { isInternalPreset } from './preset-visibility.ts'
 
 export interface CatalogPreset {
@@ -50,16 +51,18 @@ const findPreset = (presets: readonly CatalogPreset[], id: string): CatalogPrese
  * (when present in catalog, non-internal, non-broken) > `catalog.fallback` > `'standard'` > first usable preset.
  * @param requested - what dot asked for: a preset id, or nothing / "default" for the configured default.
  * @param defaultPreset - configured default task preset (e.g. `settings.defaultTaskPreset`).
- * @throws TaskPresetError when an explicit request names no usable preset or no usable preset exists.
+ * An unavailable legacy dot-worker request follows the same fallback as an omitted request.
+ * @throws TaskPresetError for other unavailable requests or when no usable preset exists.
  */
 export function pickTaskPreset(catalog: TaskPresetCatalog, requested?: string, defaultPreset?: string): TaskPresetChoice {
   const wanted = requested?.trim()
   if (wanted && wanted.toLowerCase() !== 'default') {
     const found = findPreset(catalog.presets, wanted)
-    if (!found || isInternalPreset(found.id)) throw new TaskPresetError('dot/unknown-preset', `no preset "${wanted}" for tasks. ${describe(catalog)} Leave preset out for the default.`)
-    if (found.broken) throw new TaskPresetError('dot/preset-broken', `preset ${found.id} cannot be used on this host: ${found.broken}. ${describe(catalog)}`)
-    // Naming the default is the same as leaving it out.
-    return { id: found.id, named: found.id !== catalog.fallback }
+    if (found && !isInternalPreset(found.id) && !found.broken) return { id: found.id, named: found.id !== catalog.fallback }
+    if (wanted.toLowerCase() !== WORKER_PRESET_ID) {
+      if (!found || isInternalPreset(found.id)) throw new TaskPresetError('dot/unknown-preset', `no preset "${wanted}" for tasks. ${describe(catalog)} Leave preset out for the default.`)
+      throw new TaskPresetError('dot/preset-broken', `preset ${found.id} cannot be used on this host: ${found.broken}. ${describe(catalog)}`)
+    }
   }
   const preferred = defaultPreset?.trim()
   if (preferred && preferred.toLowerCase() !== 'default') {

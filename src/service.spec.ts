@@ -5545,6 +5545,28 @@ describe('runRecipe', () => {
     await h.service.dispose()
   })
 
+  it('runs a saved dot-worker recipe using the fallback when the preset is retired', async () => {
+    const h = setup({ defaultTaskPreset: 'dot-worker' })
+    const cwd = dir()
+    h.host.listPresets = async () => ({ fallback: 'reviewer', presets: [{ id: 'reviewer' }, { id: 'standard' }] })
+    try {
+      await h.service.manageRecipe({ action: 'save', name: 'legacy', goal: 'write the report', dir: cwd, preset: 'dot-worker' })
+
+      const ran = await h.service.runRecipe('legacy', { origin: 'human' })
+
+      expect(ran).toMatchObject({ ok: true, runId: expect.any(String) })
+      if (ran.ok) {
+        const run = h.store.work.run(ran.runId!)!
+        expect(run.phase).toBe('active')
+        expect(h.calls.find(call => call.startsWith(`create ${run.sessionId} `))).not.toContain('preset=')
+      }
+      expect(h.store.recipe('legacy')?.preset).toBe('dot-worker')
+    } finally {
+      await h.service.dispose()
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
   it('refuses an unknown recipe without creating anything', async () => {
     const h = setup()
     const before = h.store.work.listChanges().length
@@ -8386,7 +8408,9 @@ describe('task preset selection and security hook parity', () => {
       expect(h.store.work.run(r3)!.expectedPreset).toBe('ptc')
 
       const c4 = await h.service.createWorkChange({ title: 'RetiredPreset', cwd: '/w4', goal: 'g', at: 1 })
-      await expect(h.service.manageTask({ action: 'dispatch', task_id: c4.id, access: 'read', preset: 'dot-worker', instruction: 'dispatch' })).rejects.toThrow(/no preset "dot-worker"/)
+      const d4 = await h.service.manageTask({ action: 'dispatch', task_id: c4.id, access: 'read', preset: 'dot-worker', instruction: 'dispatch' })
+      const r4 = /started (run-\d+)/.exec(d4)![1]!
+      expect(h.store.work.run(r4)!.expectedPreset).toBeUndefined()
     } finally {
       await h.service.dispose()
     }

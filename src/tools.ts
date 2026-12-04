@@ -542,7 +542,7 @@ export function apply(ctx: Context): void {
   // ── dot_agreement ─────────────────────────────────────────────────────────
   tool(defineToolInput({
     name: TOOL.agreement,
-    description: "Manage the human's standing rules in [agreements], preserved in their own words. action=add: call only when the human explicitly states a standing rule or asks you to remember one; record a single concise line verbatim without paraphrasing. action=remove: remove an entry the human asked to drop by quoting enough of it to match uniquely. Updates take effect in the prompt prefix on the next segment.",
+    description: "Manage the human's standing rules in [agreements], preserved in their own words. action=add: call only when the human explicitly asks you to remember a standing rule; record a single concise line verbatim without paraphrasing. action=remove: remove an entry the human asked to drop by quoting enough of it to match uniquely. Updates take effect in the prompt prefix on the next segment.",
     parameters: {
       action: { type: 'string', enum: ['add', 'remove'], required: true, description: 'Operation: add or remove.' },
       text: { type: 'string', required: true, description: "add: single-line rule in the human's exact words. remove: exact rule text or a unique substring." },

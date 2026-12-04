@@ -52,7 +52,7 @@ function invocation(argv: readonly string[]): Invocation {
   }
   if (program === 'tsc' && args[0] === '--noEmit' && (args.length === 1 || (args.length === 3 && args[1] === '-p'))) {
     const project = safePath(args[2] ?? 'tsconfig.json')
-    return { program, args: ['/compiler/tsc.js', '--noEmit', '--incremental', 'false', '--composite', 'false', '--pretty', 'false', '-p', project], paths: [project] }
+    return { program, args: ['/compiler/tsc.js', '--noEmit', '--incremental', '--tsBuildInfoFile', '/dev/null', '--pretty', 'false', '-p', project], paths: [project] }
   }
   throw new Error('Command or arguments are not allowed. Use ls, rg, git diff --no-index, or tsc --noEmit with the documented arguments.')
 }

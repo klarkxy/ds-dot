@@ -121,4 +121,17 @@ describe.skipIf(!realShell.availability().available)('Bubblewrap inspection', ()
     expect(output).not.toContain('Could not write file')
     expect(await readdir(root)).toHaveLength(3)
   })
+
+  it('reports files missing from a composite project without writing build info', async () => {
+    const root = await fixture()
+    await Promise.all([
+      writeFile(join(root, 'tsconfig.json'), JSON.stringify({ files: ['entry.ts'], compilerOptions: { composite: true } })),
+      writeFile(join(root, 'entry.ts'), "import './unlisted'\n"),
+      writeFile(join(root, 'unlisted.ts'), 'export {}\n'),
+    ])
+    const output = await realShell.execute(input(['tsc', '--noEmit']), root, [root])
+    expect(output).toContain('TS6307')
+    expect(output).not.toContain('Could not write file')
+    expect(await readdir(root)).toHaveLength(3)
+  })
 })

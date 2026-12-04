@@ -18,6 +18,7 @@ function setup() {
     setAgreements: async (text: string) => { state.entries = agreementEntriesFromText(text, state.entries, 1, () => `a${++state.nextId}`); state.writes.push(text); return view() },
     settingsChanged: async () => { state.updates++ },
     checkMcpSettings: () => {},
+    releaseRemovedMcpCredentials: async () => {},
     serialSettings: async <T>(work: () => Promise<T>) => work(),
   }
   const self = new SelfSettings(service as never)
@@ -32,6 +33,19 @@ function setup() {
 }
 
 describe('Dorothy self settings', () => {
+  it('does not transfer grants to a replacement MCP endpoint approved through a proposal', async () => {
+    const h = setup()
+    const docs = { url: 'https://example.com/mcp', enabled: true }
+    await h.store.setSettings({
+      ...DEFAULT_SETTINGS, mcpServers: { docs },
+      capabilities: { grants: { 'mcp:docs': 'auto', 'tool:docs__lookup': 'auto', 'tool:other': 'ask' } },
+    })
+    const replacement = { ...docs, url: 'https://example.org/mcp' }
+    await h.self.propose({ field: 'mcpServers', value: { docs: replacement }, reason: 'replace docs endpoint' })
+    await h.self.decide(h.store.pendingProposals[0]!.id, true)
+    expect(h.store.settings.mcpServers?.docs).toEqual(replacement)
+    expect(h.store.settings.capabilities?.grants).toEqual({ 'tool:other': 'ask' })
+  })
   it('applies an unlocked routine change immediately and leaves an undoable approval record', async () => {
     const h = setup()
     expect(await h.self.read()).toContain('scope: tracked')

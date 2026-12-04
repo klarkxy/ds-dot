@@ -2,7 +2,7 @@ import { DotError, messageOf, type DotService } from './service.ts'
 import { SETTINGS_UPDATE_HEAD, SETTINGS_UPDATE_TRUST_LINE, SETTING_FIELDS, TOOL, type CapabilityGroupView, type DotSettings, type Proposal, type SettingField } from './contracts.ts'
 import { coreSettingsSnapshot } from './core-settings.ts'
 import { type CopyLocale } from './i18n/index.ts'
-import { lockedField, patchSettings, SELF_MANAGED_FIELDS, SELF_SETTING_APPLIED as APPLIED, SELF_SETTING_SUPERSEDED } from './settings.ts'
+import { lockedField, patchSettings, SELF_MANAGED_FIELDS, SELF_SETTING_APPLIED as APPLIED, SELF_SETTING_SUPERSEDED, withoutMcpGrants } from './settings.ts'
 import { defaultAddress, defaultPersona } from './persona.ts'
 import { agreementsText, normalizeAgreements, splitEntryText } from './memory.ts'
 
@@ -155,7 +155,7 @@ export class SelfSettings {
       return { message: `Declined ${proposal.id}; no settings changed.`, changed: false }
     }
     const locale = this.dot.locale ?? 'zh'
-      const knowledge = await this.dot.knowledgeView()
+    const knowledge = await this.dot.knowledgeView()
     // Agreements compare as normalized entry lists on both sides: a proposal
     // saved while the agreements were still one raw text block stays valid.
     const current = field === 'agreements' ? splitEntryText(agreementsText(knowledge.agreements.entries)) : valueOf(this.dot.store.settings, field, '', locale)
@@ -170,9 +170,13 @@ export class SelfSettings {
         const groups = field === 'capabilities' ? await this.capabilityGroups() : undefined
         const current = this.dot.store.settings
         const next = patchSettings(current, { [field]: proposal.after }, locale, groups)
-        if (field === 'mcpServers') this.dot.checkMcpSettings(current, next)
-        await this.dot.store.setSettings(next)
-        if (field === 'mcpServers') await this.dot.releaseRemovedMcpCredentials(current, next)
+        if (field === 'mcpServers') {
+          this.dot.checkMcpSettings(current, next)
+          const replacements = Object.entries(next.mcpServers ?? {}).filter(([name, row]) =>
+            Object.hasOwn(current.mcpServers ?? {}, name) && current.mcpServers?.[name]?.url !== row.url).map(([name]) => name)
+          await this.dot.store.setSettings(withoutMcpGrants(next, replacements))
+          await this.dot.releaseRemovedMcpCredentials(current, next)
+        } else await this.dot.store.setSettings(next)
       }
     } catch (error) {
       throw new DotError('dot/proposal-failed', messageOf(error))

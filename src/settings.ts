@@ -253,25 +253,21 @@ export function patchSettings(current: DotSettings, patch: unknown, locale: Copy
   // A newly added server never inherits grants a human gave to something
   // else: drop its `mcp:` selector and every `tool:` selector that resolves
   // to it under longest-prefix attribution over the resulting server set.
-  const servers = (next as Partial<DotSettings>).mcpServers
-  if (servers !== undefined) {
-    const names = Object.keys(servers)
-    const added = names.filter(name => !(name in (current.mcpServers ?? {})))
-    if (added.length > 0) {
-      const grants = { ...((next as Partial<DotSettings>).capabilities?.grants ?? {}) }
-      let touched = false
-      for (const name of added) {
-        if (`mcp:${name}` in grants) { delete grants[`mcp:${name}`]; touched = true }
-      }
-      for (const selector of Object.keys(grants)) {
-        if (!selector.startsWith('tool:')) continue
-        const owner = mcpServerOf(selector.slice('tool:'.length), names)
-        if (owner !== undefined && added.includes(owner)) { delete grants[selector]; touched = true }
-      }
-      if (touched) next.capabilities = { grants }
-    }
-  }
-  return next as unknown as DotSettings
+  const settings = next as unknown as DotSettings
+  const added = Object.keys(settings.mcpServers ?? {}).filter(name => !(name in (current.mcpServers ?? {})))
+  return withoutMcpGrants(settings, added)
+}
+
+export function withoutMcpGrants(settings: DotSettings, servers: readonly string[]): DotSettings {
+  if (servers.length === 0) return settings
+  const names = Object.keys(settings.mcpServers ?? {})
+  const selectors = Object.entries(settings.capabilities?.grants ?? {})
+  const retained = selectors.filter(([selector]) => {
+    if (selector.startsWith('mcp:')) return !servers.includes(selector.slice(4))
+    const owner = selector.startsWith('tool:') ? mcpServerOf(selector.slice(5), names) : undefined
+    return owner === undefined || !servers.includes(owner)
+  })
+  return retained.length === selectors.length ? settings : { ...settings, capabilities: { grants: Object.fromEntries(retained) } }
 }
 
 /** Dorothy can only change unlocked fields; proposals cannot change locks. */

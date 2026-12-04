@@ -20,6 +20,7 @@ import {
   type ProposalView, type TakeoverMode, type TaskModelRule, type TaskPermission, type WatchdogMode,
 } from './contracts.ts'
 import { DESKTOP_NOTIFY_KEY } from './attention-client.ts'
+import { isHumanPendingProposal } from './board-groups.ts'
 import type { UpdateResult, UpdateStatus } from './auto-update.ts'
 import { parseWatchdogModelChoice } from './settings.ts'
 import { factoryResetScope, fillText, formatWhen, t, type CopyLocale, type TextKey } from './ui-copy.ts'
@@ -286,9 +287,9 @@ export function useProposals(
         if (life.signal.aborted) return
         setRows(next)
         setLoaded(true)
-        onCountRef.current?.(next.filter(isPendingProposal).length)
+        onCountRef.current?.(next.filter(isHumanPendingProposal).length)
         setError('')
-        const signature = JSON.stringify(next.filter(row => row.status === 'approved').map(row => [row.id, row.undoable === true]))
+        const signature = JSON.stringify(next.filter(row => row.target.kind === 'setting' && row.status === 'approved').map(row => [row.id, row.undoable === true]))
         if (signature !== (appliedSignature.current || '[]')) onDecidedRef.current?.()
         appliedSignature.current = signature
       },
@@ -311,8 +312,13 @@ export function useProposals(
             const { undoable: _, ...rest } = row
             return rest
           })
-          : current.filter(row => row.id !== id)
-        onCountRef.current?.(next.filter(isPendingProposal).length)
+          : current.flatMap(row => {
+            if (row.id !== id) return [row]
+            return row.source === 'reflection' && row.target.kind === 'recipe'
+              ? [{ ...row, status: action ? 'approved' as const : 'declined' as const }]
+              : []
+          })
+        onCountRef.current?.(next.filter(isHumanPendingProposal).length)
         return next
       })
       setRefresh(value => value + 1)
@@ -331,7 +337,7 @@ export function useProposals(
     ...(api.undoProposal ? { undo: (id: string) => respond(id, 'undo') } : {}), inFlight, revision: decidedRev }
 }
 
-export const isPendingProposal = (row: ProposalView): boolean => (row.status ?? 'pending') === 'pending'
+const isPendingProposal = (row: ProposalView): boolean => (row.status ?? 'pending') === 'pending'
 
 function Proposals({ locale, choices, state, showTitle }: { locale: CopyLocale; choices: readonly ModelMenuChoice[]; state: ProposalsState; showTitle: boolean }) {
   const { rows, error, decide, undo, inFlight } = state
@@ -392,7 +398,9 @@ function Proposals({ locale, choices, state, showTitle }: { locale: CopyLocale; 
                 <Button variant="primary" size="sm" disabled={deciding} onClick={() => decide(row.id, true)}>{t(locale, 'sApprove')}</Button>
                 <Button variant="ghost" size="sm" disabled={deciding} onClick={() => decide(row.id, false)}>{t(locale, 'sDecline')}</Button>
               </div> : <div className="dsh-ui-actions">
-                <span className="dsh-ui-meta">{t(locale, 'sProposalApplied')}</span>
+                <span className="dsh-ui-meta">{t(locale, target.kind === 'recipe'
+                  ? row.status === 'declined' ? 'decisionDecline' : 'decisionApprove'
+                  : 'sProposalApplied')}</span>
                 {row.undoable && undo ? <Button variant="ghost" size="sm" disabled={deciding} onClick={() => undo(row.id)}>{t(locale, 'sProposalUndo')}</Button> : null}
               </div>}
             </section>

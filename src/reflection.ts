@@ -33,7 +33,7 @@ export const REFLECTION_PRESET_ID = 'dot-reflection'
 export const REFLECTION_SUBMIT_TOOL = 'dot_reflection_submit'
 /** The reflection-only cognition search tool. */
 export const REFLECTION_COGNITION_TOOL = 'dot_reflection_cognition'
-/** The reflection-only recipe proposal tool. Proposals wait for the human; nothing is applied here. */
+/** The reflection-only recipe proposal tool. Dorothy decides; nothing is applied here. */
 export const REFLECTION_PROPOSE_TOOL = 'dot_reflection_recipe_propose'
 /** Names the reflection agent scope may see: its own tools only. */
 export const REFLECTION_ALLOW = [TOOL.searchHistory, TOOL.readHistory, REFLECTION_COGNITION_TOOL, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL] as const
@@ -134,7 +134,7 @@ export function buildReflectionInstruction(input: { readonly agreements: readonl
     'If nothing needs to change, submit ops=[] and omit agreementNotes.',
     ...(input.recipes?.trim() ? [
       '',
-      `[recipes] (saved task recipes with at least three finished outcomes on their current revision, with per-revision counts; a cancellation can be the human's choice rather than a recipe failure — you may file one proposal per recipe with ${REFLECTION_PROPOSE_TOOL}; nothing applies without the human's approval):`,
+      `[recipes] (saved task recipes with at least three finished outcomes on their current revision, with per-revision counts; a cancellation can be the human's choice rather than a recipe failure — you may file one proposal per recipe with ${REFLECTION_PROPOSE_TOOL}; Dorothy reviews and decides it in the main session):`,
       input.recipes.trim(),
     ] : []),
   ].join('\n')
@@ -483,10 +483,10 @@ export function apply(ctx: Context): void {
     presentCall: () => ({ card: 'generic', title: 'Save reflection', kind: 'other' }),
   })
 
-  // ── dot_reflection_recipe_propose (proposals wait on the human) ─────────
+  // ── dot_reflection_recipe_propose ───────────────────────────────────────
   tool({
     name: REFLECTION_PROPOSE_TOOL,
-    description: 'File a proposal to restore an earlier recipe revision or revise its fields. The proposal waits for the human in the Recipes panel or Settings > Proposed changes; nothing is applied here.',
+    description: 'File a proposal to restore an earlier recipe revision or revise its fields. The main dot session decides it; nothing is applied here.',
     parameters: {
       recipe: { type: 'string', required: true, description: 'Recipe id or exact name.' },
       action: { type: 'string', required: true, enum: ['restore', 'revise'], description: 'restore an earlier revision, or propose new field values.' },

@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { describe, expect, it, vi } from 'vitest'
 import type { Timer } from './batcher.ts'
 import type { RawEvent } from './chat.ts'
-import { DEFAULT_SETTINGS, PRESET_ID, REMINDER_HEAD, type DotContextView, type DotSettings } from './contracts.ts'
+import { DEFAULT_SETTINGS, PRESET_ID, RECIPE_HISTORY_MAX, REMINDER_HEAD, type DotContextView, type DotSettings } from './contracts.ts'
 import { bindHost, FULL_ACCESS, type DotHost, type SessionRow, type WorkspaceRow } from './host.ts'
 import { DotService, HOME_TITLE } from './service.ts'
 import { CHAT_FILE_RECEIPT_TTL_MS } from './chat-files.ts'
@@ -4896,6 +4896,26 @@ describe('task recipes', () => {
     await h.service.dispose()
   })
 
+  it('reports saving from a task, revising and restoring without queuing duplicate notices', async () => {
+    const h = setup()
+    const cwd = dir()
+    try {
+      const task = await h.service.createWorkChange({ title: 'Weekly triage', goal: 'triage the queue', cwd })
+      const save = await h.service.manageRecipe({ action: 'save', name: 'triage', from_task: task.id })
+      const revise = await h.service.manageRecipe({ action: 'revise', recipe: 'triage', goal: 'triage the backlog', reason: 'queue moved' })
+      const restore = await h.service.manageRecipe({ action: 'restore', recipe: 'triage', revision: 1, reason: 'queue restored' })
+      expect(save).toContain('Saved recipe')
+      expect(revise).toContain('Revised recipe')
+      expect(restore).toContain('Restored recipe')
+      expect(h.service['batcher'].take()).toEqual([])
+      expect(h.store.recipe('triage')).toMatchObject({ revision: 3, goal: 'triage the queue' })
+      expect(h.store.proposals).toEqual([])
+    } finally {
+      await h.service.dispose()
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
   it('validates recipe bodies like a change input and keeps names unique', async () => {
     const h = setup()
     const cwd = dir()
@@ -6464,6 +6484,28 @@ describe('recipe proposals', () => {
     return h.store.proposal('rpp-old')!
   }
 
+  it('drains admitted recipe edits and refuses new recipe operations during reset', async () => {
+    const h = setup()
+    const recipe = await regressed(h)
+    let release!: () => void
+    const hold = h.service.serialSettings(() => new Promise<void>(resolve => { release = resolve }))
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    const revise = h.service.manageRecipe({ action: 'revise', recipe: recipe.id, goal: 'new goal', reason: 'update' })
+    const reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+    const blocked = [
+      h.service.manageRecipe({ action: 'list' }),
+      h.service.reflectionRecipePropose({ recipe: recipe.id, action: 'revise', goal: 'other', reason: 'update' }),
+    ].map(operation => expect(operation).rejects.toMatchObject({ code: 'dot/reset-busy' }))
+    release()
+    await Promise.all(blocked)
+    await expect(revise).resolves.toContain('rev 3')
+    await hold
+    await reset
+    expect(h.store.recipes).toEqual([])
+    expect(h.store.proposals).toEqual([])
+    await h.service.dispose()
+  })
+
   it('raises no automatic proposal for a regressed recipe on the periodic tick', async () => {
     const h = setup()
     await h.service.ensureDot()
@@ -6535,9 +6577,11 @@ describe('recipe proposals', () => {
 
   it('dismisses an older detector proposal', async () => {
     const h = setup()
+    const notices = vi.spyOn(h.service['batcher'], 'hold')
     const proposal = await legacyDetectorProposal(h, await regressed(h))
     expect(await h.service.decideProposal(proposal.id, false)).toContain('Declined')
     expect(h.store.proposal(proposal.id)).toMatchObject({ status: 'declined' })
+    expect(notices).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('declined by the human') }))
     await h.service.dispose()
   })
   it('approves a revise proposal through the revise path', async () => {
@@ -6551,12 +6595,29 @@ describe('recipe proposals', () => {
     expect(message).toContain('proposal')
     const proposal = h.store.proposals.filter(row => row.target.kind === 'recipe')[0]!
     expect(proposal).toMatchObject({ source: 'reflection', target: { action: 'revise', baseRevision: 2 } })
+    expect(h.service.attention().items.map(item => item.id)).not.toContain(`proposal:${proposal.id}`)
     const text = await h.service.decideProposal(proposal.id, true)
     expect(text).toContain(`Revised recipe ${recipe.id}`)
     const stored = h.store.recipes[0]!
     expect(stored.goal).toBe('monthly report')
     expect(stored.requirements).toEqual([{ requirementRef: 'r1', text: 'covers last month', required: true }])
     expect(stored.notes).toBe('shorter')
+    await h.service.dispose()
+  })
+
+  it('wakes an idle main session for a reflection recipe proposal but not its decision', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    const recipe = await regressed(h)
+    await h.service.reflectionRecipePropose({ recipe: recipe.id, action: 'revise', goal: 'monthly report', reason: 'cadence changed' })
+    const proposal = h.store.pendingProposals[0]!
+    expect(h.delays()).toContain(1500)
+    await h.service['batcher'].drain()
+    expect(h.relayed).toEqual([expect.objectContaining({
+      target: dot, text: expect.stringContaining(`Recipe proposal ${proposal.id}`),
+    })])
+    await h.service.manageRecipe({ action: 'decide', proposal_id: proposal.id, allow: false })
+    expect(h.service['batcher'].waking).toBe(0)
     await h.service.dispose()
   })
 
@@ -6567,6 +6628,54 @@ describe('recipe proposals', () => {
     await expect(h.service.decideProposal(proposal.id, true)).rejects.toThrow(/stale/)
     expect(h.store.proposal(proposal.id)).toMatchObject({ status: 'stale' })
     expect(h.store.recipes[0]!.goal).toBe('v3 goal')
+    await h.service.dispose()
+  })
+
+  it('lets Dorothy decide only reflection recipe proposals and preserves rollback history', async () => {
+    const h = setup()
+    const notices = vi.spyOn(h.service['batcher'], 'hold')
+    const recipe = await regressed(h)
+    const old = await legacyDetectorProposal(h, recipe)
+    const decide = (id: string, allow: boolean) => h.service.manageRecipe({ action: 'decide', proposal_id: id, allow })
+    await expect(decide(old.id, true)).rejects.toThrow(/only decide reflection recipe/)
+    await h.service.decideProposal(old.id, false)
+    notices.mockClear()
+    await h.service.reflectionRecipePropose({ recipe: recipe.id, action: 'revise', goal: 'new goal', reason: 'observed repeated rework' })
+    const revise = h.store.pendingProposals[0]!
+    expect(h.store.recipe(recipe.id)?.revision).toBe(2)
+    await expect(decide(revise.id, true)).resolves.toContain('rev 3')
+    expect(h.store.proposal(revise.id)).toMatchObject({ status: 'approved', source: 'reflection' })
+    expect(notices).not.toHaveBeenCalled()
+    await h.service.reflectionRecipePropose({ recipe: recipe.id, action: 'restore', revision: 1, reason: 'try an older body' })
+    const restore = h.store.pendingProposals[0]!
+    await expect(decide(restore.id, false)).resolves.toContain('Declined')
+    expect(notices).not.toHaveBeenCalled()
+    expect(h.store.proposal(restore.id)?.status).toBe('declined')
+    expect(h.service.proposalViews()).toEqual([])
+    expect(h.service.proposalViews(true)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: revise.id, status: 'approved', recipe: expect.objectContaining({ id: revise.id, baseRevision: 2 }) }),
+      expect.objectContaining({ id: restore.id, status: 'declined' }),
+    ]))
+    expect(h.store.recipe(recipe.id)).toMatchObject({ revision: 3, goal: 'new goal' })
+    await h.service.manageRecipe({ action: 'restore', recipe: recipe.id, revision: 2, reason: 'undo revision 3' })
+    expect(h.store.recipe(recipe.id)).toMatchObject({ revision: 4, goal: 'weekly report v2' })
+    await h.service.dispose()
+  })
+
+  it('omits the diff base for a decided proposal once its revision leaves history', async () => {
+    const h = setup()
+    const recipe = await regressed(h)
+    await h.service.reflectionRecipePropose({ recipe: recipe.id, action: 'revise', goal: 'monthly report', reason: 'cadence changed' })
+    const proposal = h.store.pendingProposals[0]!
+    const view = () => h.service.proposalViews(true).find(row => row.id === proposal.id)
+    expect(view()?.recipe?.base?.goal).toBe('weekly report v2')
+    await h.service.manageRecipe({ action: 'decide', proposal_id: proposal.id, allow: true })
+    expect(view()?.recipe?.base?.goal).toBe('weekly report v2')
+    for (let i = 0; i < RECIPE_HISTORY_MAX; i++) {
+      await h.service.manageRecipe({ action: 'revise', recipe: recipe.id, goal: `later revision ${i}`, reason: 'update' })
+    }
+    expect(view()).toMatchObject({ status: 'approved', recipe: { baseRevision: recipe.revision } })
+    expect(view()?.recipe).not.toHaveProperty('base')
     await h.service.dispose()
   })
 

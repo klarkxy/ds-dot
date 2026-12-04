@@ -15,7 +15,7 @@ import {
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import { backendMissingText, backendOutdatedStore, writeSelfBackup } from './backend-state.ts'
 import { Board, boardCounts, type BoardFilter } from './board.tsx'
-import { groupBoard, headerBoardCounts, sessionLookup } from './board-groups.ts'
+import { groupBoard, headerBoardCounts, isHumanPendingProposal, sessionLookup } from './board-groups.ts'
 import { filterVisibleChat } from './chat-filter.ts'
 import { formatToolDetail, parseNotice, permissionLabel, resolveSessionBadge, summarizeNotice, summarizeToolCall, summarizeToolGroup, type NoticeEntry, type ParsedNotice, type SessionBadge, type TaskLookup } from './chat-format.ts'
 import { BellGlyph, Composer, GearGlyph, JumpGlyph, NarrowGlyph, ToolGlyph, WidenGlyph } from './composer.tsx'
@@ -29,7 +29,7 @@ import { TrajectoryPanel, type TrajectoryApi } from './trajectory-panel.tsx'
 import type { BoardView, ChatItem, ChatSnapshot, DotSettings, RecipeBoardRow, RolloverReason, SelfStatusView } from './contracts.ts'
 import type { ChatImage } from './chat-images.ts'
 import { humanBytes, type ChatFileReceipt } from './chat-files.ts'
-import { isPendingProposal, SettingsPanel, useProposals, type SaveNotice, type SettingsApi } from './settings-panel.tsx'
+import { SettingsPanel, useProposals, type SaveNotice, type SettingsApi } from './settings-panel.tsx'
 import { ProposalDiff } from './proposal-diff.tsx'
 import type { RenderFactorySlot } from '@klarkxy/dsh-plugin-kit/model-picker'
 import { cardCopy, fillText, formatDuration, formatTokens, formatWhen, intlLocale, t, toolLabel, type CopyLocale, type TextKey } from './ui-copy.ts'
@@ -581,7 +581,7 @@ export function ChatPanel({ locale, api, Card, onOpenSession, renderFactorySlot 
   useEffect(() => {
     if (!proposalPollEnabled) return
     const life = new AbortController()
-    const load = () => api.proposals(life.signal).then(rows => { if (!life.signal.aborted) setProposalCount(rows.filter(isPendingProposal).length) }, () => {})
+    const load = () => api.proposals(life.signal).then(rows => { if (!life.signal.aborted) setProposalCount(rows.filter(isHumanPendingProposal).length) }, () => {})
     void load()
     const timer = setInterval(load, 5000)
     return () => { life.abort(); clearInterval(timer) }

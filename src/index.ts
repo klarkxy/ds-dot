@@ -791,7 +791,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
             return { ok: false, error: { code: error instanceof DotError ? error.code : 'dot/failed', message: messageOf(error) } }
           }
         }
-        case 'proposals.list': return { ok: true, value: service.proposalViews() }
+        case 'proposals.list': return { ok: true, value: service.proposalViews(true) }
         case 'settings.taskpermissions': {
           const live = host.taskPermissionOptions?.() ?? { safeAuto: false, auto: false }
           const options: TaskPermission[] = ['workspace-write', 'danger-full-access']

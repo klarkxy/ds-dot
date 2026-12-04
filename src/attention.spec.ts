@@ -103,14 +103,15 @@ describe('attentionItems', () => {
     expect(items.map(item => item.id)).toEqual(['work:c-2:v-2:key-2', 'card:dot-card-1', 'work:c-1:v-2:key-2'])
   })
 
-  it('lists pending setting, recipe and install proposals as proposal items', () => {
+  it('lists pending human decisions but skips reflection recipe proposals', () => {
     const proposal = (id: string, target: import('./contracts.ts').ProposalTarget, createdAt: number, recipeName?: string) => ({
       id, source: 'reflection' as const, target, before: null, after: null, reason: 'why', status: 'pending' as const, createdAt,
       ...(recipeName ? { recipeName } : {}),
     })
     const items = attentionItems([], board({}), [
       proposal('set-1', { kind: 'setting', field: 'scope' }, 7),
-      proposal('rpp-1', { kind: 'recipe', recipeId: 'rcp-1', baseRevision: 2, action: 'restore' }, 3, 'Report'),
+      { ...proposal('rpp-1', { kind: 'recipe', recipeId: 'rcp-1', baseRevision: 2, action: 'restore' }, 3, 'Report'), source: 'detector' },
+      proposal('rpp-dot', { kind: 'recipe', recipeId: 'rcp-2', baseRevision: 2, action: 'revise' }, 4, 'Weekly'),
       proposal('inst-1', { kind: 'install', name: '@x/pkg', version: '1.2.3', spec: '@x/pkg@1.2.3' }, 5),
     ], 'en')
     expect(items.map(item => item.id)).toEqual(['proposal:rpp-1', 'proposal:inst-1', 'proposal:set-1'])
@@ -129,4 +130,3 @@ describe('attentionItems', () => {
     expect(attentionItems([bound], board({}), [proposal]).map(item => item.id)).toEqual(['proposal:inst-1'])
   })
 })
-

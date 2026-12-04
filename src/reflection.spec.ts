@@ -323,6 +323,7 @@ describe('buildReflectionInstruction', () => {
     expect(withRecipes).toContain('[recipes]')
     expect(withRecipes).toContain('rcp-1 "weekly"')
     expect(withRecipes).toContain('dot_reflection_recipe_propose')
+    expect(withRecipes).toContain('Dorothy reviews and decides it in the main session')
   })
 
   it('lists active sessions and points history searches at the since cutoff', () => {

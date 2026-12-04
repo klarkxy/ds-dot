@@ -4,7 +4,7 @@
 
 [![Dorothy arrives with her suitcase and umbrella](docs/images/dot-arrival.png)](https://klarkxy.github.io/ds-dot/)
 
-**Dorothy (`dot`)** is your sidebar partner inside **DeepSeek Harness (DSH)**. Hand off tasks in plain words, review clean before/after diffs, let routine checks pass quietly while pausing on big decisions, and keep scheduled recipes organized.
+**Dorothy (`dot`)** is your sidebar partner inside **DeepSeek Harness (DSH)**. Hand off tasks in plain words, review clean before/after diffs, let routine checks pass quietly while pausing on big decisions, and let Dorothy maintain reusable recipes with revision history.
 
 > **Read more & watch real recordings:** Visit **[Dorothy’s Notebook](https://klarkxy.github.io/ds-dot/)** for illustrated guides, all [17 live DSH screen recordings](https://klarkxy.github.io/ds-dot/#clips), and [day-one starter prompts](https://klarkxy.github.io/ds-dot/#about).
 

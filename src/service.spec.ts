@@ -3044,13 +3044,15 @@ describe('DotService.relayRequest', () => {
     'dispatches a linked task PR merge only with complete evidence: %s', async scenario => {
       const home = mkdtempSync(join(tmpdir(), 'dot-merge-service-'))
       const h = setup({}, undefined, home)
+      const worktree = join(home, 'worktree')
+      mkdirSync(worktree)
       const head = 'a'.repeat(40)
       const branch = 'dot/task-test'
       const ref = 'https://github.com/acme/widgets/pull/42'
       try {
         const task = await h.service.createWorkChange({
-          title: 'Task delivery', cwd: home, goal: 'g',
-          isolation: { kind: 'worktree', repoRoot: home, worktree: home, branch, baseSha: head, state: 'active', at: 1 },
+          title: 'Task delivery', cwd: worktree, goal: 'g',
+          isolation: { kind: 'worktree', repoRoot: home, worktree, branch, baseSha: head, state: 'active', at: 1 },
         })
         await h.service.manageTask({ action: 'link', task_id: task.id, ref })
         expect(h.store.linksFor(task.id)).toMatchObject([{ repo: 'acme/widgets', number: 42, targetKind: 'pr' }])

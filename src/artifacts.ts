@@ -1021,7 +1021,12 @@ export function unchangedLegacyGitlink(manifest: SnapshotManifest, root: string,
   const oid = index?.gitlinks.get(foldRel(rel))
   if (!index || !oid || !scopeParentClear(root, target, index, process.platform)) return false
   const stat = lstatSync(target, { throwIfNoEntry: false })
-  if (stat && (!stat.isDirectory() || linkAt(target) || readdirSync(target).length !== 0)) return false
+  if (stat) {
+    if (!stat.isDirectory() || linkAt(target)) return false
+    if (existsSync(join(target, '.git'))) {
+      if (gitlinkBody(target, oid)?.toString() !== oid) return false
+    } else if (readdirSync(target).length !== 0) return false
+  }
   const physicalIndexRoot = unwrap(realpathSync.native(index.root))
   const physicalTarget = stat ? unwrap(realpathSync.native(target))
     : join(unwrap(realpathSync.native(root)), rel)

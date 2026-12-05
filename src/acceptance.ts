@@ -104,6 +104,25 @@ export interface SubjectLook {
   boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | undefined
 }
 
+export function unchangedLegacyGitlinkPaths(paths: readonly string[], runs: readonly RunRecord[], root: string, look: SubjectLook, platform: NodeJS.Platform = process.platform): ReadonlySet<string> {
+  const legacy = new Set<string>()
+  if (!look.unchangedLegacyGitlink) return legacy
+  for (const rel of paths) {
+    const refs = runs.filter(run => run.kind !== 'review' && scopeWrites(run.writeScope) && linkCoveredByRun(run, rel, root, platform)).flatMap(run => run.baselineRefs)
+    if (refs.length > 0 && refs.every(ref => look.unchangedLegacyGitlink!(ref, root, rel))) legacy.add(pathKey(rel, platform))
+  }
+  return legacy
+}
+
+export function insideLegacyGitlink(roots: ReadonlySet<string>, rel: string, platform: NodeJS.Platform = process.platform): boolean {
+  let key = pathKey(rel, platform)
+  for (let slash = key.lastIndexOf('/'); slash !== -1; slash = key.lastIndexOf('/')) {
+    key = key.slice(0, slash)
+    if (roots.has(key)) return true
+  }
+  return false
+}
+
 /**
  * One resolvable evidence reference: `run:<runId>` is the captured final Report
  * of a run of this change, `run:<runId>#<scenarioRef>` additionally requires a
@@ -459,6 +478,10 @@ export function subjectMaterial(
   const filter = { ignored: manifest.gitIgnored ?? [], protected: manifest.gitProtected ?? [], openDirs: manifest.gitOpenDirs ?? [], legacyLinks: deliveryLinks }
   const live = look.live(subject.workspaceRoot, subject.writeScope, filter)
   if (!live) return 'workspace could not be read'
+  const legacyGitlinks = unchangedLegacyGitlinkPaths(live.filter(rel => scoped(rel) && !savedByPath.has(pathKey(rel, platform))),
+    runs, subject.workspaceRoot, look, platform)
+  const legacyCheckoutFile = (rel: string) => insideLegacyGitlink(legacyGitlinks, rel, platform)
+  if (subject.changes.some(change => legacyCheckoutFile(change.path))) return 'delivery changes content inside a legacy gitlink'
   if (look.boundaries) {
     const liveBounds = look.boundaries(subject.workspaceRoot, subject.writeScope, filter)
     if (!liveBounds) return 'workspace could not be read'
@@ -487,6 +510,7 @@ export function subjectMaterial(
     for (const entry of baseline.saved) {
       const rel = rebaseSnapshotPath(entry.path, ref.workspaceRoot, subject.workspaceRoot, platform)
       if (rel === undefined || !scoped(rel)) continue
+      if (legacyCheckoutFile(rel)) continue
       if (ignoreCoveredAt(snapshotIndex, rel, platform)) continue
       if (deliveryLinks.some(item => sameRel(item.path, rel, platform))) return `${rel} became a link`
       const key = foldRel(rel, platform)
@@ -502,8 +526,7 @@ export function subjectMaterial(
     if (deletedSet.has(key)) return `deleted ${rel} is still in the workspace`
     const saved = savedByPath.get(key)
     if (!saved) {
-      const writerRefs = runs.filter(run => run.kind !== 'review' && scopeWrites(run.writeScope) && linkCoveredByRun(run, rel, subject.workspaceRoot, platform)).flatMap(run => run.baselineRefs)
-      if (writerRefs.length > 0 && writerRefs.every(ref => look.unchangedLegacyGitlink?.(ref, subject.workspaceRoot, rel))) continue
+      if (legacyGitlinks.has(key) || legacyCheckoutFile(rel)) continue
       return `live file ${rel} is not in the delivery`
     }
     const body = look.body(subject.workspaceRoot, rel, saved.node)
@@ -513,11 +536,15 @@ export function subjectMaterial(
     if (liveSet.has(foldRel(name, platform))) return `deleted ${name} is still in the workspace`
   }
   for (const entry of manifest.saved) {
+    if (legacyCheckoutFile(entry.path)) continue
     if (ignoreCoveredAt(snapshotIndex, entry.path, platform)) continue
     if (liveSet.has(foldRel(entry.path, platform))) continue
     return `snapshot file ${entry.path} is gone from the workspace`
   }
   const prior = writerPrior(baselines, runs, ref => look.read(ref), subject.workspaceRoot, platform, deliveredSymlinks)
   if (prior.missing) return `baseline ${prior.missing} is missing or incomplete`
-  return contributionGap(subject, prior.files.filter(file => scoped(file.path)), manifest, platform)
+  const priorFiles = prior.files.filter(file => scoped(file.path) && !legacyCheckoutFile(file.path))
+  if (legacyGitlinks.size === 0) return contributionGap(subject, priorFiles, manifest, platform)
+  return contributionGap({ ...subject, protectedDirty: subject.protectedDirty.filter(rel => !legacyCheckoutFile(rel)) },
+    priorFiles, { ...manifest, saved: manifest.saved.filter(entry => !legacyCheckoutFile(entry.path)) }, platform)
 }

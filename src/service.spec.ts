@@ -6583,6 +6583,36 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('does not report legacy submodule checkout files as deleted when the gitlink is unchanged', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-module-children-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const oid = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['clone', '--quiet', '--no-checkout', repo, 'module'], repo)
+      await runGit(['checkout', '--detach', oid], join(repo, 'module'))
+      await runGit(['update-index', '--add', '--cacheinfo', `160000,${oid},module`], repo)
+      await runGit(['commit', '-m', 'Track the gitlink'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Upgrade', goal: 'edit the file', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => {
+        const run = h.store.work.listRuns().find(item => item.changeId === id)!
+        const artifact = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
+        const manifest = readSnapshot(artifact).manifest
+        const before = manifest.saved.find(file => file.path === 'a.ts')!
+        mkdirSync(join(artifact, 'blobs'), { recursive: true })
+        writeFileSync(join(artifact, 'blobs', before.sha256), readFileSync(join(cwd, 'module', 'a.ts')))
+        writeFileSync(join(artifact, 'manifest.json'), JSON.stringify({
+          ...manifest, saved: [...manifest.saved.filter(file => file.path !== 'module'), { ...before, path: 'module/a.ts' }],
+        }))
+        writeFileSync(join(cwd, 'a.ts'), 'task edit')
+      })
+      const change = h.store.work.change(id)!
+      const verification = h.store.work.verification(change.closeout!.verificationId)
+      expect(verification?.subject?.changes.map(item => item.path)).toEqual(['a.ts'])
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.each(['present', 'removed', 'sparse'])('checks a pending legacy delivery that omitted an uninitialized gitlink (directory: %s)', async state => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-pending-gitlink-')
     const h = setup(undefined, undefined, home, { git: runGit })

@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCommand, taskPushRemote, type TaskMerge } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
-import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopeContainsPath, type DeliverySubject, type SubjectLook } from './acceptance.ts'
+import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopeContainsPath, insideLegacyGitlink, unchangedLegacyGitlinkPaths, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, baselineCaptures, unchangedLegacyGitlink, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
@@ -5102,7 +5102,9 @@ export class DotService {
     } catch (error) {
       throw new DotError('dot/invalid', error instanceof Error ? error.message : 'delivery scope could not be read')
     }
-    const captured = { files: [...files.values()], exclusions: [...exclusions.values()], empty: files.size === 0 }
+    const look = this.subjectLook()
+    const legacyGitlinks = unchangedLegacyGitlinkPaths([...files.values()].filter(file => 'node' in file && file.node === 'gitlink').map(file => file.path), runs, root, look)
+    const captured = { files: [...files.values()].filter(file => !legacyGitlinks.has(foldRel(file.path))), exclusions: [...exclusions.values()], empty: files.size === legacyGitlinks.size }
     let outOfScopePaths: string[] = []
     try {
       const outside = await scanScopeAsync(root, root, 'directory', process.platform, filter)
@@ -5121,9 +5123,9 @@ export class DotService {
       attempt += 1
     }
     const deliveredSymlinks = new Set(captured.files.filter(file => 'node' in file && file.node === 'symlink').map(file => foldRel(file.path)))
-    const prior = writerPrior(change.baselineRefs, runs, ref => this.subjectLook().read(ref), root, process.platform, deliveredSymlinks)
+    const prior = writerPrior(change.baselineRefs, runs, look.read, root, process.platform, deliveredSymlinks)
     if (prior.missing) throw new DotError('dot/invalid', `baseline ${prior.missing} is missing or incomplete`)
-    const before = new Map(prior.files.filter(file => scopeContainsPath(writeScope, root, file.path)).map(file => [foldRel(file.path), file]))
+    const before = new Map(prior.files.filter(file => scopeContainsPath(writeScope, root, file.path) && !insideLegacyGitlink(legacyGitlinks, file.path)).map(file => [foldRel(file.path), file]))
     const deleted = [...before.values()]
       .filter(entry => !captured.files.some(file => foldRel(file.path) === foldRel(entry.path)))
       .filter(entry => !ignoreCovered(captured.exclusions, entry.path) && !captured.exclusions.some(item => isLinkReason(item.reason) && foldRel(item.path) === foldRel(entry.path)))

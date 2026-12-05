@@ -153,6 +153,23 @@ it.skipIf(!gitAvailable)('reads the initialized gitlink HEAD asynchronously duri
   }
 })
 
+it.skipIf(!gitAvailable)('preserves the index spelling of an absent gitlink on Windows', async () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const oid = git('rev-parse', 'HEAD')
+    const path = 'Vendor/MixedCase'
+    git('update-index', '--add', '--cacheinfo', `160000,${oid},${path}`)
+    for (const scan of [scanScope(root, root, 'directory', 'win32'), await scanScopeAsync(root, root, 'directory', 'win32')]) {
+      expect(scan.files).toEqual([path])
+      expect(scan.nodes?.get(path)).toEqual({ node: 'gitlink', body: Buffer.from(oid) })
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 it.skipIf(!gitAvailable)('preserves the raw bytes Git stages for a Windows symlink placeholder', async () => {
   const root = initGitRepo()
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()

@@ -869,22 +869,23 @@ export interface ScopeScan {
 
 interface SnapshotGitIndex {
   readonly root: string
-  readonly gitlinks: ReadonlyMap<string, string>
+  readonly gitlinks: ReadonlyMap<string, { readonly path: string; readonly oid: string }>
   readonly placeholders: ReadonlySet<string>
   readonly conflicts: ReadonlyMap<string, 'gitlink' | 'symlink'>
 }
 
 function snapshotGitIndex(root: Buffer, index: Buffer, symlinks: boolean, platform: NodeJS.Platform): SnapshotGitIndex {
-  const gitlinks = new Map<string, string>()
+  const gitlinks = new Map<string, { readonly path: string; readonly oid: string }>()
   const placeholders = new Set<string>()
   const conflicts = new Map<string, 'gitlink' | 'symlink'>()
   for (const record of index.toString().split('\0')) {
     const row = /^(160000|120000) ([a-f0-9]+) ([0-3])\t([\s\S]+)$/.exec(record)
     if (!row || !GIT_OID.test(row[2]!)) continue
-    const name = foldRel(row[4]!, platform)
+    const path = row[4]!
+    const name = foldRel(path, platform)
     if (row[3] !== '0') {
       if (row[1] === '160000' || !conflicts.has(name)) conflicts.set(name, row[1] === '160000' ? 'gitlink' : 'symlink')
-    } else if (row[1] === '160000') gitlinks.set(name, row[2]!)
+    } else if (row[1] === '160000') gitlinks.set(name, { path, oid: row[2]! })
     else if (!symlinks) placeholders.add(name)
   }
   return { root: root.toString().replace(/\r?\n$/, ''), gitlinks, placeholders, conflicts }
@@ -972,7 +973,7 @@ function scanNode(root: string, target: string, index: SnapshotGitIndex | undefi
   const key = foldRel(rel, platform)
   const conflict = index?.conflicts.get(key)
   if (conflict) return { path: rel, reason: `unmerged ${conflict}` }
-  const oid = index?.gitlinks.get(key)
+  const oid = index?.gitlinks.get(key)?.oid
   if (oid) {
     const stat = lstatSync(target, { throwIfNoEntry: false })
     if (!stat || (stat.isDirectory() && !linked)) {
@@ -989,7 +990,7 @@ async function scanNodeAsync(root: string, target: string, index: SnapshotGitInd
   const key = foldRel(rel, platform)
   const conflict = index?.conflicts.get(key)
   if (conflict) return { path: rel, reason: `unmerged ${conflict}` }
-  const oid = index?.gitlinks.get(key)
+  const oid = index?.gitlinks.get(key)?.oid
   if (oid && !linked && directory !== false) {
     const body = directory ? await gitlinkBodyAsync(target, oid) : Buffer.from(oid)
     if (!body) throw new SnapshotError(`could not read gitlink ${rel}`)
@@ -1077,7 +1078,7 @@ export function readSnapshotRegular(root: string, rel: string): Buffer | undefin
 
 function appendAbsentGitlinks(root: string, scope: string, index: SnapshotGitIndex | undefined, platform: NodeJS.Platform, active: ActiveSnapshotFilter, files: string[], nodes: Map<string, SnapshotNodeBody>): void {
   if (!index) return
-  for (const [rel, oid] of index.gitlinks) {
+  for (const { path: rel, oid } of index.gitlinks.values()) {
     const target = join(root, ...rel.split('/'))
     if (!pathIsInside(scope, target, platform) || nodes.has(rel) || ignoredCovers(active, rel, platform)
       || rel.split('/').some(part => ignoredDirName(part, platform)) || !scopeParentClear(root, target, index, platform)

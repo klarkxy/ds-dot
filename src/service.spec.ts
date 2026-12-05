@@ -6845,7 +6845,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each(['placeholder', 'file-replacement', 'absent-gitlink', ...(process.platform === 'win32' ? [] : ['native', 'ignored-native'])])('checks %s from a directory-scoped writer after an earlier file-scoped run', async kind => {
+  it.each(['placeholder', 'file-replacement', 'absent-gitlink', ...(process.platform === 'win32' ? [] : ['native', 'ignored-native', 'legacy-native'])])('checks %s from a directory-scoped writer after an earlier file-scoped run', async kind => {
     const { repo, home, cleanup } = makeSpecRepo('dot-directory-scope-later-change')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6877,6 +6877,13 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       })
       const runId = /started (run-\d+)/.exec(dispatched)![1]!
       await h.service.manageTask({ action: 'finish', task_id: id, run_id: runId })
+      if (kind === 'legacy-native') {
+        const baseline = h.store.work.run(runId)!.baselineRefs[0]!
+        const dir = join(home, 'artifacts', baseline.artifactRef)
+        const { recordsGitlinks: _, ...legacy } = readSnapshot(dir).manifest
+        expect(legacy.gitBaseline).toBeDefined()
+        writeFileSync(join(dir, 'manifest.json'), JSON.stringify(legacy))
+      }
       const closeout = finishIsolated(h, id, cwd => {
         if (gitlink) {
           execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${head},${scopedFile}`], { cwd })
@@ -6888,7 +6895,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
           execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blob},src/alias.ts`], { cwd })
         } else symlinkSync('target.ts', join(cwd, 'src', 'alias.ts'))
       }, JSON.stringify([{ path: gitlink ? 'src/nested' : 'src', type: 'directory' }]))
-      if (kind === 'native' || kind === 'ignored-native') {
+      if (kind === 'native' || kind === 'ignored-native' || kind === 'legacy-native') {
         await expect(closeout).rejects.toThrow(/scope the link's parent directory instead/)
         return
       }

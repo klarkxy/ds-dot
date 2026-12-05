@@ -130,6 +130,7 @@ export class SnapshotError extends Error {
 }
 
 export class SnapshotSourceError extends SnapshotError {}
+export class SnapshotScopeLinkError extends SnapshotError {}
 
 export function sha256(body: Uint8Array): string {
   return createHash('sha256').update(body).digest('hex')
@@ -1158,7 +1159,7 @@ export function snapshotScopeTarget(root: string, scope: string, platform: NodeJ
     }
     if (stat && linkAt(spelling, platform)) {
       const hint = cursor === leaf ? "; scope the link's parent directory instead" : ''
-      throw new SnapshotError(`refusing to follow a link at ${cursor}${hint}`)
+      throw new SnapshotScopeLinkError(`refusing to follow a link at ${cursor}${hint}`)
     }
     parts.unshift(api.basename(spelling))
     cursor = parent

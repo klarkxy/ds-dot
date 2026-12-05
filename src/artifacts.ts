@@ -782,14 +782,16 @@ export interface SnapshotFilter {
   readonly ignored: readonly string[]
   readonly protected: readonly string[]
   readonly openDirs: readonly string[]
+  readonly legacyLinks?: readonly SnapshotExclusion[]
 }
 
 export function snapshotFilter(parts: {
   readonly ignored?: readonly string[]
   readonly protected?: readonly string[]
   readonly openDirs?: readonly string[]
+  readonly legacyLinks?: readonly SnapshotExclusion[]
 }): SnapshotFilter {
-  return { ignored: parts.ignored ?? [], protected: parts.protected ?? [], openDirs: parts.openDirs ?? [] }
+  return { ignored: parts.ignored ?? [], protected: parts.protected ?? [], openDirs: parts.openDirs ?? [], legacyLinks: parts.legacyLinks }
 }
 
 interface ActiveSnapshotFilter {
@@ -956,6 +958,12 @@ function readLinkBytes(target: string): Buffer | undefined {
   try { return readlinkSync(target, { encoding: 'buffer' }) } catch { return undefined }
 }
 
+function legacyLink(filter: SnapshotFilter | undefined, rel: string, node: SnapshotNodeBody | undefined, platform: NodeJS.Platform): SnapshotExclusion | undefined {
+  if (node?.node !== 'symlink') return undefined
+  const reason = `symlink:${Buffer.from(node.body).toString().replaceAll('\\', '/')}`
+  return filter?.legacyLinks?.some(item => sameRel(item.path, rel, platform) && item.reason === reason) ? { path: rel, reason } : undefined
+}
+
 export function readSnapshotNode(root: string, rel: string, node: SnapshotNode): Uint8Array | undefined {
   const target = join(root, ...rel.split('/'))
   const index = readSnapshotGitIndex(root, process.platform)
@@ -997,6 +1005,8 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
   const linked = !!stat && isLink(scope, platform)
   const node = scanNode(root, scope, index, linked, platform)
   const scopeRel = relativePath(root, scope)
+  const legacy = legacyLink(filter, scopeRel, node, platform)
+  if (legacy) return { files: [], exclusions: [legacy] }
   if (node) return { files: [scopeRel], nodes: new Map([[scopeRel, node]]), exclusions: [] }
   if (!stat) return { files: [], exclusions: [] }
   if (linked) throw new SnapshotError(`refusing to follow a link at ${scope}`)
@@ -1016,6 +1026,8 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
       const rel = relativePath(root, full)
       const link = entry.isSymbolicLink() || linkAt(full, platform)
       const special = scanNode(root, full, index, link, platform)
+      const legacy = legacyLink(filter, rel, special, platform)
+      if (legacy) { exclusions.push(legacy); continue }
       if (special && (active.protectedExact.has(foldRel(rel, platform)) || (!ignoredDirName(entry.name, platform) && !ignoredFileName(entry.name, platform) && !ignoredCovers(active, rel, platform)))) {
         files.push(rel)
         nodes.set(rel, special)
@@ -1104,6 +1116,8 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   const linked = !!scopeStat && await isLinkAsync(scope, platform)
   const node = scanNode(root, scope, index, linked, platform)
   const scopeRel = relativePath(root, scope)
+  const legacy = legacyLink(filter, scopeRel, node, platform)
+  if (legacy) return { files: [], exclusions: [legacy] }
   if (node) return { files: [scopeRel], nodes: new Map([[scopeRel, node]]), exclusions: [] }
   if (!scopeStat) return { files: [], exclusions: [] }
   if (linked) throw new SnapshotError(`refusing to follow a link at ${scope}`)
@@ -1124,6 +1138,8 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
       const rel = relativePath(root, full)
       const link = entry.isSymbolicLink() || await linkAtAsync(full, platform)
       const special = scanNode(root, full, index, link, platform)
+      const legacy = legacyLink(filter, rel, special, platform)
+      if (legacy) { exclusions.push(legacy); continue }
       if (special && (active.protectedExact.has(foldRel(rel, platform)) || (!ignoredDirName(entry.name, platform) && !ignoredFileName(entry.name, platform) && !ignoredCovers(active, rel, platform)))) {
         files.push(rel)
         nodes.set(rel, special)

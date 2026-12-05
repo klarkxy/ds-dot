@@ -427,10 +427,10 @@ export function subjectMaterial(
     const gap = evidenceRefGap(ref)
     if (gap) return gap
   }
-  const filter = { ignored: manifest.gitIgnored ?? [], protected: manifest.gitProtected ?? [], openDirs: manifest.gitOpenDirs ?? [] }
+  const deliveryLinks = snapshotExclusions.filter(item => isLinkReason(item.reason))
+  const filter = { ignored: manifest.gitIgnored ?? [], protected: manifest.gitProtected ?? [], openDirs: manifest.gitOpenDirs ?? [], legacyLinks: deliveryLinks }
   const live = look.live(subject.workspaceRoot, subject.writeScope, filter)
   if (!live) return 'workspace could not be read'
-  const deliveryLinks = snapshotExclusions.filter(item => isLinkReason(item.reason))
   if (look.boundaries) {
     const liveBounds = look.boundaries(subject.workspaceRoot, subject.writeScope, filter)
     if (!liveBounds) return 'workspace could not be read'

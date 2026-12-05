@@ -5059,7 +5059,7 @@ export class DotService {
     const scopes = writeScope.kind === 'workspace-exclusive' ? [{ path: root, type: 'directory' as const }] : writeScope.paths
     const baselineIgnored = new Set<string>()
     const baselineSaved: string[] = []
-    const baselineLinks: string[] = []
+    const baselineLinks: SnapshotExclusion[] = []
     for (const ref of change.baselineRefs) {
       try {
         const manifest = readManifest(join(this.options.homeDir, 'artifacts', ref.artifactRef))
@@ -5075,7 +5075,7 @@ export class DotService {
         for (const item of manifest.exclusions ?? []) {
           if (!isLinkReason(item.reason)) continue
           const rel = rebase(item.path)
-          if (rel !== undefined) baselineLinks.push(rel)
+          if (rel !== undefined) baselineLinks.push({ path: rel, reason: item.reason })
         }
       } catch { /* writerPrior below reports the missing or incomplete baseline */ }
     }
@@ -5084,9 +5084,9 @@ export class DotService {
       : []
     const currentIgnored = await gitIgnoredPathsAsync(root)
     const ignored = [...new Set([...baselineIgnored, ...currentIgnored])].sort()
-    const gitProtected = [...new Set([...baselineSaved, ...baselineLinks, ...explicit.filter(item => item.type === 'file').map(item => item.rel)].filter(path => path !== ''))].sort()
+    const gitProtected = [...new Set([...baselineSaved, ...baselineLinks.map(item => item.path), ...explicit.filter(item => item.type === 'file').map(item => item.rel)].filter(path => path !== ''))].sort()
     const gitOpenDirs = [...new Set(explicit.filter(item => item.type === 'directory' && item.rel !== '').map(item => item.rel))].sort()
-    const filter = snapshotFilter({ ignored, protected: gitProtected, openDirs: gitOpenDirs })
+    const filter = snapshotFilter({ ignored, protected: gitProtected, openDirs: gitOpenDirs, legacyLinks: baselineLinks })
     const files = new Map<string, SnapshotFile>()
     const exclusions = new Map<string, SnapshotExclusion>()
     try {

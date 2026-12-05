@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { arenaModelId, ArenaQueryError, formatArenaRecommendation, loadArenaDocument, rankArenaModels, type ArenaDocument, type ArenaEvidence } from './arena-models.ts'
+import { ARENA_TAGS, arenaModelId, ArenaQueryError, formatArenaRecommendation, loadArenaDocument, rankArenaModels, type ArenaDocument, type ArenaEvidence } from './arena-models.ts'
 
 const evidence = (arena: ArenaEvidence['arena'], category: string, rank: number, rankCount: number, votes: number): ArenaEvidence => ({
   arena, category, date: '2026-11-20', modelName: 'Fixture', rank, rankCount, votes,
@@ -210,6 +211,22 @@ describe('Arena recommendation output', () => {
     expect(bundled.source.dataset).toBe('lmarena-ai/leaderboard-dataset')
     expect(bundled.source.revision).toMatch(/^[0-9a-f]{40}$/)
     expect(bundled.models.length).toBeGreaterThan(50)
+  })
+
+  it('preserves the pinned snapshot and recommendation outputs from before compaction', () => {
+    const bundled = loadArenaDocument()
+    const catalog = bundled.models.map(model => ({ provider: 'arena', model: model.id, name: model.name }))
+    const queries = [...ARENA_TAGS, 'coding + general'].map(tags => ({ tags }))
+    const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+    expect({
+      document: digest(bundled),
+      rankings: digest(queries.map(query => rankArenaModels(catalog, query, bundled))),
+      recommendations: digest(queries.map(query => formatArenaRecommendation(catalog, query))),
+    }).toEqual({
+      document: '2991b46106786441da688206a2a952b1f8bcfcf6bc71449c85d319040d0459ff',
+      rankings: '78224377fc01d4fc82f9a5be048bc1f4e4ce6f7760951c5b6d026cdd391aa306',
+      recommendations: '041ee77348d8da206947a31c6f83a7e767a4d83d8c87c0a66ae0a4a5e3fa583b',
+    })
   })
 
   it('keeps dated DeepSeek Flash revisions as separate snapshot rows', () => {

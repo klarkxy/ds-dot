@@ -4,7 +4,7 @@
 
 ## Pinned source
 
-The bundled `src/model-arena.json` is generated from **LMArena's official `lmarena-ai/leaderboard-dataset`**, licensed **CC BY 4.0**. It records the full source revision, per-file SHA-256 hashes, and each board's publication date. Runtime recommendation code performs no network requests.
+The bundled `src/model-arena.json` is generated from **LMArena's official `lmarena-ai/leaderboard-dataset`**, licensed **CC BY 4.0**. It records the full source revision, per-file SHA-256 hashes, and each board's publication date. The generator stores evidence as compact rows, and the package expands them on first use. Runtime recommendation code performs no network requests.
 
 The current document uses Text (style control), WebDev, Vision (style control), Document (style control), Search (style control), and Agent Capability data. Reasoning-effort variants of one base model collapse to the best-ranked configuration per board, retaining the top 20 configurations per board while preserving the full board size as the percentile denominator. API routes with no conservative identity match stay unranked; no score or alias is invented. Gateway or router prefixes are tried after the exact route id, followed by removal of known routing modifiers (`:free`, `:thinking`, `:online`, `:nitro`, `:floor`, `:extended`, `:exacto`, `:beta`) and a trailing `-latest` fallback; other colon suffixes may pin a revision and are kept.
 
@@ -33,4 +33,4 @@ python scripts/build-model-arena.py --revision latest --base-url https://hf-mirr
 
 `--source-dir` is a cache root. Parquet files are stored per dataset commit under `<source-dir>/<revision>/`, so reusing the same root cannot label an old board as a new revision.
 
-`latest` resolves the current official metadata and records the resulting commit. Use a full 40-character revision for reproducible output. `--last-modified` defaults to the pinned commit's timestamp; a different full revision fetches that commit's timestamp unless you pass `--last-modified`. `--base-url` only changes transport; generated provenance always points to the official Hugging Face dataset. After regeneration, run `pnpm typecheck && pnpm test && pnpm build` and inspect the ranking diff before committing `src/model-arena.json`.
+`latest` resolves the current official metadata and records the resulting commit. Use a full 40-character revision for reproducible output. `--last-modified` defaults to the pinned commit's timestamp; a different full revision fetches that commit's timestamp unless you pass `--last-modified`. `--base-url` only changes transport; generated provenance always points to the official Hugging Face dataset. After regeneration, inspect the ranking diff, update the expected digests in `src/arena-models.spec.ts` for the new snapshot, and run `pnpm typecheck && pnpm test && pnpm build`.

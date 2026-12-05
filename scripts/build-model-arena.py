@@ -213,10 +213,12 @@ def main() -> None:
                     }
             retained = sorted(best.values(), key=lambda item: (item['rank'], -item['votes'], item['modelName']))[:TOP_PER_BOARD]
             for evidence in retained:
-                models[canonical(evidence['modelName'])]['evidence'].append(evidence)
+                models[canonical(evidence['modelName'])]['evidence'].append([
+                    evidence[key] for key in ('arena', 'category', 'date', 'modelName', 'rank', 'rankCount', 'votes')
+                ])
 
     document = {
-        'schemaVersion': 1,
+        'schemaVersion': 2,
         'source': {
             'dataset': DATASET,
             'revision': revision,

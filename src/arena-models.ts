@@ -121,14 +121,30 @@ export class ArenaQueryError extends Error {
 
 let cachedDocument: ArenaDocument | undefined
 
+type ArenaEvidenceRow = readonly [
+  arena: ArenaEvidence['arena'], category: string, date: string, modelName: string, rank: number, rankCount: number, votes: number,
+]
+type BundledArenaDocument = Omit<ArenaDocument, 'schemaVersion' | 'models'> & {
+  readonly schemaVersion: 2
+  readonly models: readonly (Omit<ArenaDocumentModel, 'evidence'> & { readonly evidence: readonly ArenaEvidenceRow[] })[]
+}
+
 /** Load only from the package; recommendations never perform network I/O. */
 export function loadArenaDocument(): ArenaDocument {
   if (cachedDocument) return cachedDocument
-  const parsed = arenaJson as unknown as ArenaDocument
-  if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.models) || typeof parsed.source?.revision !== 'string') {
+  const parsed = arenaJson as unknown as BundledArenaDocument
+  if (parsed.schemaVersion !== 2 || !Array.isArray(arenaJson.models) || typeof parsed.source?.revision !== 'string') {
     throw new ArenaQueryError('the bundled Arena document has an unsupported shape')
   }
-  cachedDocument = parsed
+  cachedDocument = {
+    ...parsed,
+    schemaVersion: 1,
+    models: parsed.models.map(model => ({
+      ...model,
+      evidence: model.evidence.map(([arena, category, date, modelName, rank, rankCount, votes]) =>
+        ({ arena, category, date, modelName, rank, rankCount, votes })),
+    })),
+  }
   return cachedDocument
 }
 

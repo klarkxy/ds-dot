@@ -4,10 +4,11 @@
  * branch cut from the checkout's current HEAD. The human integrates the
  * delivery from the panel; nothing here touches a checkout dot did not create.
  */
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import path, { isAbsolute, join, relative, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { ignoredDirName, ignoredFileName } from './artifacts.ts'
 import { canonicalPath } from './work.ts'
@@ -19,11 +20,29 @@ export class GitWorktreeError extends HarnessError {
   constructor(message: string) { super(message, 'dot/invalid') }
 }
 
-export type GitRunner = (args: readonly string[], cwd: string, opts?: { readonly timeoutMs?: number; readonly raw?: boolean; readonly input?: Uint8Array }) => Promise<string>
+export type GitRunner = (args: readonly string[], cwd: string, opts?: { readonly timeoutMs?: number; readonly raw?: boolean; readonly input?: Uint8Array; readonly stdoutLineMatch?: (line: string) => boolean }) => Promise<string>
 
-/** `git -C <cwd> <args>` with stdout captured; non-zero exits raise a GitWorktreeError carrying stderr. Pass `raw` to keep stdout untrimmed (porcelain rows lead with a space). */
-export const runGit: GitRunner = (args, cwd, opts = {}) =>
+const matchGitOutputLine = (args: readonly string[], cwd: string, match: (line: string) => boolean, timeout: number): Promise<string> =>
   new Promise((resolvePromise, reject) => {
+    const child = spawn('git', ['-C', cwd, ...args], {
+      windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], signal: AbortSignal.timeout(timeout),
+    })
+    let firstMatch = ''
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
+    lines.on('line', line => {
+      if (firstMatch === '' && match(line)) firstMatch = line
+    })
+    lines.once('error', reject)
+    child.once('error', reject)
+    child.once('close', code => {
+      if (code === 0) resolvePromise(firstMatch)
+      else reject(new GitWorktreeError(`git ${args.map(sanitizeRemoteDisplay).join(' ')} failed (exit ${code})`))
+    })
+  })
+
+/** Capture stdout, or stream it to return only the first matching line. Pass `raw` to keep captured stdout untrimmed. */
+export const runGit: GitRunner = (args, cwd, opts = {}) =>
+  opts.stdoutLineMatch !== undefined ? matchGitOutputLine(args, cwd, opts.stdoutLineMatch, opts.timeoutMs ?? 60_000) : new Promise((resolvePromise, reject) => {
     const child = execFile('git', ['-C', cwd, ...args], { timeout: opts.timeoutMs ?? 60_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) {
         const detail = (typeof stderr === 'string' ? stderr : '').trim() || error.message
@@ -414,8 +433,8 @@ export async function mergeInto(input: { readonly repoRoot: string; readonly bra
 export async function removeCleanDeliveryWorktree(repoRoot: string, worktree: string, branch: string, commitSha: string, git: GitRunner): Promise<boolean> {
   try {
     if (await git(['branch', '--show-current'], worktree) !== branch || await refAt(worktree, 'HEAD', git) !== commitSha) return false
-    const tracked = await git(['ls-files', '-v', '-z'], worktree, { raw: true })
-    if (nulPaths(tracked).some(row => /^[a-zS] /.test(row))) return false
+    const hidden = await git(['ls-files', '-v'], worktree, { stdoutLineMatch: row => /^[a-zS] /.test(row) })
+    if (hidden !== '') return false
     if (await git(['status', '--porcelain', '--untracked-files=all', '--ignored'], worktree) !== '') return false
     await git(['worktree', 'remove', worktree], repoRoot)
     return true

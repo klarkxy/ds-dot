@@ -3,13 +3,13 @@
  * tree matching. Does not change worktree exclusive locks.
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
-  captureScope, defaultIgnoreCover, ignoredDirName, readSnapshot, scanScopeAsync,
+  captureScope, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync,
   saveLocalSnapshot as saveSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
@@ -44,6 +44,77 @@ function initGitRepo(): string {
   execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' })
   return root
 }
+
+it.skipIf(!gitAvailable)('keeps scoped Git baseline bytes through edits, checkout removal and Git GC', async () => {
+  const h = workHarness()
+  const repo = initGitRepo()
+  const checkout = join(h.home, 'linked-checkout')
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' })
+  try {
+    git(repo, 'config', 'core.autocrlf', 'false')
+    mkdirSync(join(repo, 'src'))
+    for (const name of ['clean.txt', 'dirty.txt', 'staged.txt', 'gone.txt', 'hidden.txt']) {
+      writeFileSync(join(repo, 'src', name), `initial ${name}\n`)
+    }
+    writeFileSync(join(repo, 'outside.txt'), 'excluded by scope\n')
+    git(repo, 'add', '.')
+    git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Initial')
+    const head = git(repo, 'rev-parse', 'HEAD').trim()
+    git(repo, 'worktree', 'add', '--detach', checkout, head)
+    const root = join(checkout, 'src')
+    writeFileSync(join(root, 'dirty.txt'), 'already dirty\n')
+    writeFileSync(join(root, 'staged.txt'), 'already staged\n')
+    git(checkout, 'add', 'src/staged.txt')
+    git(checkout, 'update-index', '--assume-unchanged', 'src/hidden.txt')
+    writeFileSync(join(root, 'hidden.txt'), 'hidden edit\n')
+    rmSync(join(root, 'gone.txt'))
+    const unusual = process.platform === 'win32' ? 'new file.txt' : 'new\nfile.txt'
+    writeFileSync(join(root, unusual), 'already untracked\n')
+    const change = await h.service.createWorkChange({ title: 'Git baseline', cwd: root, goal: 'edit a scoped checkout' })
+    const reserved = await h.service.reserveWorkRun({
+      changeId: change.id, cwd: root, root: { workspaceRoot: root }, writeScope: { kind: 'workspace-exclusive' },
+    })
+    if (!reserved.ok) throw new Error(reserved.message)
+    await expect(h.service.captureWorkBaseline(reserved.run.id, { failOn: 'clean.txt' })).rejects.toThrow(/SAVE_ENTRY_FAILED/)
+    expect(git(repo, 'for-each-ref', 'refs/dot/baselines')).toBe('')
+    expect(await h.service.captureWorkBaseline(reserved.run.id)).toMatchObject({ applied: true })
+    const artifactRef = h.store.work.run(reserved.run.id)!.baselineRefs[0]!.artifactRef
+    const artifact = join(h.home, 'artifacts', artifactRef)
+    const manifest = readManifest(artifact)
+    expect(manifest.gitBaseline).toMatchObject({
+      head, status: git(checkout, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=none'),
+    })
+    expect(Object.keys(manifest.gitBaseline!.objects)).toEqual(['clean.txt'])
+    expect(manifest.saved.map(entry => entry.path).sort()).toEqual(['clean.txt', 'dirty.txt', 'hidden.txt', unusual, 'staged.txt'].sort())
+    expect(readdirSync(join(artifact, 'blobs'))).toHaveLength(4)
+    expect(git(repo, 'rev-parse', manifest.gitBaseline!.ref).trim()).toBe(head)
+
+    writeFileSync(join(root, 'clean.txt'), 'writer edit\n')
+    writeFileSync(join(root, 'dirty.txt'), 'writer edit\n')
+    const subject = await h.service.captureWorkSubject(change.id)
+    expect(subject.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'modified', path: 'clean.txt' }),
+      expect.objectContaining({ kind: 'modified', path: 'dirty.txt' }),
+    ]))
+    expect(subject.changes).toHaveLength(2)
+    git(repo, 'worktree', 'remove', '--force', checkout)
+    git(repo, 'checkout', '--orphan', 'unrelated')
+    writeFileSync(join(repo, 'src', 'clean.txt'), 'unrelated commit\n')
+    git(repo, 'add', '.')
+    git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Unrelated')
+    const branches = git(repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').trim().split(/\r?\n/)
+    for (const branch of branches) if (branch !== 'unrelated') git(repo, 'branch', '-D', branch)
+    git(repo, 'reflog', 'expire', '--expire=now', '--all')
+    git(repo, 'gc', '--prune=now')
+    expect(Buffer.from(readSnapshotEntry(artifact, 'clean.txt')!).toString()).toBe('initial clean.txt\n')
+    expect(Buffer.from(readSnapshotEntry(artifact, 'dirty.txt')!).toString()).toBe('already dirty\n')
+    expect(pruneSnapshots(h.home, new Set())).toBe(2)
+    expect(git(repo, 'for-each-ref', 'refs/dot/baselines')).toBe('')
+  } finally {
+    h.cleanup()
+    rmSync(repo, { recursive: true, force: true })
+  }
+}, 25_000)
 
 function sparseFile(path: string, bytes: number): void {
   writeFileSync(path, '')

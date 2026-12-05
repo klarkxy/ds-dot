@@ -10,11 +10,16 @@ import { execFile, execFileSync } from 'node:child_process'
 import { constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { link, lstat as lstatAsync, mkdir, open, readdir as readdirAsync, readlink as readlinkAsync, realpath as realpathAsync, rm, stat as statAsync, writeFile, type FileHandle } from 'node:fs/promises'
 import path, { basename, dirname, join, relative, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import { absoluteScopePath, canonicalPath, scopeWrites, type WriteScope } from './work.ts'
 
 /** Maximum single-file size admitted into a snapshot (64 MiB). */
 export const SNAPSHOT_MAX_FILE_BYTES = 64 * 1024 * 1024
 const BLOB_HASH = /^[a-f0-9]{64}$/
+const GIT_OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+const GIT_BASELINE_REF = /^refs\/dot\/baselines\/[a-f0-9-]{36}$/
+const gitExec = promisify(execFile)
+const gitOptions = { timeout: 30_000, maxBuffer: 128 * 1024 * 1024, encoding: 'buffer' } as const
 const ORPHAN_BLOB_TEMP = /^\.tmp-[a-f0-9-]{36}$/
 const ORPHAN_BLOB_TEMP_AGE_MS = 24 * 60 * 60 * 1000
 
@@ -72,6 +77,15 @@ export interface SnapshotManifest {
   readonly gitIgnored?: readonly string[]
   readonly gitProtected?: readonly string[]
   readonly gitOpenDirs?: readonly string[]
+  readonly gitBaseline?: GitBaseline
+}
+
+interface GitBaseline {
+  readonly commonDir: string
+  readonly head: string
+  readonly status: string
+  readonly ref: string
+  readonly objects: Readonly<Record<string, string>>
 }
 
 export interface SnapshotSource {
@@ -143,7 +157,7 @@ export function saveLocalSnapshot(dir: string, files: readonly SnapshotSource[],
   return manifest
 }
 
-function snapshotManifest(saved: SnapshotEntry[], deleted: string[], capture?: SnapshotCapture): SnapshotManifest {
+function snapshotManifest(saved: SnapshotEntry[], deleted: string[], capture?: SnapshotCapture, gitBaseline?: GitBaseline): SnapshotManifest {
   return {
     root: capture?.root ?? '',
     empty: capture?.empty === true,
@@ -153,10 +167,11 @@ function snapshotManifest(saved: SnapshotEntry[], deleted: string[], capture?: S
     gitIgnored: capture?.gitIgnored,
     gitProtected: capture?.gitProtected,
     gitOpenDirs: capture?.gitOpenDirs,
+    ...(gitBaseline ? { gitBaseline } : {}),
   }
 }
 
-async function digestFile(file: string, rel: string, limit: number, copy?: FileHandle, expectedBytes?: number): Promise<{ sha256: string; bytes: number }> {
+async function digestFile(file: string, rel: string, limit: number, copy?: FileHandle, expectedBytes?: number, gitHash?: 'sha1' | 'sha256'): Promise<{ sha256: string; bytes: number; oid?: string }> {
   if (process.platform === 'win32' && await isLinkAsync(file, process.platform)) {
     throw new SnapshotError(`refusing to follow a link at ${file}`)
   }
@@ -171,6 +186,7 @@ async function digestFile(file: string, rel: string, limit: number, copy?: FileH
     if (expectedBytes !== undefined && info.size !== expectedBytes) throw new SnapshotError(`corrupt blob ${rel}`)
     checkSize(info.size)
     const hash = createHash('sha256')
+    const object = gitHash && createHash(gitHash).update(`blob ${info.size}\0`)
     const buffer = Buffer.allocUnsafe(128 * 1024)
     let bytes = 0
     for (;;) {
@@ -180,9 +196,10 @@ async function digestFile(file: string, rel: string, limit: number, copy?: FileH
       checkSize(bytes)
       const chunk = buffer.subarray(0, bytesRead)
       hash.update(chunk)
+      if (object) object.update(chunk)
       if (copy) await copy.writeFile(chunk)
     }
-    return { sha256: hash.digest('hex'), bytes }
+    return { sha256: hash.digest('hex'), bytes, ...(object && bytes === info.size ? { oid: object.digest('hex') } : {}) }
   } finally {
     await handle.close()
   }
@@ -238,14 +255,23 @@ async function pinBlob(source: string, local: string, entry: SnapshotEntry): Pro
   return true
 }
 
-async function saveBlob(cas: string, blobs: string, file: SnapshotFile, verified: Set<string>): Promise<SnapshotEntry> {
+interface GitObjectCandidate {
+  readonly oid: string
+  readonly algorithm: 'sha1' | 'sha256'
+}
+
+async function saveBlob(cas: string, blobs: string, file: SnapshotFile, verified: Set<string>, candidate?: GitObjectCandidate, fromGit?: Map<string, string>): Promise<SnapshotEntry> {
   const sourceDigest = async (copy?: FileHandle) => {
-    try { return await digestFile(file.source, file.path, file.maxFileBytes, copy) } catch (error) {
+    try { return await digestFile(file.source, file.path, file.maxFileBytes, copy, undefined, copy ? undefined : candidate?.algorithm) } catch (error) {
       throw new SnapshotSourceError(error instanceof Error ? error.message : `could not read ${file.path}`)
     }
   }
   const digest = await sourceDigest()
-  const entry = { path: file.path, ...digest }
+  const entry = { path: file.path, sha256: digest.sha256, bytes: digest.bytes }
+  if (candidate && digest.oid === candidate.oid && fromGit) {
+    fromGit.set(file.path, candidate.oid)
+    return entry
+  }
   if (verified.has(entry.sha256)) return entry
   const linked = join(cas, 'linked', entry.sha256)
   const local = join(blobs, entry.sha256)
@@ -272,8 +298,75 @@ async function saveBlob(cas: string, blobs: string, file: SnapshotFile, verified
   return entry
 }
 
+interface GitBaselinePlan {
+  readonly commonDir: string
+  readonly head: string
+  readonly status: string
+  readonly candidates: ReadonlyMap<string, GitObjectCandidate>
+}
+
+async function planGitBaseline(root: string): Promise<GitBaselinePlan | undefined> {
+  const git = async (...args: string[]) => (await gitExec('git', ['--no-optional-locks', '--no-replace-objects', ...args], { ...gitOptions, cwd: root })).stdout
+  try {
+    const head = (await git('rev-parse', '--verify', 'HEAD^{commit}')).toString().trim()
+    if (!GIT_OID.test(head)) return undefined
+    const [common, prefix, porcelain, tree] = await Promise.all([
+      git('rev-parse', '--path-format=absolute', '--git-common-dir'),
+      git('rev-parse', '--show-prefix'),
+      git('status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=none'),
+      git('ls-tree', '-r', '-z', '--full-tree', head),
+    ])
+    const line = (value: Buffer) => value.toString('utf8').replace(/\r?\n$/, '')
+    const commonDir = line(common)
+    if (!path.isAbsolute(commonDir)) return undefined
+    const pathPrefix = line(prefix)
+    const status = porcelain.toString('utf8')
+    if (!Buffer.from(status).equals(porcelain)) return undefined
+    const dirty = new Set(status.split('\0').filter(Boolean).map(item => foldRel(item.slice(3))))
+    const algorithm = head.length === 40 ? 'sha1' : 'sha256'
+    const candidates = new Map<string, GitObjectCandidate>()
+    for (const row of tree.toString('utf8').split('\0')) {
+      const match = /^100(?:644|755) blob ([a-f0-9]+)\t([\s\S]+)$/.exec(row)
+      if (!match || match[1]!.length !== head.length || !match[2]!.startsWith(pathPrefix) || dirty.has(foldRel(match[2]!))) continue
+      candidates.set(foldRel(match[2]!.slice(pathPrefix.length)), { oid: match[1]!, algorithm })
+    }
+    return { commonDir, head, status, candidates }
+  } catch { return undefined }
+}
+
+function gitObjectArgs(commonDir: string): string[] {
+  return ['--no-replace-objects', `--git-dir=${commonDir}`]
+}
+
+function gitPinArgs(commonDir: string): string[] {
+  return [...gitObjectArgs(commonDir), '-c', 'core.hooksPath=/dev/null', 'update-ref']
+}
+
+async function saveGitBaseline(dir: string, files: readonly (SnapshotFile | { readonly path: string; readonly deleted: true })[], failOn: string | undefined, capture: SnapshotCapture): Promise<SnapshotManifest> {
+  const plan = await planGitBaseline(capture.root)
+  if (!plan) return writeSnapshot(dir, files, failOn, capture)
+  try {
+    return await writeSnapshot(dir, files, failOn, capture, plan)
+  } catch (error) {
+    if (error instanceof GitPinError) return writeSnapshot(dir, files, failOn, capture)
+    throw error
+  }
+}
+
+class GitPinError extends SnapshotError {}
+
+function dropGitPin(git: Pick<GitBaseline, 'commonDir' | 'ref' | 'head'>): void {
+  try {
+    execFileSync('git', [...gitPinArgs(git.commonDir), '-d', git.ref, git.head], { ...gitOptions, stdio: 'ignore' })
+  } catch { /* best-effort GC */ }
+}
+
 /** Publish the manifest only after all its blobs have been committed. */
-export async function saveSnapshot(dir: string, files: readonly (SnapshotFile | { readonly path: string; readonly deleted: true })[], failOn?: string, capture?: SnapshotCapture): Promise<SnapshotManifest> {
+export async function saveSnapshot(dir: string, files: readonly (SnapshotFile | { readonly path: string; readonly deleted: true })[], failOn?: string, capture?: SnapshotCapture, gitBaseline = false): Promise<SnapshotManifest> {
+  return gitBaseline && capture ? saveGitBaseline(dir, files, failOn, capture) : writeSnapshot(dir, files, failOn, capture)
+}
+
+async function writeSnapshot(dir: string, files: readonly (SnapshotFile | { readonly path: string; readonly deleted: true })[], failOn?: string, capture?: SnapshotCapture, git?: GitBaselinePlan): Promise<SnapshotManifest> {
   const manifestPath = join(dir, 'manifest.json')
   if (existsSync(manifestPath)) throw new SnapshotError(`snapshot ${dir} is immutable`)
   const cas = sharedBlobDir(dir)
@@ -283,26 +376,53 @@ export async function saveSnapshot(dir: string, files: readonly (SnapshotFile | 
   const saved: SnapshotEntry[] = []
   const deleted: string[] = []
   const verified = new Set<string>()
+  const objects = new Map<string, string>()
   for (const file of files) {
     if (failOn && file.path === failOn) throw new SnapshotError(`SAVE_ENTRY_FAILED ${file.path}`)
     if ('deleted' in file) deleted.push(file.path)
-    else saved.push(await saveBlob(cas, blobs, file, verified))
+    else saved.push(await saveBlob(cas, blobs, file, verified, git?.candidates.get(foldRel(file.path)), objects))
   }
-  const manifest = snapshotManifest(saved, deleted, capture)
+  const baseline = git && {
+    commonDir: git.commonDir, head: git.head, status: git.status,
+    ref: `refs/dot/baselines/${randomUUID()}`, objects: Object.fromEntries(objects),
+  }
+  const manifest = snapshotManifest(saved, deleted, capture, baseline)
   const temporary = join(dir, `.manifest-${randomUUID()}`)
+  let pinned = false
   try {
     await writeFile(temporary, JSON.stringify(manifest), { flag: 'wx' })
+    if (baseline) {
+      try {
+        await gitExec('git', [...gitPinArgs(baseline.commonDir), baseline.ref, baseline.head, '0'.repeat(baseline.head.length)], gitOptions)
+        pinned = true
+      } catch { throw new GitPinError('could not retain the baseline Git commit') }
+    }
     if (!(await publishFile(temporary, manifestPath))) throw new SnapshotError(`snapshot ${dir} is immutable`)
+  } catch (error) {
+    if (pinned && baseline) dropGitPin(baseline)
+    throw error
   } finally {
-    await rm(temporary, { force: true })
+    await rm(temporary, { force: true }).catch(() => undefined)
   }
   return manifest
 }
 
 /** Remove all snapshots, evidence, subject records, and shared CAS blobs under `homeDir`. */
 export function wipeArtifacts(homeDir: string): void {
-  rmSync(join(homeDir, 'artifacts'), { recursive: true, force: true })
+  const root = join(homeDir, 'artifacts')
+  const pins = existsSync(root) ? readdirSync(root, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && entry.name.startsWith('base-'))
+    .flatMap(entry => {
+      const pin = readGitPin(join(root, entry.name))
+      return pin ? [pin] : []
+    }) : []
+  rmSync(root, { recursive: true, force: true })
+  for (const pin of pins) dropGitPin(pin)
   rmSync(join(homeDir, 'cas-blobs'), { recursive: true, force: true })
+}
+
+function readGitPin(dir: string): GitBaseline | undefined {
+  try { return parseManifest(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'))).gitBaseline } catch { return undefined }
 }
 
 /** Prune completed baseline/subject snapshot directories not present in `keepRefs`. */
@@ -316,7 +436,9 @@ export function pruneSnapshots(homeDir: string, keepRefs: ReadonlySet<string>): 
     const dir = join(root, entry.name)
     if (!existsSync(join(dir, 'manifest.json'))) continue
     try {
+      const pin = entry.name.startsWith('base-') ? readGitPin(dir) : undefined
       rmSync(dir, { recursive: true, force: true })
+      if (pin) dropGitPin(pin)
       removed += 1
     } catch { /* best-effort GC */ }
   }
@@ -393,14 +515,37 @@ export async function captureScopeAsync(root: string, scope: string, type: 'file
  */
 export function readManifest(dir: string): SnapshotManifest {
   const manifest = parseManifest(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')))
+  const git = manifest.gitBaseline
+  const gitEntries = git && manifest.saved.filter(entry => Object.hasOwn(git.objects, entry.path))
   for (const entry of manifest.saved) {
     if (!/^[a-f0-9]{64}$/.test(entry.sha256)) throw new SnapshotError(`invalid blob hash ${entry.path}`)
+    if (git && Object.hasOwn(git.objects, entry.path)) continue
     const target = resolveBlobPath(dir, entry.sha256)
     let size = -1
     try { size = statSync(target).size } catch { throw new SnapshotError(`missing blob ${entry.path}`) }
     if (size !== entry.bytes) throw new SnapshotError(`corrupt blob ${entry.path}`)
   }
+  if (git && gitEntries?.length) {
+    let objects: string[]
+    try {
+      const input = Buffer.from(gitEntries.map(entry => git.objects[entry.path]).join('\n') + '\n')
+      objects = execFileSync('git', [...gitObjectArgs(git.commonDir), 'cat-file', '--batch-check'], { ...gitOptions, input, stdio: ['pipe', 'pipe', 'ignore'] }).toString().split('\n')
+    } catch { throw new SnapshotError('baseline Git objects are unavailable') }
+    for (const [i, entry] of gitEntries.entries()) {
+      if (objects[i] !== `${git.objects[entry.path]} blob ${entry.bytes}`) throw new SnapshotError(`missing or corrupt Git blob ${entry.path}`)
+    }
+  }
   return manifest
+}
+
+function readSavedBody(dir: string, manifest: SnapshotManifest, entry: SnapshotEntry): Buffer {
+  if (!BLOB_HASH.test(entry.sha256)) throw new SnapshotError(`invalid blob hash ${entry.path}`)
+  const git = manifest.gitBaseline
+  const body = git && Object.hasOwn(git.objects, entry.path)
+    ? execFileSync('git', [...gitObjectArgs(git.commonDir), 'cat-file', 'blob', git.objects[entry.path]!], { ...gitOptions, stdio: ['ignore', 'pipe', 'ignore'] })
+    : readFileSync(resolveBlobPath(dir, entry.sha256))
+  if (sha256(body) !== entry.sha256 || body.byteLength !== entry.bytes) throw new SnapshotError(`corrupt blob ${entry.path}`)
+  return body
 }
 
 /** Read and SHA-256 verify a single file body from a saved snapshot. */
@@ -408,20 +553,14 @@ export function readSnapshotEntry(dir: string, relPath: string, platform: NodeJS
   const manifest = parseManifest(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')))
   const entry = manifest.saved.find(item => sameRel(item.path, relPath, platform))
   if (!entry) return undefined
-  if (!/^[a-f0-9]{64}$/.test(entry.sha256)) throw new SnapshotError(`invalid blob hash ${entry.path}`)
-  const body = readFileSync(resolveBlobPath(dir, entry.sha256))
-  if (sha256(body) !== entry.sha256 || body.byteLength !== entry.bytes) throw new SnapshotError(`corrupt blob ${entry.path}`)
-  return new Uint8Array(body)
+  return new Uint8Array(readSavedBody(dir, manifest, entry))
 }
 
 export function readSnapshot(dir: string): { readonly manifest: SnapshotManifest; readonly bodies: ReadonlyMap<string, Uint8Array> } {
   const manifest = parseManifest(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')))
   const bodies = new Map<string, Uint8Array>()
   for (const entry of manifest.saved) {
-    if (!/^[a-f0-9]{64}$/.test(entry.sha256)) throw new SnapshotError(`invalid blob hash ${entry.path}`)
-    const body = readFileSync(resolveBlobPath(dir, entry.sha256))
-    if (sha256(body) !== entry.sha256 || body.byteLength !== entry.bytes) throw new SnapshotError(`corrupt blob ${entry.path}`)
-    bodies.set(entry.path, body)
+    bodies.set(entry.path, readSavedBody(dir, manifest, entry))
   }
   return { manifest, bodies }
 }
@@ -853,7 +992,7 @@ function scopeMentions(scope: string, root: string, entry: string, platform: Nod
 
 function parseManifest(value: unknown): SnapshotManifest {
   if (!value || typeof value !== 'object') throw new SnapshotError('invalid manifest')
-  const record = value as { root?: unknown; empty?: unknown; saved?: unknown; deleted?: unknown; exclusions?: unknown; gitIgnored?: unknown; gitProtected?: unknown; gitOpenDirs?: unknown }
+  const record = value as { root?: unknown; empty?: unknown; saved?: unknown; deleted?: unknown; exclusions?: unknown; gitIgnored?: unknown; gitProtected?: unknown; gitOpenDirs?: unknown; gitBaseline?: unknown }
   if (!Array.isArray(record.saved) || !Array.isArray(record.deleted)) throw new SnapshotError('invalid manifest')
   const saved = record.saved.map(entry => {
     if (!entry || typeof entry !== 'object') throw new SnapshotError('invalid manifest')
@@ -868,6 +1007,7 @@ function parseManifest(value: unknown): SnapshotManifest {
   if (record.gitProtected !== undefined && (!Array.isArray(record.gitProtected) || !record.gitProtected.every(item => typeof item === 'string'))) throw new SnapshotError('invalid manifest')
   if (record.gitOpenDirs !== undefined && (!Array.isArray(record.gitOpenDirs) || !record.gitOpenDirs.every(item => typeof item === 'string'))) throw new SnapshotError('invalid manifest')
   const exclusions = parseExclusions(record.exclusions)
+  const gitBaseline = parseGitBaseline(record.gitBaseline)
   return {
     root: typeof record.root === 'string' ? record.root : '',
     empty: record.empty === true,
@@ -877,7 +1017,23 @@ function parseManifest(value: unknown): SnapshotManifest {
     ...(Array.isArray(record.gitIgnored) ? { gitIgnored: record.gitIgnored } : {}),
     ...(Array.isArray(record.gitProtected) ? { gitProtected: record.gitProtected } : {}),
     ...(Array.isArray(record.gitOpenDirs) ? { gitOpenDirs: record.gitOpenDirs } : {}),
+    ...(gitBaseline ? { gitBaseline } : {}),
   }
+}
+
+function parseGitBaseline(value: unknown): GitBaseline | undefined {
+  if (value === undefined) return undefined
+  if (!value || typeof value !== 'object') throw new SnapshotError('invalid Git baseline')
+  const { commonDir, head, status, ref, objects } = value as Partial<GitBaseline>
+  if (typeof commonDir !== 'string' || !path.isAbsolute(commonDir) ||
+    typeof head !== 'string' || !GIT_OID.test(head) ||
+    typeof status !== 'string' || (status !== '' && !status.endsWith('\0')) ||
+    typeof ref !== 'string' || !GIT_BASELINE_REF.test(ref) ||
+    !objects || typeof objects !== 'object' || Array.isArray(objects) ||
+    !Object.values(objects).every(oid => typeof oid === 'string' && GIT_OID.test(oid) && oid.length === head.length)) {
+    throw new SnapshotError('invalid Git baseline')
+  }
+  return { commonDir, head, status, ref, objects }
 }
 
 function parseExclusions(value: unknown): SnapshotExclusion[] | undefined {

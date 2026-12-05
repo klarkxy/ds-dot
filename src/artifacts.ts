@@ -970,23 +970,24 @@ function linkBody(root: string, target: string, body: Buffer, platform: NodeJS.P
   } catch { return undefined }
 }
 
-function scopeParentClear(root: string, target: string, index: SnapshotGitIndex | undefined, platform: NodeJS.Platform, filter?: SnapshotFilter): boolean {
-  if (!pathIsInside(root, target, platform)) return false
+function scopeParentGap(root: string, target: string, index: SnapshotGitIndex | undefined, platform: NodeJS.Platform, filter?: SnapshotFilter): string | undefined {
+  const refusal = `refusing to cross a link or gitlink at ${target}`
+  if (!pathIsInside(root, target, platform)) return refusal
   const rel = relativePath(root, target)
   let current = root
   for (const component of rel.split('/').slice(0, -1)) {
     current = join(current, component)
     const key = foldRel(relativePath(root, current), platform)
-    if (index?.conflicts.has(key)) return false
+    if (index?.conflicts.has(key)) return refusal
     const stat = lstatSync(current, { throwIfNoEntry: false })
-    if (stat && (!stat.isDirectory() || linkAt(current, platform))) return false
+    if (stat && (!stat.isDirectory() || linkAt(current, platform))) return refusal
     if (stat && index?.gitlinks.has(key)) {
-      if (lstatSync(join(current, '.git'), { throwIfNoEntry: false })) return false
-      const active = activeSnapshotFilter(filter ?? snapshotFilter({ ignored: gitIgnoredPaths(root) }), platform)
-      if (!plainGitlinkDirectory(root, current, platform, active)) return false
+      if (lstatSync(join(current, '.git'), { throwIfNoEntry: false })
+        || !plainGitlinkDirectory(root, current, platform, activeSnapshotFilter(filter ?? snapshotFilter({ ignored: gitIgnoredPaths(root) }), platform))) {
+        return `${refusal}; finish or discard it manually, then dispatch a new task`
+      }
     }
   }
-  return true
 }
 
 function gitlinkLeafPaths(root: string, dir: string, platform: NodeJS.Platform, active: ActiveSnapshotFilter): string[] {
@@ -1130,14 +1131,14 @@ function readLinkBytes(target: string): Buffer | undefined {
 export function readSnapshotNode(root: string, rel: string, node: SnapshotNode, filter?: SnapshotFilter): Uint8Array | undefined {
   const target = join(root, ...rel.split('/'))
   const index = readSnapshotGitIndex(root, process.platform)
-  if (!scopeParentClear(root, target, index, process.platform, filter)) return undefined
+  if (scopeParentGap(root, target, index, process.platform, filter)) return undefined
   const actual = scanNode(root, target, index, linkAt(target), process.platform, filter && activeSnapshotFilter(filter, process.platform))
   return actual && 'node' in actual && actual.node === node ? actual.body : undefined
 }
 
 export function readSnapshotRegular(root: string, rel: string): Buffer | undefined {
   const target = join(root, ...rel.split('/'))
-  if (!scopeParentClear(root, target, undefined, process.platform) || !lstatSync(target, { throwIfNoEntry: false })?.isFile() || linkAt(target)) return undefined
+  if (scopeParentGap(root, target, undefined, process.platform) || !lstatSync(target, { throwIfNoEntry: false })?.isFile() || linkAt(target)) return undefined
   return readFileSync(target, { flag: process.platform === 'win32' ? 'r' : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK })
 }
 
@@ -1146,7 +1147,7 @@ function appendAbsentGitlinks(root: string, scope: string, index: SnapshotGitInd
   for (const { path: rel, oid } of index.gitlinks.values()) {
     const target = join(root, ...rel.split('/'))
     if (!pathIsInside(scope, target, platform) || nodes.has(rel) || ignoredCovers(active, rel, platform)
-      || rel.split('/').some(part => ignoredDirName(part, platform)) || !scopeParentClear(root, target, index, platform, filter)
+      || rel.split('/').some(part => ignoredDirName(part, platform)) || scopeParentGap(root, target, index, platform, filter)
       || lstatSync(target, { throwIfNoEntry: false })) continue
     files.push(rel)
     nodes.set(rel, { node: 'gitlink', body: Buffer.from(oid) })
@@ -1212,7 +1213,8 @@ export function snapshotScopeTarget(root: string, scope: string, platform: NodeJ
  */
 export function scanScope(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, filter?: SnapshotFilter): ScopeScan {
   const index = readSnapshotGitIndex(root, platform)
-  if (!scopeParentClear(root, scope, index, platform, filter)) throw new SnapshotError(`refusing to cross a link or gitlink at ${scope}`)
+  const parentGap = scopeParentGap(root, scope, index, platform, filter)
+  if (parentGap) throw new SnapshotError(parentGap)
   const stat = lstatSync(scope, { throwIfNoEntry: false })
   const linked = !!stat && isLink(scope, platform)
   const source = filter ?? snapshotFilter({ ignored: type === 'directory' || stat?.isDirectory() ? gitIgnoredPaths(root) : [] })
@@ -1319,7 +1321,8 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
     const [stage, symlinks] = await Promise.all([git('ls-files', '--stage', '-z'), git('config', '--bool', 'core.symlinks').then(value => value.toString().trim() !== 'false', () => true)])
     index = snapshotGitIndex(top, stage, symlinks, platform)
   } catch { /* non-Git workspace */ }
-  if (!scopeParentClear(root, scope, index, platform, filter)) throw new SnapshotError(`refusing to cross a link or gitlink at ${scope}`)
+  const parentGap = scopeParentGap(root, scope, index, platform, filter)
+  if (parentGap) throw new SnapshotError(parentGap)
   let scopeStat: Awaited<ReturnType<typeof lstatAsync>> | undefined
   try { scopeStat = await lstatAsync(scope) } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error

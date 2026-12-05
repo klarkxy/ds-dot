@@ -7032,6 +7032,27 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('gives recovery guidance when deleting a scoped file makes its gitlink ancestor opaque', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-gitlink-scoped-deletion-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const oid = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `160000,${oid},module`], repo)
+      mkdirSync(join(repo, 'module'))
+      writeFileSync(join(repo, 'module', 'child.ts'), 'ordinary baseline file')
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Delete file', goal: 'delete child.ts', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      await expect(finishIsolated(h, id, cwd => {
+        const run = h.store.work.listRuns().find(item => item.changeId === id)!
+        expect(readSnapshot(join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)).manifest.saved)
+          .toContainEqual(expect.objectContaining({ path: 'module/child.ts' }))
+        rmSync(join(cwd, 'module', 'child.ts'))
+      }, JSON.stringify([{ path: 'module/child.ts', type: 'file' }])))
+        .rejects.toThrow(/refusing to cross a link or gitlink.*finish or discard it manually, then dispatch a new task/)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('requires finishing or discarding the task when a restored gitlink hides ordinary baseline files', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-baseline-restored-gitlink-')
     const h = setup(undefined, undefined, home, { git: runGit })

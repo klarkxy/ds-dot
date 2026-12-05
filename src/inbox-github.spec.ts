@@ -6,7 +6,9 @@ import { describe, expect, it } from 'vitest'
 import type { InboxEventInput } from './contracts.ts'
 import { PullSchema, buildPullInboxInput } from './github-poll/pull-lifecycle.ts'
 import { CommentSchema, IssueSchema, buildCommentInboxInput, buildIssueInboxInput, commentTriggerId, deterministicKey, issueTriggerId } from './github-poll/triggers.ts'
+import { InboxLedger, memoryInboxTable } from './inbox.ts'
 import { INBOX_PERSIST_ATTEMPTS, installInboxIngress, normalizeGithub, type VerifiedWebhookDelivery, type WebhookRule, type WebhookRuntimeLike } from './inbox-github.ts'
+import { parseInboxRecord } from './storage.ts'
 
 const REPO = { full_name: 'acme/widgets', default_branch: 'main', html_url: 'https://gh/acme/widgets' }
 
@@ -91,10 +93,10 @@ describe('thread normalization across webhook and poll', () => {
     },
   ])('normalizes $name consistently without changing transport identity', ({ name, payload, poll, pollId, expected }) => {
     const hook = normalizeGithub(delivery(name, { repository, sender, ...payload }))!
-    expect(hook).toMatchObject({ ...expected, subject: 'acme/widgets#12', title: 'Ship feature', actor: 'alice' })
+    expect(hook).toMatchObject({ ...expected, subject: 'Acme/Widgets#12', title: 'Ship feature', actor: 'alice' })
     const { receivedAt, deliveryId, originSource, pullRequestState, ...view } = hook
     const { receivedAt: pollAt, deliveryId: pollDeliveryId, originSource: pollOrigin, pullRequestState: pollState, ...pollView } = poll!
-    expect(pollView).toEqual(view)
+    expect(pollView).toEqual({ ...view, subject: 'acme/widgets#12' })
     expect(pullRequestState).toEqual(pollState && { ...pollState, at: receivedAt })
     if (pollState) expect(pollState.at).toBe(now)
     expect({ receivedAt, deliveryId, originSource }).toEqual({ receivedAt: 1700, deliveryId: 'd-1', originSource: 'inbox-github' })
@@ -112,6 +114,21 @@ describe('thread normalization across webhook and poll', () => {
     expect(poll).toMatchObject({ deliveryId: pullId('closed', created_at), pullRequestState: { state: 'closed', at: now } })
     expect(poll).not.toHaveProperty('actor')
     expect(poll).not.toHaveProperty('actorRole')
+  })
+
+  it.each(['inbox-github', 'github-poll'] as const)('coalesces %s with a pending mixed-case repo event from before the upgrade', async originSource => {
+    const repo = 'Owner/Repo'
+    const subject = originSource === 'inbox-github' ? 'Owner/Repo#12' : 'owner/repo#12'
+    const ledger = new InboxLedger(memoryInboxTable(), parseInboxRecord)
+    await ledger.submit({
+      source: 'github', sourceId, deliveryId: 'before-upgrade', receivedAt: 1, originSource,
+      type: 'issues.opened', subject, title: 'Old title', summary: '',
+    }, 1)
+    const update = originSource === 'inbox-github'
+      ? normalizeGithub(delivery('issues', { repository: { full_name: repo }, sender, action: 'reopened', issue }))!
+      : buildIssueInboxInput({ repo, sourceId, now, issue, action: 'reopened' })
+    expect(await ledger.submit(update, 2)).toMatchObject({ result: 'merged' })
+    expect(ledger.list()).toMatchObject([{ subject, deliveryIds: ['before-upgrade', update.deliveryId], count: 2 }])
   })
 })
 

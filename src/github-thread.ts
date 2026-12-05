@@ -1,5 +1,4 @@
 import { GITHUB_AUTHOR_ASSOCIATIONS, type GithubAuthorAssociation, type InboxEventInput, type InboxPullRequestState } from './contracts.ts'
-import { normalizeGithubRepo } from './settings.ts'
 
 export const GITHUB_TITLE_MAX = 200
 export const GITHUB_SUMMARY_MAX = 500
@@ -77,10 +76,9 @@ export function normalizeGithubThread(input: ThreadFields & ThreadEvent): Pick<I
       break
     }
   }
-  const repo = normalizeGithubRepo(input.repo)
   return {
     type,
-    subject: input.number !== undefined ? `${repo}#${input.number}` : repo,
+    subject: input.number !== undefined ? `${input.repo}#${input.number}` : input.repo,
     title: clipText(input.title || fallbackTitle, GITHUB_TITLE_MAX),
     summary: clipText(summary, GITHUB_SUMMARY_MAX),
     ...(input.actor ? { actor: input.actor } : {}),

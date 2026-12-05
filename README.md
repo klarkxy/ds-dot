@@ -49,7 +49,7 @@ pnpm watch
 Run checks before opening a PR:
 
 ```sh
-pnpm typecheck && pnpm test && pnpm run check:docs && pnpm build
+pnpm typecheck && pnpm test && pnpm build
 ```
 
 ## Documentation & License

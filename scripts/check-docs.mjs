@@ -1,14 +1,19 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DATE_RE = /^\d{4}\.\d{2}\.\d{2}$/;
+const POST_FILE_RE = /^posts\/[A-Za-z0-9_-]+\.json$/;
+const RECORDING_FILE_RE = /^recordings\/[A-Za-z0-9_-]+\.json$/;
 const ALLOWED_DOC_FILES = new Set([
   'docs/README.zh-CN.md',
   'docs/README.ja.md',
   'docs/reference.md',
   'docs/images/dot-arrival.png',
+]);
+const ALLOWED_GLOB_FILES = new Set([
+  'locale/*.json',
 ]);
 
 const errors = [];
@@ -40,28 +45,27 @@ function stripCode(md) {
 function extractTargets(md) {
   const cleaned = stripCode(md);
   const targets = [];
-  // Nested image links: [![alt](img)](url)
   for (const m of cleaned.matchAll(/\[!\[[^\]]*\]\(([^)]+)\)\]\(([^)]+)\)/g)) {
     targets.push(m[1], m[2]);
   }
-  // Regular markdown links/images: [text](target) or ![alt](target)
   const withoutNested = cleaned.replace(/\[!\[[^\]]*\]\([^)]+\)\]\([^)]+\)/g, '');
   for (const m of withoutNested.matchAll(/!?\[[^\]]*\]\(([^)]+)\)/g)) {
     targets.push(m[1]);
   }
-  // Reference-style link definitions: [id]: target
-  for (const m of cleaned.matchAll(/^\s*\[[^\]]+\]:\s*(\S+)/gm)) {
+  for (const m of cleaned.matchAll(/^\s*\[[^\]]+\]:\s*(<[^>]+>|\S+)/gm)) {
     targets.push(m[1]);
   }
   return targets;
 }
 
 function normalizeTarget(raw) {
-  let t = raw.trim();
-  if (t.startsWith('<') && t.endsWith('>')) t = t.slice(1, -1).trim();
+  const t = raw.trim();
+  if (t.startsWith('<')) {
+    const closeIdx = t.indexOf('>');
+    if (closeIdx !== -1) return t.slice(1, closeIdx).trim();
+  }
   const spaceIdx = t.search(/\s/);
-  if (spaceIdx !== -1) t = t.slice(0, spaceIdx);
-  return t;
+  return spaceIdx === -1 ? t : t.slice(0, spaceIdx);
 }
 
 function checkLinks(relFile) {
@@ -95,33 +99,38 @@ const catalogPath = join(ROOT, 'docs/content/catalog.jsonl');
 if (!existsSync(catalogPath)) {
   errors.push('Missing docs/content/catalog.jsonl');
 } else {
-  const catalogLines = readFileSync(catalogPath, 'utf8')
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const rawLines = readFileSync(catalogPath, 'utf8').split(/\r?\n/);
   const catalogPosts = new Set();
   const catalogRecordings = new Set();
 
-  for (let i = 0; i < catalogLines.length; i++) {
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i].trim();
+    if (!line) continue;
+    const lineNo = i + 1;
     let entry;
     try {
-      entry = JSON.parse(catalogLines[i]);
+      entry = JSON.parse(line);
     } catch (err) {
-      errors.push(`docs/content/catalog.jsonl:${i + 1}: invalid JSON (${err.message})`);
+      errors.push(`docs/content/catalog.jsonl:${lineNo}: invalid JSON (${err.message})`);
       continue;
     }
     if (!entry || (entry.kind !== 'post' && entry.kind !== 'recording') || typeof entry.file !== 'string') {
-      errors.push(`docs/content/catalog.jsonl:${i + 1}: expected {kind: "post"|"recording", file: string}`);
+      errors.push(`docs/content/catalog.jsonl:${lineNo}: expected {kind: "post"|"recording", file: string}`);
+      continue;
+    }
+    const pattern = entry.kind === 'post' ? POST_FILE_RE : RECORDING_FILE_RE;
+    if (!pattern.test(entry.file)) {
+      errors.push(`docs/content/catalog.jsonl:${lineNo}: unsafe or mismatched file "${entry.file}" for kind "${entry.kind}"`);
       continue;
     }
     const set = entry.kind === 'post' ? catalogPosts : catalogRecordings;
     if (set.has(entry.file)) {
-      errors.push(`docs/content/catalog.jsonl:${i + 1}: duplicate entry "${entry.file}"`);
+      errors.push(`docs/content/catalog.jsonl:${lineNo}: duplicate entry "${entry.file}"`);
     }
     set.add(entry.file);
     const full = join(ROOT, 'docs', entry.file);
     if (!existsSync(full)) {
-      errors.push(`docs/content/catalog.jsonl:${i + 1}: referenced file does not exist: docs/${entry.file}`);
+      errors.push(`docs/content/catalog.jsonl:${lineNo}: referenced file does not exist: docs/${entry.file}`);
     }
   }
 
@@ -172,6 +181,9 @@ if (!existsSync(catalogPath)) {
       } else {
         recordingIds.add(data.id);
       }
+      if (!Number.isInteger(data.pr) || data.pr < 0) {
+        errors.push(`docs/${f}: invalid pr "${data.pr}" (expected non-negative integer)`);
+      }
       if (typeof data.date !== 'string' || !DATE_RE.test(data.date)) {
         errors.push(`docs/${f}: invalid date "${data.date}" (expected YYYY.MM.DD)`);
       }
@@ -192,15 +204,24 @@ if (!existsSync(catalogPath)) {
 
 // 2. Verify package.json files whitelist for docs/ and .agents/
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-const pkgFiles = Array.isArray(pkg.files) ? pkg.files : [];
-for (const entry of pkgFiles) {
-  const norm = String(entry).replace(/^\.\//, '').replace(/\/$/, '');
-  if (norm === '.agents' || norm.startsWith('.agents/')) {
-    errors.push(`package.json files must not include agent files: "${entry}"`);
-  }
-  if (norm === 'docs' || norm.startsWith('docs/')) {
-    if (!ALLOWED_DOC_FILES.has(norm)) {
-      errors.push(`package.json files contains disallowed docs entry: "${entry}"`);
+if (!Array.isArray(pkg.files) || pkg.files.length === 0) {
+  errors.push('package.json must declare a non-empty "files" whitelist array');
+} else {
+  for (const entry of pkg.files) {
+    const raw = String(entry).trim();
+    const norm = raw.replace(/^(?:\.\/|\/)+/, '').replace(/\/+$/, '');
+    if (!norm || norm.startsWith('!')) continue;
+    if (/[*?[\]{}]/.test(norm) && !ALLOWED_GLOB_FILES.has(norm)) {
+      errors.push(`package.json files contains disallowed wildcard entry: "${entry}"`);
+      continue;
+    }
+    if (norm === '.agents' || norm.startsWith('.agents/')) {
+      errors.push(`package.json files must not include agent files: "${entry}"`);
+    }
+    if (norm === 'docs' || norm.startsWith('docs/')) {
+      if (!ALLOWED_DOC_FILES.has(norm)) {
+        errors.push(`package.json files contains disallowed docs entry: "${entry}"`);
+      }
     }
   }
 }
@@ -210,18 +231,20 @@ for (const allowed of ALLOWED_DOC_FILES) {
   }
 }
 
-// 3. Check relative links in key markdown docs
-const docsToCheck = [
+// 3. Check relative links in fixed required docs + existing plan/*.md
+const requiredDocs = [
   'README.md',
   'CONTRIBUTING.md',
   'docs/README.zh-CN.md',
   'docs/README.ja.md',
   'docs/reference.md',
   'docs/releasing.md',
+  'docs/model-arena.md',
   '.agents/skills/ds-dot-blog/SKILL.md',
   '.agents/skills/dsh-web-acceptance/SKILL.md',
   '.agents/skills/dsh-web-acceptance/references/ds-dot-recipes.md',
 ];
+const docsToCheck = [...requiredDocs];
 const planDir = join(ROOT, 'plan');
 if (existsSync(planDir)) {
   for (const name of readdirSync(planDir)) {
@@ -229,7 +252,7 @@ if (existsSync(planDir)) {
   }
 }
 for (const rel of docsToCheck) {
-  if (existsSync(join(ROOT, rel))) checkLinks(rel);
+  checkLinks(rel);
 }
 
 if (errors.length > 0) {

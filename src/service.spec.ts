@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { applyPatch, parsePatch } from 'diff'
 import { describe, expect, it, vi } from 'vitest'
 import type { Timer } from './batcher.ts'
 import type { RawEvent } from './chat.ts'
@@ -6529,11 +6530,11 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.skipIf(process.platform === 'win32')('shows a type-only change when a regular file becomes a symlink', async () => {
+  it.skipIf(process.platform === 'win32').each(['a.ts', 'old target'])('shows a valid diff when a regular file containing %s becomes a symlink', async before => {
     const { repo, home, cleanup } = makeSpecRepo('dot-diff-node-type-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
-      writeFileSync(join(repo, 'alias.ts'), 'a.ts')
+      writeFileSync(join(repo, 'alias.ts'), before)
       await runGit(['add', 'alias.ts'], repo)
       await runGit(['commit', '-m', 'Track the file'], repo)
       const { id } = JSON.parse(await h.service.manageTask({
@@ -6544,20 +6545,32 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         symlinkSync('a.ts', join(cwd, 'alias.ts'))
       })
       const change = h.store.work.change(id)!
-      expect(h.service.readWorkSource(id, 'change', 'alias.ts', {
+      const result = h.service.readWorkSource(id, 'change', 'alias.ts', {
         verificationId: change.closeout!.verificationId, inputRef: change.currentInputRef, inputRevision: change.currentRevision,
-      }, { view: 'diff' })).toMatchObject({ ok: true, body: expect.stringMatching(/^@@ .* @@ .*new mode 120000/m) })
+      }, { view: 'diff' })
+      expect(result).toMatchObject({ ok: true, body: expect.stringContaining('new mode 120000') })
+      if (!result.ok) throw new Error(result.message)
+      const patch = parsePatch(result.body)
+      expect(patch).toHaveLength(1)
+      expect(patch[0]!.hunks).toHaveLength(1)
+      expect(patch[0]!.hunks[0]!.lines.length).toBeGreaterThan(0)
+      expect(applyPatch(before, patch[0]!)).toBe('a.ts')
+      if (before === 'a.ts') expect(result.body).toMatch(/^@@ .* @@ .*new mode 120000/m)
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each([false, true])('checks a pending legacy delivery that omitted an uninitialized gitlink (directory removed: %s)', async removed => {
+  it.each(['present', 'removed', 'sparse'])('checks a pending legacy delivery that omitted an uninitialized gitlink (directory: %s)', async state => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-pending-gitlink-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
       const oid = await runGit(['rev-parse', 'HEAD'], repo)
       await runGit(['update-index', '--add', '--cacheinfo', `160000,${oid},module`], repo)
       await runGit(['commit', '-m', 'Track the gitlink'], repo)
-      mkdirSync(join(repo, 'module'))
+      if (state === 'sparse') {
+        await runGit(['sparse-checkout', 'set', '--no-cone', '/a.ts'], repo)
+        expect(await runGit(['ls-files', '-t', '--', 'module'], repo)).toBe('S module')
+        expect(existsSync(join(repo, 'module'))).toBe(false)
+      } else mkdirSync(join(repo, 'module'))
       const { id } = JSON.parse(await h.service.manageTask({
         action: 'create', title: 'Upgrade', goal: 'edit the file', dir: repo, isolation: 'none', human_review: true,
       })) as { id: string }
@@ -6570,7 +6583,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       vi.spyOn(h.service, 'captureWorkSubject').mockImplementationOnce(async changeId => {
         const subject = await capture(changeId)
         omitModule(subject.artifactRef)
-        if (removed) rmSync(join(repo, 'module'), { recursive: true })
+        if (state === 'removed') rmSync(join(repo, 'module'), { recursive: true })
         return { ...subject, changes: subject.changes.filter(file => file.path !== 'module'), protectedDirty: subject.protectedDirty.filter(path => path !== 'module') }
       })
       const closeout = finishIsolated(h, id, cwd => {
@@ -6578,7 +6591,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         omitModule(run.baselineRefs[0]!.artifactRef)
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       })
-      if (removed) await expect(closeout).rejects.toThrow('live file module is not in the delivery')
+      if (state === 'removed') await expect(closeout).rejects.toThrow('live file module is not in the delivery')
       else await closeout
     } finally { await h.service.dispose(); cleanup() }
   })

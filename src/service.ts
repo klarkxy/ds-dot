@@ -5267,7 +5267,7 @@ export class DotService {
     }
     if (left.byteLength > 262_144 || right.byteLength > 262_144) return invalid
     let leftText: string, rightText: string
-    const decoder = new TextDecoder('utf-8', { fatal: true })
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
     try {
       leftText = decoder.decode(left)
       rightText = decoder.decode(right)
@@ -5277,10 +5277,20 @@ export class DotService {
     const patch = createTwoFilesPatch(`a/${named.path}`, `b/${named.path}`, leftText, rightText, undefined, undefined, { context: 3, timeout: 1500 })
     if (patch === undefined) return { ok: false, code: 'invalid', message: `${named.path} has too many changes for a diff; open the full file` }
     const kind = (side: string, node?: SnapshotNode) => node ? `${side} mode ${node === 'symlink' ? '120000' : '160000'}` : `${side} type regular file`
-    const modeChange = named.kind === 'modified' && leftNode !== rightNode
-      ? `@@ -0,0 +0,0 @@ ${kind('old', leftNode)} → ${kind('new', rightNode)}\n`
-      : ''
-    return { ok: true, source: `diff:${named.path}`, body: patch + modeChange }
+    let body = patch
+    if (named.kind === 'modified' && leftNode !== rightNode) {
+      const oldKind = kind('old', leftNode)
+      const newKind = kind('new', rightNode)
+      if (leftText === rightText) {
+        const newline = leftText.indexOf('\n')
+        const line = newline < 0 ? leftText : leftText.slice(0, newline)
+        const ending = newline < 0 ? '\n\\ No newline at end of file\n' : '\n'
+        body += `@@ -1 +1 @@ ${oldKind} → ${newKind}\n-${line}${ending}+${line}${ending}`
+      } else {
+        body = `${oldKind}\n${newKind}\n${patch}`
+      }
+    }
+    return { ok: true, source: `diff:${named.path}`, body }
   }
 
   /** writerPrior re-reads every baseline manifest per file; a subject's baseline set is immutable, so one lookup serves all its files. */

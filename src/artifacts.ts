@@ -970,7 +970,7 @@ function linkBody(root: string, target: string, body: Buffer, platform: NodeJS.P
   } catch { return undefined }
 }
 
-function scopeParentClear(root: string, target: string, index: SnapshotGitIndex | undefined, platform: NodeJS.Platform): boolean {
+function scopeParentClear(root: string, target: string, index: SnapshotGitIndex | undefined, platform: NodeJS.Platform, filter?: SnapshotFilter): boolean {
   if (!pathIsInside(root, target, platform)) return false
   const rel = relativePath(root, target)
   let current = root
@@ -980,7 +980,11 @@ function scopeParentClear(root: string, target: string, index: SnapshotGitIndex 
     if (index?.conflicts.has(key)) return false
     const stat = lstatSync(current, { throwIfNoEntry: false })
     if (stat && (!stat.isDirectory() || linkAt(current, platform))) return false
-    if (stat && index?.gitlinks.has(key) && existsSync(join(current, '.git'))) return false
+    if (stat && index?.gitlinks.has(key)) {
+      if (lstatSync(join(current, '.git'), { throwIfNoEntry: false })) return false
+      const active = activeSnapshotFilter(filter ?? snapshotFilter({ ignored: gitIgnoredPaths(root) }), platform)
+      if (!plainGitlinkDirectory(root, current, platform, active)) return false
+    }
   }
   return true
 }
@@ -1051,7 +1055,7 @@ async function plainGitlinkDirectoryAsync(root: string, target: string, platform
 }
 
 function gitlinkBody(root: string, target: string, indexOid: string, platform: NodeJS.Platform, active: ActiveSnapshotFilter): Buffer | undefined {
-  if (!existsSync(join(target, '.git'))) return plainGitlinkDirectory(root, target, platform, active) ? undefined : Buffer.from(indexOid)
+  if (!lstatSync(join(target, '.git'), { throwIfNoEntry: false })) return plainGitlinkDirectory(root, target, platform, active) ? undefined : Buffer.from(indexOid)
   const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', ...args], { ...gitOptions, cwd: target, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()
   try {
     if (git('rev-parse', '--show-prefix') === '') {
@@ -1126,7 +1130,7 @@ function readLinkBytes(target: string): Buffer | undefined {
 export function readSnapshotNode(root: string, rel: string, node: SnapshotNode, filter?: SnapshotFilter): Uint8Array | undefined {
   const target = join(root, ...rel.split('/'))
   const index = readSnapshotGitIndex(root, process.platform)
-  if (!scopeParentClear(root, target, index, process.platform)) return undefined
+  if (!scopeParentClear(root, target, index, process.platform, filter)) return undefined
   const actual = scanNode(root, target, index, linkAt(target), process.platform, filter && activeSnapshotFilter(filter, process.platform))
   return actual && 'node' in actual && actual.node === node ? actual.body : undefined
 }
@@ -1137,12 +1141,12 @@ export function readSnapshotRegular(root: string, rel: string): Buffer | undefin
   return readFileSync(target, { flag: process.platform === 'win32' ? 'r' : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK })
 }
 
-function appendAbsentGitlinks(root: string, scope: string, index: SnapshotGitIndex | undefined, platform: NodeJS.Platform, active: ActiveSnapshotFilter, files: string[], nodes: Map<string, SnapshotNodeBody>): void {
+function appendAbsentGitlinks(root: string, scope: string, index: SnapshotGitIndex | undefined, platform: NodeJS.Platform, active: ActiveSnapshotFilter, files: string[], nodes: Map<string, SnapshotNodeBody>, filter: SnapshotFilter): void {
   if (!index) return
   for (const { path: rel, oid } of index.gitlinks.values()) {
     const target = join(root, ...rel.split('/'))
     if (!pathIsInside(scope, target, platform) || nodes.has(rel) || ignoredCovers(active, rel, platform)
-      || rel.split('/').some(part => ignoredDirName(part, platform)) || !scopeParentClear(root, target, index, platform)
+      || rel.split('/').some(part => ignoredDirName(part, platform)) || !scopeParentClear(root, target, index, platform, filter)
       || lstatSync(target, { throwIfNoEntry: false })) continue
     files.push(rel)
     nodes.set(rel, { node: 'gitlink', body: Buffer.from(oid) })
@@ -1208,7 +1212,7 @@ export function snapshotScopeTarget(root: string, scope: string, platform: NodeJ
  */
 export function scanScope(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, filter?: SnapshotFilter): ScopeScan {
   const index = readSnapshotGitIndex(root, platform)
-  if (!scopeParentClear(root, scope, index, platform)) throw new SnapshotError(`refusing to cross a link or gitlink at ${scope}`)
+  if (!scopeParentClear(root, scope, index, platform, filter)) throw new SnapshotError(`refusing to cross a link or gitlink at ${scope}`)
   const stat = lstatSync(scope, { throwIfNoEntry: false })
   const linked = !!stat && isLink(scope, platform)
   const source = filter ?? snapshotFilter({ ignored: type === 'directory' || stat?.isDirectory() ? gitIgnoredPaths(root) : [] })
@@ -1278,7 +1282,7 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
     }
   }
   if (stat) walk(scope)
-  appendAbsentGitlinks(root, scope, index, platform, active, files, nodes)
+  appendAbsentGitlinks(root, scope, index, platform, active, files, nodes, source)
   appendUnmergedLinks(root, scope, index, platform, exclusions)
   return { files, ...(nodes.size ? { nodes } : {}), exclusions, gitIgnored: source.ignored, gitProtected: source.protected, gitOpenDirs: source.openDirs }
 }
@@ -1315,7 +1319,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
     const [stage, symlinks] = await Promise.all([git('ls-files', '--stage', '-z'), git('config', '--bool', 'core.symlinks').then(value => value.toString().trim() !== 'false', () => true)])
     index = snapshotGitIndex(top, stage, symlinks, platform)
   } catch { /* non-Git workspace */ }
-  if (!scopeParentClear(root, scope, index, platform)) throw new SnapshotError(`refusing to cross a link or gitlink at ${scope}`)
+  if (!scopeParentClear(root, scope, index, platform, filter)) throw new SnapshotError(`refusing to cross a link or gitlink at ${scope}`)
   let scopeStat: Awaited<ReturnType<typeof lstatAsync>> | undefined
   try { scopeStat = await lstatAsync(scope) } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
@@ -1389,7 +1393,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
     }
   }
   if (scopeStat) await walk(scope)
-  appendAbsentGitlinks(root, scope, index, platform, active, files, nodes)
+  appendAbsentGitlinks(root, scope, index, platform, active, files, nodes, source)
   appendUnmergedLinks(root, scope, index, platform, exclusions)
   return { files, ...(nodes.size ? { nodes } : {}), exclusions, gitIgnored: source.ignored, gitProtected: source.protected, gitOpenDirs: source.openDirs }
 }

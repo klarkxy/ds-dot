@@ -143,6 +143,9 @@ it.skipIf(!gitAvailable)('retains the indexed gitlink when an uninitialized dire
       expect(scan.files).toEqual(['module'])
       expect(scan.nodes?.get('module')).toEqual({ node: 'gitlink', body: Buffer.from(oid) })
     }
+    const child = join(root, 'module', 'nested', 'noise.log')
+    expect(() => scanScope(root, child, 'file')).toThrow(/refusing to cross a link or gitlink/)
+    await expect(scanScopeAsync(root, child, 'file')).rejects.toThrow(/refusing to cross a link or gitlink/)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 

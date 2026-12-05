@@ -631,6 +631,9 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : 'scope could not be read' }
     }
+    const conflict = live.exclusions.find(item => isUnmergedLinkReason(item.reason))
+      ?? manifest.exclusions?.find(item => isUnmergedLinkReason(item.reason) && scopeMentions(absolute, liveRoot, item.path, platform))
+    if (conflict) return { ok: false, reason: `${conflict.reason} at ${conflict.path}; resolve the Git conflict before capturing a baseline` }
     for (const rel of live.files) {
       if (manifest.deleted.some(item => sameRel(item, rel, platform))) return { ok: false, reason: `deleted path still exists: ${rel}` }
       const saved = manifest.saved.find(item => sameRel(item.path, rel, platform))

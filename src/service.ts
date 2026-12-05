@@ -5016,6 +5016,8 @@ export class DotService {
       try { captured = await captureScopeAsync(root, absolute, scope.type, process.platform, undefined, filter) } catch (error) {
         throw new DotError('dot/invalid', error instanceof Error ? error.message : 'scope could not be read')
       }
+      const conflict = captured.exclusions.find(item => isUnmergedLinkReason(item.reason))
+      if (conflict) throw new DotError('dot/invalid', `${conflict.reason} at ${conflict.path}; resolve the Git conflict before capturing a baseline`)
       for (const file of captured.files) {
         const key = foldRel(file.path)
         if (seen.has(key)) continue

@@ -6482,6 +6482,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const subject = await h.service.captureWorkSubject(change.id)
       expect(subject.changes).toContainEqual({ path: 'leaf', kind: 'deleted' })
       await runGit(['update-index', '--index-info'], repo, { input: Buffer.from(`${mode} ${oid} 2\tleaf\n`) })
+      await expect(h.service.captureWorkBaseline(reserved.run.id)).rejects.toThrow(`unmerged ${kind} at leaf`)
       await expect(h.service.captureWorkSubject(change.id)).rejects.toThrow(/unmerged .* at leaf/)
       expect(subjectMaterial(subject, subject.baselineRefs, h.store.work.listRuns(), [], {
         read: ref => readSnapshot(join(home, 'artifacts', ref)).manifest,

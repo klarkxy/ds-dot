@@ -33,6 +33,8 @@ Git baselines keep the starting commit and Git status. They reuse committed obje
 
 In Git workspaces, workspace and directory snapshots record relative symlinks that stay within the repository. The diff shows the link's target, not the target file's contents. To work on a symlink, scope its parent directory instead of naming the link itself as an explicit write scope. Links that cross the repository boundary or point at credential paths are not followed or delivered. Submodules are recorded as Git links: the diff shows the commit ID, not files or uncommitted changes inside the submodule. Acceptance records that pointer in the task commit; integration does not initialize or update submodule checkouts. A lagging submodule does not block an unrelated delivery. If the delivery touches that submodule, preserve any local changes and sync its checkout before retrying.
 
+Resolve any Git conflict involving a symlink or submodule inside the write scope before taking or confirming a baseline.
+
 When a human session is running in the target directory, a fresh writer dispatch uses a separate Git worktree and Dorothy reports where it ran. The worktree starts from committed files; it does not bring over the human's local edits. An existing task with run history is not moved: Dorothy can use a separate isolated task for remaining work. If the repository cannot create a worktree, she asks rather than writing into the shared checkout.
 
 A revision can have at most three failed rounds before further work and rework dispatches on it are refused. Dorothy tries a new approach on a new revision without a question. If a second revision of the same work order and goal also reaches three failures, she asks with a recommended next step. Read-only review remains available.

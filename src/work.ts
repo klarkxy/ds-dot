@@ -715,7 +715,7 @@ export function occupantsConflict(left: Occupant, right: Occupant, platform: Nod
     const holder = leftExclusive ? left : right
     const other = leftExclusive ? right : left
     if (!holder.workspaceRoot) return true
-    return scopePaths(other.writeScope, other.cwd, platform).some(item => relativePhysicalPath(holder.workspaceRoot, item, platform) !== undefined)
+    return scopePaths(other.writeScope, other.cwd, platform).some(item => rootsOverlap(holder.workspaceRoot, item, platform))
   }
   const leftPaths = scopePaths(left.writeScope, left.cwd, platform)
   const rightPaths = scopePaths(right.writeScope, right.cwd, platform)

@@ -109,6 +109,23 @@ describe('work records', () => {
     expect(unknown.ok).toBe(false)
   })
 
+  it('blocks a subdirectory review when a writer reserves the enclosing directory', async () => {
+    const { book } = openBook()
+    const root = 'H:\\project'
+    const subdir = root + '\\src'
+    const writer = await book.createChange({ title: 'Writer', cwd: root, goal: 'write' })
+    const reviewer = await book.createChange({ title: 'Reviewer', cwd: subdir, goal: 'review' })
+    const held = await book.reserveRun({
+      changeId: writer.id, root: { workspaceRoot: root },
+      writeScope: { kind: 'paths', paths: [{ path: root, type: 'directory' }] },
+    })
+    if (!held.ok) throw new Error(held.message)
+    expect(await book.reserveRun({
+      changeId: reviewer.id, kind: 'review', root: { workspaceRoot: subdir },
+      writeScope: { kind: 'workspace-exclusive' },
+    })).toMatchObject({ ok: false, code: 'conflict', blockers: [held.run.id] })
+  })
+
   it('counts reserved runs against the quota and does not reopen a finished one', async () => {
     const { book } = openBook()
     const change = await book.createChange({ title: 'A', cwd: 'H:\\proj', goal: 'a', maxConcurrentRuns: 1, at: 1 })

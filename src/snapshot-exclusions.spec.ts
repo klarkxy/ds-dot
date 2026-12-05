@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
-  captureScope, captureScopeAsync, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync,
+  baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync,
   saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES, unchangedLegacyGitlink,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
@@ -68,6 +68,28 @@ it.skipIf(!gitAvailable)('verifies an omitted legacy gitlink through a checkout 
     rmSync(home, { recursive: true, force: true })
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+it.skipIf(!gitAvailable)('reconfirms legacy snapshot leaves against the same workspace', async () => {
+  const root = initGitRepo()
+  const home = tmp('dot-excl-reconfirm-')
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const head = git('rev-parse', 'HEAD')
+    git('config', 'core.symlinks', 'false')
+    writeFileSync(join(root, 'alias'), 'target')
+    const blob = git('hash-object', '-w', 'alias')
+    git('update-index', '--add', '--cacheinfo', `120000,${blob},alias`)
+    git('update-index', '--add', '--cacheinfo', `160000,${head},module`)
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Track leaves')
+    mkdirSync(join(root, 'module'))
+    const manifest = await saveStreamingSnapshot(join(home, 'artifacts', 'base-1'), [], undefined, {
+      root, exclusions: [{ path: 'alias', reason: 'symlink:target' }],
+    }, true)
+    const run = { cwd: root, workspaceRoot: root, writeScope: { kind: 'workspace-exclusive' as const } }
+    expect(baselineCaptures(run, manifest)).toEqual({ ok: true })
+  } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
 })
 
 it.skipIf(!gitAvailable)('reads the initialized gitlink HEAD asynchronously during snapshot scans', async () => {

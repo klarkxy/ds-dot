@@ -624,15 +624,19 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
     if (!pathIsInside(expected, canonicalPath(absolute, platform), platform)) return { ok: false, reason: `scope ${scope.path} is outside ${run.workspaceRoot}` }
     let live: ScopeScan
     try {
-      live = scanScope(manifest.root, absolute, scope.type, platform, snapshotFilter({ ignored: manifest.gitIgnored, protected: manifest.gitProtected, openDirs: manifest.gitOpenDirs }))
+      live = scanScope(manifest.root, absolute, scope.type, platform, snapshotFilter({
+        ignored: manifest.gitIgnored, protected: manifest.gitProtected, openDirs: manifest.gitOpenDirs,
+        legacyLinks: manifest.exclusions?.filter(item => isLinkReason(item.reason)),
+      }))
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : 'scope could not be read' }
     }
     for (const rel of live.files) {
       if (manifest.deleted.some(item => sameRel(item, rel, platform))) return { ok: false, reason: `deleted path still exists: ${rel}` }
       const saved = manifest.saved.find(item => sameRel(item.path, rel, platform))
-      if (!saved) return { ok: false, reason: `omitted ${rel}` }
       const node = live.nodes?.get(rel)
+      if (!saved && platform === process.platform && node?.node === 'gitlink' && unchangedLegacyGitlink(manifest, manifest.root, rel)) continue
+      if (!saved) return { ok: false, reason: `omitted ${rel}` }
       if (node?.node !== saved.node) return { ok: false, reason: `content mismatch ${rel}` }
       const body = node?.body ?? readSnapshotRegular(manifest.root, rel)
       if (!body || snapshotDigest(body, saved.node) !== saved.sha256 || body.byteLength !== saved.bytes) return { ok: false, reason: `content mismatch ${rel}` }

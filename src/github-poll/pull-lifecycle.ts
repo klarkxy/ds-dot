@@ -49,7 +49,7 @@ export function buildPullInboxInput(params: {
     kind: 'pull', action: eventAction, repo, number: params.pr.number, title: params.pr.title, body: params.pr.body,
     actor: params.action === 'closed' ? (merged ? params.pr.merged_by?.login : undefined) : params.pr.user.login,
     association: params.action === 'closed' ? undefined : params.pr.author_association,
-    url: params.pr.html_url, headSha: params.pr.head.sha, baseRef: params.pr.base?.ref,
+    url: params.pr.html_url || undefined, headSha: params.pr.head.sha, baseRef: params.pr.base?.ref,
     headRef: params.pr.head.ref, headRepo: params.pr.head.repo?.full_name,
   }), {
     source: 'github',

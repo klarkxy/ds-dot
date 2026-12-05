@@ -154,6 +154,10 @@ describe('thread normalization across webhook and poll', () => {
     expect(await ledger.submit(update, 2)).toMatchObject({ result: 'merged' })
     expect(ledger.list()).toMatchObject([{ subject, deliveryIds: ['before-upgrade', update.deliveryId], count: 2 }])
   })
+
+  it('omits the URL of a polled pull request when it is empty', () => {
+    expect(buildPullInboxInput({ ...settings, action: 'opened', pr: { ...pr, html_url: '' } })).not.toHaveProperty('url')
+  })
 })
 
 describe('normalizeGithub', () => {

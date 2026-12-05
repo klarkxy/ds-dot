@@ -647,7 +647,8 @@ describe('GitHub CI delivery', () => {
           expect(row!.summary).toContain(`Read ${pointer} for every check.`)
         } else {
           expect(row).not.toHaveProperty('url')
-          expect(row!.summary).not.toContain('for every check.')
+          if (i === 0) expect(row!.summary).toContain(`Read gh api repos/${repo}/commits/base-sha/check-runs for every check.`)
+          else expect(row!.summary).not.toContain('for every check.')
         }
       }
       for (const [i, link] of links.entries()) {

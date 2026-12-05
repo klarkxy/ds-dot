@@ -1166,7 +1166,7 @@ export class GithubPoller {
     if (nowFailures.length === 0) return 0
 
     const repoUrl = info.html_url?.trim()
-    const summary = ciSummary(snapshot, `${repo}@${branch}`, repoUrl ? `gh api repos/${repo}/commits/${commit.sha}/check-runs` : undefined)
+    const summary = ciSummary(snapshot, `${repo}@${branch}`, `gh api repos/${repo}/commits/${commit.sha}/check-runs`)
     const outcome = await this.deps.adapter.receive(buildPollCiInput({
       repo,
       sourceId,

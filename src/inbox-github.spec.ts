@@ -341,6 +341,25 @@ describe('normalizeGithub', () => {
     expect(event).toMatchObject({ type: 'deployment.created', subject: 'acme/widgets', title: 'acme/widgets' })
   })
 
+  it('finalizes published releases and new discussion comments without changing their subjects', () => {
+    const repository = { full_name: 'Owner/Repo' }
+    const sender = { login: 'alice' }
+    const release = { tag_name: 'v2@beta', name: 'Beta\n release', body: 'New\n features', html_url: 'https://gh/release/2' }
+    expect(normalizeGithub(delivery('release', { action: 'published', repository, sender, release }))).toMatchObject({
+      type: 'release.published', subject: 'Owner/Repo:release:v2@beta', actor: 'alice',
+      title: 'Beta release', summary: 'New features', url: release.html_url,
+      deliveryId: 'd-1', receivedAt: 1700, originSource: 'inbox-github',
+    })
+    expect(normalizeGithub(delivery('release', { action: 'edited', repository, sender, release }))).toBeUndefined()
+    const discussion = { number: 2, title: 'A\n question' }
+    const comment = { user: { login: 'bob' }, author_association: ' member ', body: 'My\n answer', html_url: 'https://gh/discussion/2#comment' }
+    expect(normalizeGithub(delivery('discussion_comment', { action: 'created', repository, sender, discussion, comment }))).toMatchObject({
+      type: 'discussion_comment.created', subject: 'Owner/Repo:discussion#2', actor: 'bob', actorRole: 'MEMBER',
+      title: 'A question', summary: 'My answer', url: comment.html_url,
+    })
+    expect(normalizeGithub(delivery('discussion_comment', { action: 'edited', repository, sender, discussion, comment }))).toBeUndefined()
+  })
+
   it('drops deliveries without a repository', () => {
     expect(normalizeGithub(delivery('pull_request', { action: 'opened', pull_request: { number: 1 } }))).toBeUndefined()
     expect(normalizeGithub(delivery('issues', { action: 'opened', issue: { number: 1 }, repository: {} }))).toBeUndefined()

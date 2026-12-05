@@ -11,6 +11,7 @@ import { patchSettings } from '../settings.ts'
 import { DotService } from '../service.ts'
 import { parseInboxRecord, parsePeerDelivery } from '../storage.ts'
 import { DotStore, type DotDomainHandle } from '../store.ts'
+import { prCiTriggerId } from './triggers.ts'
 import {
   CliError,
   GhCli,
@@ -552,6 +553,93 @@ describe('gh transport cache and probe invalidation', () => {
       expect(await h.service.pollGithubNow()).toEqual({ ok: true, events: 0 })
       expect(await h.service.pollGithubNow()).toEqual({ ok: true, events: 0 })
       expect(probeCounts(calls)).toEqual({ version: 2, auth: 2, rateLimit: 2 })
+    } finally {
+      await h.service.dispose()
+      h.cleanup()
+    }
+  })
+})
+
+describe('GitHub CI delivery', () => {
+  it('keeps same-named CI from two forks on an @ branch separate through webhook and poll intake', async () => {
+    const repo = 'acme/widgets'
+    const branch = 'topic@canary'
+    const forks = ['Fork-One/widgets', 'Fork-Two/widgets']
+    let now = 1_700_000_000_000
+    let failing = false
+    const h = makeHarness(async (_bin, args) => {
+      const path = args[1]
+      let body: unknown
+      if (args[0] === '--version') return { stdout: 'gh version 2.102.0\n', stderr: '' }
+      if (args[0] === 'auth') return { stdout: authSuccessStdout(), stderr: '' }
+      if (path === 'rate_limit') body = { resources: { core: { limit: 5000, remaining: 5000 } } }
+      else if (path === `repos/${repo}`) body = { default_branch: branch, html_url: `https://github.com/${repo}` }
+      else if (path === `repos/${repo}/commits/${encodeURIComponent(branch)}`) body = { sha: 'base-sha' }
+      else if (path === `repos/${repo}/pulls/1` || path === `repos/${repo}/pulls/2`) {
+        const number = Number(path.at(-1))
+        body = {
+          number, state: 'open', html_url: `https://github.com/${repo}/pull/${number}`,
+          user: { login: 'alice' }, head: { ref: branch, sha: `fork-${number}-sha`, repo: { full_name: forks[number - 1] } },
+        }
+      } else if (path?.includes('/check-runs?')) {
+        body = { check_runs: [{ name: 'build', status: 'completed', conclusion: failing ? 'failure' : 'success' }] }
+      } else if (path?.includes('/statuses?')) body = []
+      else throw new Error(`Unexpected GitHub request: ${args.join(' ')}`)
+      return { stdout: JSON.stringify(body), stderr: '' }
+    }, () => now)
+    try {
+      const links = await Promise.all(forks.map(async (fork, i) => {
+        const change = await h.store.work.createChange({ title: fork, cwd: h.home, goal: fork, requirements: [], at: now })
+        return { ...makeTaskLink(change.id, { repo, number: i + 1, branch, targetKind: 'pr' }, 'dot', now), headRepo: fork.toLowerCase() }
+      }))
+      const suffixLink = makeTaskLink(links[0].changeId, { repo, branch: 'canary' }, 'dot', now)
+      for (const link of [...links, suffixLink]) await h.store.putLink(link)
+      const workflow = (i: number, conclusion: string) => normalizeGithub({
+        kind: 'github', source: 'primary-github', deliveryId: `hook-${i}-${conclusion}`, receivedAt: now,
+        event: { name: 'workflow_run', payload: {
+          action: 'completed', repository: { full_name: repo }, sender: { login: 'alice' },
+          workflow_run: {
+            name: 'build@v2', head_branch: branch, head_repository: { full_name: forks[i] }, conclusion,
+            html_url: `https://github.com/${repo}/actions/runs/${i}`,
+          },
+        } },
+      })
+      expect(workflow(0, 'success')).toBeUndefined()
+      for (const [i, link] of links.entries()) {
+        expect(await h.service.submitInbox(workflow(i, 'failure')!)).toBe('stored')
+        expect(h.store.links.find(l => l.id === link.id)?.lastEvent?.url).toBe(`https://github.com/${repo}/actions/runs/${i}`)
+      }
+      expect(h.inbox.list()).toHaveLength(2)
+      expect(h.inbox.list().every(row => row.subject === `${repo}:workflow:build@v2@${branch}`)).toBe(true)
+      expect(h.store.links.find(l => l.id === links[0].id)?.lastEvent?.url).toBe(`https://github.com/${repo}/actions/runs/0`)
+
+      await h.store.setSettings(patchSettings(DEFAULT_SETTINGS, {
+        githubPoll: { enabled: true, repos: [repo], streams: { issues: false, pulls: false, comments: false, ci: true } },
+      }))
+      now += 10_000
+      await expect(h.service.pollGithubNow()).resolves.toEqual({ ok: true, events: 0 })
+      failing = true
+      now += 10_000
+      await expect(h.service.pollGithubNow()).resolves.toEqual({ ok: true, events: 3 })
+      const ids = [branchCiTriggerId(repo, branch, 2), ...links.map((_, i) => prCiTriggerId(repo, i + 1, 2))]
+      const rows = h.inbox.list().filter(row => row.originSource === 'github-poll')
+      expect(rows).toHaveLength(3)
+      for (const [i, headRepo] of [repo, ...links.map(link => link.headRepo)].entries()) {
+        expect(rows.find(row => row.headRepo === headRepo)).toMatchObject({
+          type: 'check_suite.completed', subject: `${repo}:checks:ci@${branch}`, headRef: branch,
+          deliveryIds: [ids[i]], receivedAt: now,
+        })
+      }
+      for (const [i, link] of links.entries()) {
+        expect(h.store.links.find(l => l.id === link.id)?.lastEvent?.url).toBe(`https://github.com/${repo}/pull/${i + 1}/checks`)
+        expect(h.service.githubPollCursorStore.getPrCiBaseline(repo, i + 1)).toMatchObject({ revision: 2, updatedAt: now })
+      }
+      expect(h.store.links.find(l => l.id === suffixLink.id)?.lastEvent).toBeUndefined()
+      expect(h.service.githubPollCursorStore.getCiBaseline(repo)).toMatchObject({ revision: 2, updatedAt: now })
+      now += 10_000
+      await expect(h.service.pollGithubNow()).resolves.toEqual({ ok: true, events: 0 })
+      expect(h.service.githubPollCursorStore.getCiBaseline(repo)?.revision).toBe(2)
+      expect(h.inbox.list()).toHaveLength(5)
     } finally {
       await h.service.dispose()
       h.cleanup()

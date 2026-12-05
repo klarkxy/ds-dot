@@ -257,10 +257,6 @@ describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan
       let reused = false
       removeMock.withImplementation((path, options) => {
         if (typeof path === 'string' && basename(path) === hash) {
-          const expired = new Date(Date.now() - 60 * 60 * 1000)
-          for (const name of readdirSync(artifacts).filter(name => name.startsWith('.cas-prune-'))) {
-            utimesSync(join(artifacts, name), expired, expired)
-          }
           execFileSync(process.execPath, ['--experimental-transform-types', '--disable-warning=ExperimentalWarning', '--input-type=module', '-e', `
             import { captureScopeAsync, saveSnapshot } from ${JSON.stringify(new URL('./artifacts.ts', import.meta.url).href)}
             const [root, source, reuse] = process.argv.slice(1)
@@ -296,11 +292,19 @@ describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan
       const captured = await saveSnapshot(current, files)
       const shared = captured.saved.find(entry => entry.path === 'shared.txt')!
       const cas = join(home, 'cas-blobs')
+      const staleTemp = join(cas, '.tmp-00000000-0000-4000-a000-000000000000')
+      const newTemp = join(cas, '.tmp-00000000-0000-4000-a000-000000000001')
+      writeFileSync(staleTemp, 'old staging file')
+      writeFileSync(newTemp, 'recent staging file')
+      const staleTime = new Date(Date.now() - 48 * 60 * 60 * 1000)
+      utimesSync(staleTemp, staleTime, staleTime)
       mkdirSync(casOnly)
       writeFileSync(join(cas, shared.sha256), 'shared')
       writeFileSync(join(casOnly, 'manifest.json'), JSON.stringify({ saved: [shared], deleted: [] }))
       expect(pruneSnapshots(home, new Set(['base-local', 'base-cas']))).toBe(1)
       expect(readdirSync(join(cas, 'linked'))).toEqual([])
+      expect(existsSync(staleTemp)).toBe(false)
+      expect(existsSync(newTemp)).toBe(true)
       expect(readSnapshotEntry(legacy, 'local.txt')).toEqual(new TextEncoder().encode('local'))
       expect(readSnapshotEntry(casOnly, 'shared.txt')).toEqual(new TextEncoder().encode('shared'))
     } finally {

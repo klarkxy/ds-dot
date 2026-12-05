@@ -15,6 +15,8 @@ import { absoluteScopePath, canonicalPath, scopeWrites, type WriteScope } from '
 /** Maximum single-file size admitted into a snapshot (64 MiB). */
 export const SNAPSHOT_MAX_FILE_BYTES = 64 * 1024 * 1024
 const BLOB_HASH = /^[a-f0-9]{64}$/
+const ORPHAN_BLOB_TEMP = /^\.tmp-[a-f0-9-]{36}$/
+const ORPHAN_BLOB_TEMP_AGE_MS = 24 * 60 * 60 * 1000
 
 /**
  * Dependency, VCS, and transient build caches skipped during directory walks.
@@ -312,18 +314,29 @@ export function pruneSnapshots(homeDir: string, keepRefs: ReadonlySet<string>): 
       removed += 1
     } catch { /* best-effort GC */ }
   }
-  pruneSharedBlobs(join(homeDir, 'cas-blobs', 'linked'))
+  pruneSharedBlobs(join(homeDir, 'cas-blobs'))
   return removed
 }
 
 function pruneSharedBlobs(cas: string): void {
   if (!existsSync(cas)) return
   try {
+    const cutoff = Date.now() - ORPHAN_BLOB_TEMP_AGE_MS
+    for (const entry of readdirSync(cas, { withFileTypes: true })) {
+      if (!entry.isFile() || !ORPHAN_BLOB_TEMP.test(entry.name)) continue
+      const target = join(cas, entry.name)
+      const info = lstatSync(target, { throwIfNoEntry: false })
+      if (info?.isFile() && info.mtimeMs < cutoff) rmSync(target, { force: true })
+    }
+  } catch { /* best-effort GC */ }
+  const linked = join(cas, 'linked')
+  if (!existsSync(linked)) return
+  try {
     // Snapshots pin the inode before publishing. An unlink racing with a new
     // pin either leaves its inode readable or forces the writer to restage it.
-    for (const entry of readdirSync(cas, { withFileTypes: true })) {
+    for (const entry of readdirSync(linked, { withFileTypes: true })) {
       if (!entry.isFile() || !BLOB_HASH.test(entry.name)) continue
-      const target = join(cas, entry.name)
+      const target = join(linked, entry.name)
       if (lstatSync(target, { throwIfNoEntry: false })?.nlink === 1) rmSync(target, { force: true })
     }
   } catch { /* best-effort GC */ }

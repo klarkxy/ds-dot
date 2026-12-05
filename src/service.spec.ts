@@ -6696,6 +6696,29 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.skipIf(process.platform === 'win32').each([false, true])('checks a new non-Git baseline after git init (symlink: %s)', async link => {
+    const dir = mkdtempSync(join(tmpdir(), 'dot-init-git-'))
+    const home = mkdtempSync(join(tmpdir(), 'dot-init-git-home-'))
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      writeFileSync(join(dir, 'a.ts'), 'base')
+      if (link) symlinkSync('a.ts', join(dir, 'alias.ts'))
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Initialize Git', goal: 'edit', dir, isolation: 'none', human_review: true,
+      })) as { id: string }
+      const closeout = finishIsolated(h, id, cwd => {
+        execFileSync('git', ['init', '-q'], { cwd })
+        writeFileSync(join(cwd, 'a.ts'), 'edited')
+      })
+      if (link) await expect(closeout).rejects.toThrow(/finish or discard it manually, then dispatch a new task/)
+      else await expect(closeout).resolves.toMatch(/^run-/)
+    } finally {
+      await h.service.dispose()
+      rmSync(dir, { recursive: true, force: true })
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it.skipIf(process.platform === 'win32')('closes a pre-upgrade non-Git baseline with an unchanged symlink', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dot-legacy-plain-'))
     const home = mkdtempSync(join(tmpdir(), 'dot-legacy-plain-home-'))

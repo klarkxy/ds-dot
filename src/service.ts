@@ -5037,7 +5037,8 @@ export class DotService {
     const id = this.nextBaselineArtifact(run.id, this.store.work.revision)
     this.pendingArtifacts.add(id)
     try {
-      await saveSnapshot(join(this.options.homeDir, 'artifacts', id), files, attempt?.failOn, { root, empty: files.length === 0, exclusions, gitIgnored: ignored, gitProtected, gitOpenDirs }, true)
+      const nonGit = exclusions.some(item => isLinkReason(item.reason)) && snapshotIndexedLinkPaths(root) === undefined
+      await saveSnapshot(join(this.options.homeDir, 'artifacts', id), files, attempt?.failOn, { root, ...(nonGit ? { nonGit: true } : {}), empty: files.length === 0, exclusions, gitIgnored: ignored, gitProtected, gitOpenDirs }, true)
       return await this.publishWorkBaseline(runId, this.store.work.revision, id)
     } catch (error) {
       if (error instanceof SnapshotSourceError) throw new DotError('dot/invalid', error.message)
@@ -5444,13 +5445,14 @@ export class DotService {
         } catch {
           return `baseline ${ref.artifactRef} is missing or incomplete`
         }
-        if (manifest.recordsGitlinks) return
+        if (manifest.recordsGitlinks && !manifest.nonGit) return
         const indexedLinks = snapshotIndexedLinkPaths(ref.workspaceRoot)
         if (!indexedLinks) return
         const scoped = scopePathMatcher(run.writeScope, ref.workspaceRoot, process.platform, item => absoluteScopePath(ref.workspaceRoot, item.path))
         if (manifest.exclusions?.some(item => isLinkReason(item.reason) && scoped(item.path))
-          || indexedLinks.some(scoped)) {
-          return `this task cannot be closed on its pre-upgrade baseline ${ref.artifactRef}; finish or discard it manually, then dispatch a new task`
+          || (!manifest.recordsGitlinks && indexedLinks.some(scoped))) {
+          const baseline = manifest.recordsGitlinks ? 'non-Git' : 'pre-upgrade'
+          return `this task cannot be closed on its ${baseline} baseline ${ref.artifactRef}; finish or discard it manually, then dispatch a new task`
         }
       },
       body: (workspaceRoot, path, node, filter) => {

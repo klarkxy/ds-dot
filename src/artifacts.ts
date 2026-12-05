@@ -71,6 +71,7 @@ export interface SnapshotExclusion {
 export interface SnapshotManifest {
   readonly root: string
   readonly recordsGitlinks?: true
+  readonly nonGit?: true
   /** True only when the collector scanned the scope and found no files. */
   readonly empty: boolean
   readonly saved: readonly SnapshotEntry[]
@@ -109,6 +110,7 @@ export type SnapshotFile = {
 
 export interface SnapshotCapture {
   readonly root: string
+  readonly nonGit?: true
   readonly empty?: boolean
   readonly exclusions?: readonly SnapshotExclusion[]
   readonly gitIgnored?: readonly string[]
@@ -178,6 +180,7 @@ function snapshotManifest(saved: SnapshotEntry[], deleted: string[], capture?: S
   return {
     root: capture?.root ?? '',
     recordsGitlinks: true,
+    ...(capture?.nonGit ? { nonGit: true } : {}),
     empty: capture?.empty === true,
     saved,
     deleted,
@@ -1411,7 +1414,7 @@ function scopeMentions(scope: string, root: string, entry: string, platform: Nod
 
 function parseManifest(value: unknown): SnapshotManifest {
   if (!value || typeof value !== 'object') throw new SnapshotError('invalid manifest')
-  const record = value as { root?: unknown; recordsGitlinks?: unknown; empty?: unknown; saved?: unknown; deleted?: unknown; exclusions?: unknown; gitIgnored?: unknown; gitProtected?: unknown; gitOpenDirs?: unknown; gitBaseline?: unknown }
+  const record = value as { root?: unknown; recordsGitlinks?: unknown; nonGit?: unknown; empty?: unknown; saved?: unknown; deleted?: unknown; exclusions?: unknown; gitIgnored?: unknown; gitProtected?: unknown; gitOpenDirs?: unknown; gitBaseline?: unknown }
   if (!Array.isArray(record.saved) || !Array.isArray(record.deleted)) throw new SnapshotError('invalid manifest')
   const saved = record.saved.map((entry): SnapshotEntry => {
     if (!entry || typeof entry !== 'object') throw new SnapshotError('invalid manifest')
@@ -1431,6 +1434,7 @@ function parseManifest(value: unknown): SnapshotManifest {
   return {
     root: typeof record.root === 'string' ? record.root : '',
     ...(record.recordsGitlinks === true ? { recordsGitlinks: true } : {}),
+    ...(record.nonGit === true ? { nonGit: true } : {}),
     empty: record.empty === true,
     saved,
     deleted: record.deleted,

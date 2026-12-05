@@ -3874,6 +3874,26 @@ describe('DotService work dispatch', () => {
     } finally { await h.service.dispose(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
   })
 
+  it('captures a default writer baseline when the workspace aliases its parent', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-parent-alias-home-'))
+    const dir = mkdtempSync(join(tmpdir(), 'dot-parent-alias-'))
+    const alias = join(dir, 'Alias')
+    const h = setup(undefined, undefined, home)
+    try {
+      symlinkSync(dir, alias, process.platform === 'win32' ? 'junction' : 'dir')
+      const change = await h.service.createWorkChange({ title: 'Aliased workspace', cwd: alias, goal: 'edit' })
+      const reserved = await h.service.reserveWorkRun({
+        changeId: change.id, root: { workspaceRoot: alias },
+        writeScope: { kind: 'paths', paths: [{ path: alias, type: 'directory' }] },
+      })
+      if (!reserved.ok) throw new Error(reserved.message)
+      expect(await h.service.captureWorkBaseline(reserved.run.id)).toMatchObject({ applied: true })
+      writeFileSync(join(dir, 'result.txt'), 'new')
+      const subject = await h.service.captureWorkSubject(change.id)
+      expect(subject.changes).toEqual([expect.objectContaining({ path: 'result.txt', kind: 'added' })])
+    } finally { await h.service.dispose(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
+  })
+
   it('accepts an unchanged link in a scoped delivery from a workspace alias', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dot-alias-link-home-'))
     const h = setup(undefined, undefined, home)

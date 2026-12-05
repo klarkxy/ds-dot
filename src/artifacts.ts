@@ -834,7 +834,10 @@ export function snapshotScopeTarget(root: string, scope: string, platform: NodeJ
   let cursor = api.resolve(absolute)
   let boundary: string | undefined
   for (;;) {
-    if (samePhysicalPath(root, cursor, platform)) boundary = cursor
+    if (samePhysicalPath(root, cursor, platform)) {
+      boundary = cursor
+      if (canonicalPath(root, platform) === canonicalPath(cursor, platform)) break
+    }
     const parent = api.dirname(cursor)
     if (cursor === parent) break
     cursor = parent

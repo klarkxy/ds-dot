@@ -23,7 +23,7 @@ import { openCompatibleDomain } from '@klarkxy/dsh-plugin-kit/domain'
 import { dotDomain, parseInboxRecord } from './storage.ts'
 import { fenceUntrustedBlock, InboxLedger } from './inbox.ts'
 import { DotStore, type DotDomainHandle } from './store.ts'
-import { TASK_BRANCH_PREFIX, TASK_WORKTREES_DIR, listTaskWorktrees, runGit } from './git-worktree.ts'
+import { TASK_BRANCH_PREFIX, TASK_WORKTREES_DIR, deliveryRef, listTaskWorktrees, runGit } from './git-worktree.ts'
 import { killProcessTree, libHashOf, runSelfBuild, selfUpgradeJournalPath } from './self-root.ts'
 import { canonicalPath, onDiskPath } from './work.ts'
 import { upsertRecipeOutcome } from './recipes.ts'
@@ -6429,7 +6429,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it('integrate merge commits the worktree, merges into the checkout and cleans up', async () => {
+  it('acceptance commits the worktree, and integration merges and cleans up', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-iso-merge-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6439,6 +6439,9 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const early = await h.service.integrateWork(created.id, 'merge')
       expect(early).toMatchObject({ ok: false, code: 'invalid' })
       await finishIsolated(h, created.id, cwd => writeFileSync(join(cwd, 'made.ts'), 'made'))
+      const sha = await runGit(['rev-parse', 'HEAD'], worktree)
+      expect(h.store.work.change(created.id)?.isolation).toMatchObject({ state: 'active', commitSha: sha })
+      expect(existsSync(join(repo, 'made.ts'))).toBe(false)
       const merged = await h.service.integrateWork(created.id, 'merge')
       expect(merged).toMatchObject({ ok: true })
       expect(readFileSync(join(repo, 'made.ts'), 'utf-8')).toBe('made')
@@ -6614,13 +6617,123 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await service.dispose(); await h.service.dispose(); cleanup() }
   })
 
-  it('integrate refuses anything outside the accepted delivery', async () => {
+  it.each([false, true])('merges the accepted delivery without taking or discarding later worktree edits (branch advanced: %s)', async advanced => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-frozen-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Frozen delivery', goal: 'land', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const isolation = h.store.work.change(id)!.isolation!
+      await finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'made.ts'), 'accepted'))
+      if (advanced) {
+        writeFileSync(join(isolation.worktree, 'later-commit.ts'), 'not delivered')
+        await runGit(['add', 'later-commit.ts'], isolation.worktree)
+        await runGit(['commit', '-m', 'after acceptance'], isolation.worktree)
+        expect(await h.service.integrateWork(id, 'keep')).toMatchObject({ ok: false, code: 'failed' })
+      }
+      writeFileSync(join(isolation.worktree, 'made.ts'), 'later edit')
+      writeFileSync(join(isolation.worktree, 'stray.ts'), 'later file')
+      expect(await h.service.integrateWork(id, 'merge')).toMatchObject({ ok: true })
+      expect(readFileSync(join(repo, 'made.ts'), 'utf-8')).toBe('accepted')
+      expect(existsSync(join(repo, 'stray.ts'))).toBe(false)
+      expect(existsSync(join(repo, 'later-commit.ts'))).toBe(false)
+      expect(readFileSync(join(isolation.worktree, 'made.ts'), 'utf-8')).toBe('later edit')
+      expect(readFileSync(join(isolation.worktree, 'stray.ts'), 'utf-8')).toBe('later file')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
+  it.each(['merge', 'keep'] as const)('preserves later edits hidden from Git status on %s', async mode => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-hidden-dirt-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Frozen delivery', goal: 'land', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const { worktree } = h.store.work.change(id)!.isolation!
+      await finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'made.ts'), 'accepted'))
+      await runGit(['update-index', '--assume-unchanged', 'made.ts'], worktree)
+      writeFileSync(join(worktree, 'made.ts'), 'later edit')
+      expect(await runGit(['status', '--porcelain'], worktree)).toBe('')
+      expect(await h.service.integrateWork(id, mode)).toMatchObject({ ok: true })
+      expect(readFileSync(join(worktree, 'made.ts'), 'utf-8')).toBe('later edit')
+      if (mode === 'merge') expect(readFileSync(join(repo, 'made.ts'), 'utf-8')).toBe('accepted')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
+  it('accepts a delivery alongside untracked snapshot-excluded dependencies and caches', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-cache-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Frozen delivery', goal: 'land', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const { worktree } = h.store.work.change(id)!.isolation!
+      await finishIsolated(h, id, cwd => {
+        for (const dir of ['node_modules/pkg', '__pycache__']) {
+          mkdirSync(join(cwd, dir), { recursive: true })
+          writeFileSync(join(cwd, dir, 'generated'), 'cache contents')
+        }
+        writeFileSync(join(cwd, '.DS_Store'), 'local metadata')
+        writeFileSync(join(cwd, 'made.ts'), 'accepted')
+      })
+      const sha = h.store.work.change(id)!.isolation!.commitSha!
+      expect(await runGit(['diff', '--name-only', 'HEAD^', sha], worktree)).toBe('made.ts')
+      expect(await runGit(['status', '--porcelain', '-uall'], worktree)).toContain('?? node_modules/pkg/generated')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
+  it('accepts and merges a delivery replacing a tracked file with a directory', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-file-to-dir-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      writeFileSync(join(repo, 'replace'), 'original')
+      await runGit(['add', 'replace'], repo)
+      await runGit(['commit', '-m', 'add file to replace'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Replace file', goal: 'land', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => {
+        rmSync(join(cwd, 'replace'))
+        mkdirSync(join(cwd, 'replace'))
+        writeFileSync(join(cwd, 'replace', 'child'), 'accepted')
+      })
+      expect(await h.service.integrateWork(id, 'merge')).toMatchObject({ ok: true })
+      expect(readFileSync(join(repo, 'replace', 'child'), 'utf-8')).toBe('accepted')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
+  it('refuses to freeze a sparse checkout omission as a deletion', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-sparse-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      writeFileSync(join(repo, 'omitted.ts'), 'original')
+      await runGit(['add', 'omitted.ts'], repo)
+      await runGit(['commit', '-m', 'add file outside sparse view'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Sparse task', goal: 'land', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const { worktree, baseSha } = h.store.work.change(id)!.isolation!
+      await expect(finishIsolated(h, id, cwd => {
+        execFileSync('git', ['sparse-checkout', 'set', '--no-cone', '/a.ts'], { cwd })
+        expect(existsSync(join(cwd, 'omitted.ts'))).toBe(false)
+        writeFileSync(join(cwd, 'a.ts'), 'accepted')
+      })).rejects.toThrow(/omitted\.ts.*skip-worktree/)
+      expect(h.store.work.change(id)?.closeout).toBeUndefined()
+      expect(await runGit(['rev-parse', 'HEAD'], worktree)).toBe(baseSha)
+      expect(await runGit(['ls-files', '-t', 'omitted.ts'], worktree)).toBe('S omitted.ts')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
+  it('integrate verifies a legacy accepted delivery without a stored commit', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-iso-verify-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
       const created = JSON.parse(await h.service.manageTask({ action: 'create', title: 'Iso', goal: 'land', dir: repo, isolation: 'worktree', human_review: true })) as { id: string }
       const isolation = h.store.work.change(created.id)!.isolation!
       await finishIsolated(h, created.id, cwd => writeFileSync(join(cwd, 'made.ts'), 'made'))
+      await h.store.work.updateIsolation(created.id, { commitSha: undefined })
+      await runGit(['reset', '--mixed', isolation.baseSha], isolation.worktree)
       // A stray file written after acceptance is not part of the delivery.
       writeFileSync(join(isolation.worktree, 'stray.txt'), 'not delivered')
       let refused = await h.service.integrateWork(created.id, 'keep')
@@ -6639,7 +6752,51 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it('integrate refuses when a task commit or merge includes files outside the accepted delivery', async () => {
+  it('retries the same commit after interrupted acceptance and merge writes', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-freeze-retry-')
+    let failing = false
+    const { domain } = memoryDomain({}, { failPut: table => failing && table === 'changes' })
+    const h = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
+    let restarted: ReturnType<typeof setup> | undefined
+    try {
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Frozen delivery', goal: 'land', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const change = h.store.work.change(id)!
+      const isolation = change.isolation!
+      const started = await h.service.manageTask({ action: 'dispatch', task_id: id, message: 'edit', access: 'write' })
+      const runId = /started (run-\d+)/.exec(started)![1]!
+      writeFileSync(join(change.cwd, 'made.ts'), 'accepted')
+      await h.service.manageTask({ action: 'finish', task_id: id, run_id: runId })
+      const args = { action: 'closeout', task_id: id, expected_input_ref: change.currentInputRef, expected_input_revision: change.currentRevision }
+      const pending = await h.service.manageTask({
+        ...args, checks: [{ requirementRef: 'goal', applicability: 'applicable', verdict: 'pass', evidenceRefs: [`run:${runId}`] }],
+      })
+      await h.service.answerWorkReview(/pending (\S+)/.exec(pending)![1]!, true)
+      failing = true
+      await expect(h.service.manageTask(args)).rejects.toThrow(/injected put failure/)
+      const pinned = await runGit(['rev-parse', deliveryRef(isolation.branch)], repo)
+      expect(pinned).not.toBe(isolation.baseSha)
+      expect(h.store.work.change(id)?.closeout).toBeUndefined()
+      await h.service.dispose()
+      failing = false
+      restarted = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
+      await expect(restarted.service.manageTask(args)).resolves.toContain(`accepted ${id}`)
+      expect(restarted.store.work.change(id)?.isolation?.commitSha).toBe(pinned)
+      failing = true
+      await expect(restarted.service.integrateWork(id, 'merge')).rejects.toThrow(/injected put failure/)
+      const merged = await runGit(['rev-parse', 'HEAD'], repo)
+      expect(restarted.store.work.change(id)?.isolation?.state).toBe('active')
+      failing = false
+      await expect(restarted.service.integrateWork(id, 'merge')).resolves.toMatchObject({ ok: true })
+      expect(await runGit(['rev-parse', 'HEAD'], repo)).toBe(merged)
+      expect(restarted.store.work.change(id)?.isolation).toMatchObject({ state: 'merged', commitSha: pinned })
+      expect(existsSync(isolation.worktree)).toBe(false)
+      await expect(runGit(['rev-parse', '--verify', deliveryRef(isolation.branch)], repo)).rejects.toThrow()
+    } finally { await restarted?.service.dispose(); await h.service.dispose(); cleanup() }
+  })
+
+  it('acceptance refuses when a task commit or merge includes files outside the delivery', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-iso-committed-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6672,15 +6829,14 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         checks: [{ requirementRef: 'goal', applicability: 'applicable', verdict: 'pass', evidenceRefs: [`run:${runId}`], note: 'readme updated' }],
       })
       await h.service.answerWorkReview(/pending (\S+)/.exec(asked)![1]!, true)
-      expect(await h.service.manageTask({
+      await expect(h.service.manageTask({
         action: 'closeout', task_id: created.id, expected_input_ref: current.currentInputRef, expected_input_revision: current.currentRevision,
         checks: [{ requirementRef: 'goal', applicability: 'applicable', verdict: 'pass', evidenceRefs: [`run:${runId}`], note: 'readme updated' }],
-      })).toContain('accepted')
+      })).rejects.toThrow(/unexpected committed changes outside the delivery.*pnpm-lock\.yaml/)
 
       for (const mode of ['keep', 'merge'] as const) {
         const refused = await h.service.integrateWork(created.id, mode)
-        expect(refused).toMatchObject({ ok: false, code: 'failed' })
-        expect(refused.ok ? '' : refused.message).toMatch(/unexpected committed changes outside the delivery.*pnpm-lock\.yaml/)
+        expect(refused).toMatchObject({ ok: false, code: 'invalid', message: `${created.id} is not accepted yet` })
       }
       expect(h.store.work.change(created.id)!.isolation!.state).toBe('active')
       expect(readFileSync(join(repo, 'README.md'), 'utf-8')).toBe('old readme')

@@ -4,11 +4,13 @@
  * branch cut from the checkout's current HEAD. The human integrates the
  * delivery from the panel; nothing here touches a checkout dot did not create.
  */
-import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import path, { isAbsolute, join, relative, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
+import { ignoredDirName, ignoredFileName } from './artifacts.ts'
 import { canonicalPath } from './work.ts'
 
 export const TASK_WORKTREES_DIR = 'worktrees'
@@ -18,12 +20,30 @@ export class GitWorktreeError extends HarnessError {
   constructor(message: string) { super(message, 'dot/invalid') }
 }
 
-export type GitRunner = (args: readonly string[], cwd: string, opts?: { readonly timeoutMs?: number; readonly raw?: boolean }) => Promise<string>
+export type GitRunner = (args: readonly string[], cwd: string, opts?: { readonly timeoutMs?: number; readonly raw?: boolean; readonly input?: Uint8Array; readonly stdoutLineMatch?: (line: string) => boolean }) => Promise<string>
 
-/** `git -C <cwd> <args>` with stdout captured; non-zero exits raise a GitWorktreeError carrying stderr. Pass `raw` to keep stdout untrimmed (porcelain rows lead with a space). */
-export const runGit: GitRunner = (args, cwd, opts = {}) =>
+const matchGitOutputLine = (args: readonly string[], cwd: string, match: (line: string) => boolean, timeout: number): Promise<string> =>
   new Promise((resolvePromise, reject) => {
-    execFile('git', ['-C', cwd, ...args], { timeout: opts.timeoutMs ?? 60_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+    const child = spawn('git', ['-C', cwd, ...args], {
+      windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], signal: AbortSignal.timeout(timeout),
+    })
+    let firstMatch = ''
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
+    lines.on('line', line => {
+      if (firstMatch === '' && match(line)) firstMatch = line
+    })
+    lines.once('error', reject)
+    child.once('error', reject)
+    child.once('close', code => {
+      if (code === 0) resolvePromise(firstMatch)
+      else reject(new GitWorktreeError(`git ${args.map(sanitizeRemoteDisplay).join(' ')} failed (exit ${code})`))
+    })
+  })
+
+/** Capture stdout, or stream it to return only the first matching line. Pass `raw` to keep captured stdout untrimmed. */
+export const runGit: GitRunner = (args, cwd, opts = {}) =>
+  opts.stdoutLineMatch !== undefined ? matchGitOutputLine(args, cwd, opts.stdoutLineMatch, opts.timeoutMs ?? 60_000) : new Promise((resolvePromise, reject) => {
+    const child = execFile('git', ['-C', cwd, ...args], { timeout: opts.timeoutMs ?? 60_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) {
         const detail = (typeof stderr === 'string' ? stderr : '').trim() || error.message
         reject(new GitWorktreeError(`git ${args.map(sanitizeRemoteDisplay).join(' ')} failed: ${detail}`))
@@ -31,6 +51,10 @@ export const runGit: GitRunner = (args, cwd, opts = {}) =>
       }
       resolvePromise(opts.raw === true ? stdout : stdout.trim())
     })
+    if (opts.input !== undefined) {
+      child.stdin?.on('error', reject)
+      child.stdin?.end(opts.input)
+    }
   })
 
 export interface TaskWorktree {
@@ -170,15 +194,14 @@ export interface DeliveredFile {
   readonly sha256?: string
 }
 
-const sha256File = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex')
-
 /** Paths a `git status --porcelain -z` stream reports, including both sides of a rename. */
-const porcelainPaths = (status: string): string[] => {
+const porcelainPaths = (status: string, skipUntracked?: (path: string) => boolean): string[] => {
   const fields = status.split('\0').filter(field => field !== '')
   const paths: string[] = []
   for (let index = 0; index < fields.length; index += 1) {
     const field = fields[index]
     const name = field.slice(3)
+    if (field.startsWith('?? ') && skipUntracked?.(name)) continue
     if (name) paths.push(name)
     if (field[0] === 'R' || field[0] === 'C' || field[1] === 'R' || field[1] === 'C') {
       index += 1
@@ -191,10 +214,10 @@ const porcelainPaths = (status: string): string[] => {
 
 const nulPaths = (raw: string): string[] => raw.split('\0').filter(name => name !== '')
 
-const headTreeEntries = async (worktree: string, paths: readonly string[], git: GitRunner): Promise<Map<string, { readonly type: string; readonly oid: string }>> => {
+const treeEntries = async (worktree: string, commit: string, paths: readonly string[], git: GitRunner): Promise<Map<string, { readonly type: string; readonly oid: string }>> => {
   const entries = new Map<string, { readonly type: string; readonly oid: string }>()
   if (paths.length === 0) return entries
-  const output = await git(['--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', ...paths], worktree, { raw: true })
+  const output = await git(['--literal-pathspecs', 'ls-tree', '-z', commit, '--', ...paths], worktree, { raw: true })
   for (const record of nulPaths(output)) {
     const tab = record.indexOf('\t')
     if (tab === -1) continue
@@ -209,9 +232,9 @@ const headTreeEntries = async (worktree: string, paths: readonly string[], git: 
  * Commit exactly the accepted delivery in the worktree — nothing a stray write
  * added afterwards, and no unaccepted commits already landed on the branch.
  * Delivered files must match the acceptance snapshot byte for byte, delivered
- * deletions must be absent, git must report no other modified or untracked
- * path, and when `baseSha` is given `baseSha..HEAD` must contain only delivered
- * paths whose committed blobs match acceptance. Anything else refuses with
+ * deleted files must be gone, git must report no other modified or untracked
+ * path (apart from untracked snapshot exclusions), and when `baseSha` is given
+ * `baseSha..HEAD` must contain only delivered paths whose committed blobs match acceptance. Anything else refuses with
  * `worktree changed since acceptance`, leaving the tree untouched for retry.
  */
 export async function commitDelivery(input: {
@@ -220,7 +243,7 @@ export async function commitDelivery(input: {
   readonly message: string
   readonly baseSha?: string
   readonly branch?: string
-}, git: GitRunner = runGit): Promise<{ readonly ok: true; readonly commitSha?: string } | { readonly ok: false; readonly message: string }> {
+}, git: GitRunner = runGit): Promise<{ readonly ok: true; readonly commitSha: string } | { readonly ok: false; readonly message: string }> {
   const worktree = input.worktree
   if (input.branch !== undefined) {
     const currentBranch = await git(['branch', '--show-current'], worktree)
@@ -229,66 +252,94 @@ export async function commitDelivery(input: {
     }
   }
   const touched = new Set(input.files.map(file => file.path))
+  const expectedOids = new Map<string, string>()
   for (const file of input.files) {
     const target = join(worktree, file.path)
     if (file.kind === 'deleted') {
-      if (existsSync(target)) return { ok: false, message: `worktree changed since acceptance: ${file.path} was restored` }
+      if (existsSync(target) && !lstatSync(target).isDirectory()) {
+        return { ok: false, message: `worktree changed since acceptance: ${file.path} was restored` }
+      }
       continue
     }
     if (!existsSync(target)) return { ok: false, message: `worktree changed since acceptance: ${file.path} is missing` }
-    if (file.sha256 !== undefined && sha256File(target) !== file.sha256) {
+    const bytes = readFileSync(target)
+    if (file.sha256 !== undefined && createHash('sha256').update(bytes).digest('hex') !== file.sha256) {
       return { ok: false, message: `worktree changed since acceptance: ${file.path} was edited` }
     }
+    expectedOids.set(file.path, await git(['hash-object', '--path', file.path, '--stdin'], worktree, { input: bytes }))
   }
   // -uall lists each new file inside an untracked directory instead of just the
   // dir name, so a delivered newdir/a.txt is not read as an extra path.
   const status = await git(['status', '--porcelain', '-z', '--untracked-files=all'], worktree, { raw: true })
-  const extra = porcelainPaths(status).filter(name => !touched.has(name))
+  const extra = porcelainPaths(status, name => {
+    const parts = name.split('/')
+    const file = parts.pop()!
+    return ignoredFileName(file) || parts.some(part => ignoredDirName(part))
+  }).filter(name => !touched.has(name))
   if (extra.length > 0) {
     return { ok: false, message: `worktree changed since acceptance: unexpected changes outside the delivery (${extra.join(', ')})` }
   }
-  const unexpectedCommitted = async (): Promise<string[]> => {
+  const before = await git(['rev-parse', 'HEAD'], worktree)
+  if (input.baseSha && !await git(['merge-base', '--is-ancestor', input.baseSha, before], worktree).then(() => true, () => false)) {
+    return { ok: false, message: 'worktree changed since acceptance: HEAD does not descend from the task base' }
+  }
+  const unexpectedCommitted = async (commit: string): Promise<string[]> => {
     if (!input.baseSha) return []
-    const diff = await git(['diff', '--name-only', '-z', '--no-renames', input.baseSha, 'HEAD'], worktree, { raw: true })
+    const diff = await git(['diff', '--name-only', '-z', '--no-renames', input.baseSha, commit], worktree, { raw: true })
     return nulPaths(diff).filter(name => !touched.has(name))
   }
-  const extraCommittedBefore = await unexpectedCommitted()
+  const extraCommittedBefore = await unexpectedCommitted(before)
   if (extraCommittedBefore.length > 0) {
     return { ok: false, message: `worktree changed since acceptance: unexpected committed changes outside the delivery (${extraCommittedBefore.join(', ')})` }
   }
   const present = input.files.filter(file => file.kind !== 'deleted').map(file => file.path)
   const deleted = input.files.filter(file => file.kind === 'deleted').map(file => file.path)
-  // -f so an ignored-but-delivered file is staged; --cached --ignore-unmatch
-  // stages each delivered removal without touching other index entries.
+  if (deleted.length > 0) {
+    const sparse = await git(['--literal-pathspecs', 'ls-files', '-t', '--', ...deleted], worktree, { stdoutLineMatch: row => row.startsWith('S ') })
+    if (sparse) return { ok: false, message: `worktree changed since acceptance: ${sparse.slice(2)} has skip-worktree set; restore the full checkout before verifying deletions` }
+  }
+  // Remove exact index entries before adding files that may replace them
+  // with directories. -f so an ignored-but-delivered file is staged.
   // --literal-pathspecs keeps names like app/[id]/page.tsx exact, never globs.
+  if (deleted.length > 0) await git(['update-index', '--force-remove', '--', ...deleted], worktree)
   if (present.length > 0) await git(['--literal-pathspecs', 'add', '-f', '--', ...present], worktree)
-  if (deleted.length > 0) await git(['--literal-pathspecs', 'rm', '-q', '--cached', '--ignore-unmatch', '--', ...deleted], worktree)
   const clean = await git(['diff', '--cached', '--quiet'], worktree).then(() => true, () => false)
-  let commitSha: string | undefined
   if (!clean) {
     await git(['commit', '-m', input.message], worktree)
-    commitSha = await git(['rev-parse', 'HEAD'], worktree)
   }
-  const extraCommittedAfter = await unexpectedCommitted()
+  const commitSha = await git(['rev-parse', 'HEAD'], worktree)
+  const extraCommittedAfter = await unexpectedCommitted(commitSha)
   if (extraCommittedAfter.length > 0) {
     return { ok: false, message: `worktree changed since acceptance: unexpected committed changes outside the delivery (${extraCommittedAfter.join(', ')})` }
   }
-  const headEntries = await headTreeEntries(worktree, input.files.map(file => file.path), git)
+  const headEntries = await treeEntries(worktree, commitSha, input.files.map(file => file.path), git)
   for (const file of input.files) {
     const entry = headEntries.get(file.path)
     if (file.kind === 'deleted') {
-      if (entry) return { ok: false, message: `worktree changed since acceptance: ${file.path} is still committed at HEAD` }
+      if (entry && entry.type !== 'tree') return { ok: false, message: `worktree changed since acceptance: ${file.path} is still committed at HEAD` }
       continue
     }
     if (!entry || entry.type !== 'blob') {
       return { ok: false, message: `worktree changed since acceptance: ${file.path} is missing from HEAD` }
     }
-    const expectedOid = await git(['--literal-pathspecs', 'hash-object', '--path', file.path, '--', join(worktree, file.path)], worktree)
-    if (entry.oid !== expectedOid) {
+    if (entry.oid !== expectedOids.get(file.path)) {
       return { ok: false, message: `worktree changed since acceptance: ${file.path} committed content differs from acceptance` }
     }
   }
-  return commitSha !== undefined ? { ok: true, commitSha } : { ok: true }
+  return { ok: true, commitSha }
+}
+
+export const deliveryRef = (branch: string): string => `refs/dot/deliveries/${branch}`
+
+export async function committedDeliveryPaths(repoRoot: string, baseSha: string, commitSha: string, git: GitRunner): Promise<{ deliveredPaths: string[]; addedPaths: string[] }> {
+  const fields = nulPaths(await git(['diff', '--name-status', '-z', '--no-renames', baseSha, commitSha], repoRoot, { raw: true }))
+  const deliveredPaths: string[] = []
+  const addedPaths: string[] = []
+  for (let index = 0; index < fields.length; index += 2) {
+    deliveredPaths.push(fields[index + 1]!)
+    if (fields[index] === 'A') addedPaths.push(fields[index + 1]!)
+  }
+  return { deliveredPaths, addedPaths }
 }
 
 /** True when `ref` (a branch) contains commits the base does not. */
@@ -334,11 +385,15 @@ const operationInProgress = async (repoRoot: string, git: GitRunner): Promise<st
  * overwrite it). A conflict aborts only the merge this call started — the
  * human's own MERGE_HEAD is never touched.
  */
-export async function mergeInto(input: { readonly repoRoot: string; readonly branch: string; readonly deliveredPaths?: readonly string[]; readonly addedPaths?: readonly string[] }, git: GitRunner = runGit): Promise<MergeResult> {
+export async function mergeInto(input: { readonly repoRoot: string; readonly branch: string; readonly commitSha?: string; readonly deliveredPaths?: readonly string[]; readonly addedPaths?: readonly string[] }, git: GitRunner = runGit): Promise<MergeResult> {
   const current = await git(['branch', '--show-current'], input.repoRoot)
   if (!current) return { ok: false, message: `${input.repoRoot} is on a detached HEAD; check out a branch first` }
   const busy = await operationInProgress(input.repoRoot, git)
   if (busy) return { ok: false, message: `${input.repoRoot} has ${busy} in progress; finish or abort it first` }
+  const target = input.commitSha ?? input.branch
+  if (input.commitSha && await git(['merge-base', '--is-ancestor', target, 'HEAD'], input.repoRoot).then(() => true, () => false)) {
+    return { ok: true, mergedInto: current }
+  }
   const status = await git(['status', '--porcelain', '-z', '--untracked-files=all'], input.repoRoot, { raw: true })
   // -z keeps paths verbatim (spaces stay unquoted); a rename/copy entry is
   // `XY <new>` followed by a bare `<old>` field, which also counts as dirty.
@@ -361,13 +416,13 @@ export async function mergeInto(input: { readonly repoRoot: string; readonly bra
     }
   }
   try {
-    await git(['merge', '--no-ff', '--no-edit', input.branch], input.repoRoot)
+    await git(['merge', '--no-ff', '--no-edit', target], input.repoRoot)
   } catch (failure) {
     const conflicts = await git(['diff', '--name-only', '--diff-filter=U'], input.repoRoot).catch(() => '')
     // Abort only when the failed merge is this one — MERGE_HEAD pinned to the
     // task branch tip. Another operation's state is left exactly as found.
     const head = await refAt(input.repoRoot, 'MERGE_HEAD', git)
-    if (head !== '' && head === await refAt(input.repoRoot, input.branch, git)) {
+    if (head !== '' && head === await refAt(input.repoRoot, target, git)) {
       await git(['merge', '--abort'], input.repoRoot).catch(() => undefined)
     }
     return {
@@ -377,6 +432,17 @@ export async function mergeInto(input: { readonly repoRoot: string; readonly bra
     }
   }
   return { ok: true, mergedInto: current }
+}
+
+export async function removeCleanDeliveryWorktree(repoRoot: string, worktree: string, branch: string, commitSha: string, git: GitRunner): Promise<boolean> {
+  try {
+    if (await git(['branch', '--show-current'], worktree) !== branch || await refAt(worktree, 'HEAD', git) !== commitSha) return false
+    const hidden = await git(['ls-files', '-v'], worktree, { stdoutLineMatch: row => /^[a-zS] /.test(row) })
+    if (hidden !== '') return false
+    if (await git(['status', '--porcelain', '--untracked-files=all', '--ignored'], worktree) !== '') return false
+    await git(['worktree', 'remove', worktree], repoRoot)
+    return true
+  } catch { return false }
 }
 
 /**

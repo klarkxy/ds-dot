@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { sha256 } from './artifacts.ts'
 import {
   TASK_BRANCH_PREFIX, TASK_WORKTREES_DIR, commitAll, commitDelivery, createTaskWorktree, GitWorktreeError, hasCommitsBeyond, listTaskWorktrees,
-  mergeInto, removeTaskWorktree, runGit, sanitizeRemoteDisplay, taskWorktreeRoot, type GitRunner,
+  mergeInto, removeCleanDeliveryWorktree, removeTaskWorktree, runGit, sanitizeRemoteDisplay, taskWorktreeRoot, type GitRunner,
 } from './git-worktree.ts'
 
 let gitAvailable = true
@@ -28,6 +28,26 @@ function makeRepo(): { repo: string; home: string; cleanup: () => void } {
 }
 
 describe.skipIf(!gitAvailable)('git worktrees (real git)', { timeout: 30_000 }, () => {
+  it('checks for hidden files without buffering a large tracked-file listing', async () => {
+    const { repo, cleanup } = makeRepo()
+    try {
+      const blob = await runGit(['rev-parse', 'HEAD:a.txt'], repo)
+      const entries = Array.from({ length: 36_000 }, (_, index) =>
+        `100644 ${blob}\t${'a'.repeat(230)}${index}\n`).join('')
+      await runGit(['update-index', '--index-info'], repo, { input: Buffer.from(entries) })
+      // Isolate the index probe from the unrelated checkout and removal operations.
+      const git: GitRunner = async (args, cwd, opts) => {
+        if (args[0] === 'ls-files') return runGit(args, cwd, opts)
+        if (args[0] === 'branch') return 'task'
+        if (args[0] === 'rev-parse') return 'commit'
+        return ''
+      }
+      expect(await removeCleanDeliveryWorktree(repo, repo, 'task', 'commit', git)).toBe(true)
+      await runGit(['update-index', '--assume-unchanged', 'sub/b.txt'], repo)
+      expect(await removeCleanDeliveryWorktree(repo, repo, 'task', 'commit', git)).toBe(false)
+    } finally { cleanup() }
+  })
+
   it('creates a worktree from the repo root with a dot/task-* branch', async () => {
     const { repo, home, cleanup } = makeRepo()
     try {
@@ -186,8 +206,8 @@ describe.skipIf(!gitAvailable)('git worktrees (real git)', { timeout: 30_000 }, 
       const committed = await commitDelivery({ worktree: created.worktree, files, message: 'deliver' })
       expect(committed).toMatchObject({ ok: true })
       expect(await runGit(['ls-tree', '-r', '--name-only', created.branch], repo)).toContain('made.log')
-      // Nothing left to commit: a second call reports a clean tree, no sha.
-      expect(await commitDelivery({ worktree: created.worktree, files, message: 'deliver' })).toEqual({ ok: true })
+      // Nothing left to commit: a second call returns the same verified commit.
+      expect(await commitDelivery({ worktree: created.worktree, files, message: 'deliver' })).toEqual(committed)
     } finally { cleanup() }
   })
 
@@ -255,7 +275,7 @@ describe.skipIf(!gitAvailable)('git worktrees (real git)', { timeout: 30_000 }, 
       await commitAll(okWt.worktree, 'agent committed accepted change')
       const headBefore = await runGit(['rev-parse', 'HEAD'], okWt.worktree)
       const okFiles = [{ path: 'a.txt', kind: 'modified' as const, sha256: sha256(new TextEncoder().encode('accepted')) }]
-      expect(await commitDelivery({ worktree: okWt.worktree, files: okFiles, baseSha: okWt.baseSha, branch: okWt.branch, message: 'deliver' })).toEqual({ ok: true })
+      expect(await commitDelivery({ worktree: okWt.worktree, files: okFiles, baseSha: okWt.baseSha, branch: okWt.branch, message: 'deliver' })).toEqual({ ok: true, commitSha: headBefore })
       expect(await runGit(['rev-parse', 'HEAD'], okWt.worktree)).toBe(headBefore)
       expect(await mergeInto({ repoRoot: repo, branch: okWt.branch, deliveredPaths: ['a.txt'] })).toMatchObject({ ok: true })
 

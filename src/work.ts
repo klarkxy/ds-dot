@@ -1474,7 +1474,7 @@ export class WorkBook {
   }
 
   /** Closeout validates one input, delivery and set of checks; an independent review is optional. */
-  accept(changeId: string, verificationId: string, expectedInputRef: string, expectedSubjectKey: string, source: string, at = Date.now(), human?: { readonly expectedInputRevision: number; readonly expectedVerificationId: string }, look?: SubjectLook): Promise<ChangeRecord | WorkRefusal> {
+  accept(changeId: string, verificationId: string, expectedInputRef: string, expectedSubjectKey: string, source: string, at = Date.now(), human?: { readonly expectedInputRevision: number; readonly expectedVerificationId: string }, look?: SubjectLook, freeze?: (change: ChangeRecord, subject: DeliverySubject) => Promise<{ readonly commitSha: string } | WorkRefusal>): Promise<ChangeRecord | WorkRefusal> {
     return this.exclusive(async () => {
       const refused = this.recoveryRefusal()
       if (refused) return refused
@@ -1545,8 +1545,15 @@ export class WorkBook {
       if (rejectedAfter.length > 0) {
         return { ok: false, code: 'conflict', message: `${rejectedAfter[0]!.id} rejected this delivery; record a new verification after the rework`, blockers: rejectedAfter.map(run => run.id) }
       }
+      let isolation = current.isolation
+      if (isolation?.state === 'active' && freeze) {
+        const frozen = await freeze(current, verification.subject)
+        if ('ok' in frozen) return frozen
+        isolation = { ...isolation, commitSha: frozen.commitSha }
+      }
       const next: ChangeRecord = {
         ...current,
+        ...(isolation ? { isolation } : {}),
         closeout: { verificationId, source, inputRef: current.currentInputRef, subjectKey: verification.subjectKey, at },
         updatedAt: at,
       }

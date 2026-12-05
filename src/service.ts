@@ -4664,6 +4664,7 @@ export class DotService {
       const manifest = readManifest(join(this.options.homeDir, 'artifacts', subject.artifactRef))
       const files = subject.changes.map(row => ({
         ...row, path: legacy && row.kind === 'deleted' ? row.path : `${prefix}${row.path}`,
+        snapshotPath: row.path,
         node: manifest.saved.find(entry => foldRel(entry.path) === foldRel(row.path))?.node,
       }))
       const committed = await commitDelivery({

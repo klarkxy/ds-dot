@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto'
 import path, { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
-import { ignoredDirName, ignoredFileName, readSnapshotNode, readSnapshotRegular, relativePath, snapshotDigest, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
+import { ignoredDirName, ignoredFileName, readSnapshotNode, readSnapshotRegular, snapshotDigest, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
 import { physicalPath, relativePhysicalPath } from './work.ts'
 
 export const TASK_WORKTREES_DIR = 'worktrees'
@@ -190,6 +190,7 @@ export async function commitAll(worktree: string, message: string, git: GitRunne
 /** One file the accepted delivery recorded: present content (added/modified) or an expected absence (deleted). */
 export interface DeliveredFile {
   readonly path: string
+  readonly snapshotPath?: string
   readonly kind: 'added' | 'modified' | 'deleted'
   readonly sha256?: string
   readonly node?: SnapshotNode
@@ -282,7 +283,7 @@ export async function commitDelivery(input: {
       continue
     }
     const root = input.snapshot?.root ?? worktree
-    const rel = input.snapshot ? relativePath(root, join(worktree, file.path)) : file.path
+    const rel = file.snapshotPath ?? file.path
     const bytes = file.node ? readSnapshotNode(root, rel, file.node, input.snapshot?.filter) : readSnapshotRegular(root, rel)
     if (!bytes) return { ok: false, message: `worktree changed since acceptance: ${file.path} is missing` }
     if (file.sha256 !== undefined && snapshotDigest(bytes, file.node) !== file.sha256) {

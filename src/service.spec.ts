@@ -6394,6 +6394,33 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.skipIf(process.platform === 'win32')('rereads accepted bytes through a task directory replaced by a symlink', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-relocated-delivery-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    const dir = join(repo, 'src')
+    try {
+      for (const dirname of ['src', 'other']) {
+        mkdirSync(join(repo, dirname))
+        writeFileSync(join(repo, dirname, 'a.ts'), 'original')
+      }
+      await runGit(['add', 'src', 'other'], repo)
+      await runGit(['commit', '-m', 'Track both directories'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Ship', goal: 'edit a.ts', dir, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      await expect(h.service.manageTask({ action: 'dispatch', task_id: id, instruction: 'edit', access: 'write' })).resolves.toContain('started')
+      const change = h.store.work.change(id)!
+      writeFileSync(join(change.cwd, 'a.ts'), 'edited')
+      const subject = await h.service.captureWorkSubject(id)
+      rmSync(change.cwd, { recursive: true })
+      symlinkSync('other', change.cwd)
+      writeFileSync(join(change.cwd, 'a.ts'), 'edited')
+      await expect(h.service['freezeWorktreeDelivery'](change, subject)).resolves.toMatchObject({
+        ok: false, message: expect.stringMatching(/unexpected changes outside the delivery \(src(?:,|\/|\))/),
+      })
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.skipIf(process.platform === 'win32')('reviews and merges a retargeted in-repo symlink without reading its target as link content', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-symlink-delivery-')
     const h = setup(undefined, undefined, home, { git: runGit })

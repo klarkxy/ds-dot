@@ -6212,6 +6212,38 @@ async function finishIsolated(h: ReturnType<typeof setup>, changeId: string, wri
   return runId
 }
 
+it.each([false, true])('checks writer dispatch without Git on PATH (ancestor .git: %s)', async marker => {
+  const parent = mkdtempSync(join(tmpdir(), 'dot-no-git-workspace-'))
+  const dir = join(parent, 'workspace')
+  const home = mkdtempSync(join(tmpdir(), 'dot-no-git-home-'))
+  const h = setup(undefined, undefined, home, { git: runGit })
+  const paths = Object.keys(process.env).filter(key => key.toLowerCase() === 'path')
+  try {
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'a.ts'), 'base')
+    if (marker) writeFileSync(join(parent, '.git'), 'gitdir: missing\n')
+    for (const key of paths.length ? paths : ['PATH']) vi.stubEnv(key, home)
+    const { id } = JSON.parse(await h.service.manageTask({
+      action: 'create', title: 'Edit', goal: 'edit', dir, isolation: 'none', human_review: true,
+    })) as { id: string }
+    const dispatch = h.service.manageTask({
+      action: 'dispatch', task_id: id, instruction: 'edit', access: 'write',
+    })
+    if (marker) {
+      await expect(dispatch).rejects.toThrow('Git is required for this workspace (git not found on PATH)')
+      expect(h.store.work.listRuns()).toHaveLength(0)
+    } else {
+      await expect(dispatch).resolves.toMatch(/started run-/)
+      expect(h.store.work.listRuns()[0]?.baselineRefs).toHaveLength(1)
+    }
+  } finally {
+    vi.unstubAllEnvs()
+    await h.service.dispose()
+    rmSync(parent, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_000 }, () => {
   it('cleans up a settled cancelled worktree left behind across restart', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-iso-startup-')

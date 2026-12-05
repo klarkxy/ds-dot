@@ -941,7 +941,20 @@ function gitExitCode(error: GitIndexCommandFailure): number | undefined {
 }
 
 function outsideSnapshotWorkTree(root: string, error: GitIndexCommandFailure): boolean {
-  if ((error.code === 'ENOENT' || error.code === 'ENOTDIR') && !statSync(root, { throwIfNoEntry: false })?.isDirectory()) return true
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+    if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) return true
+    if (error.code === 'ENOENT') {
+      let dir = physicalPath(root)
+      for (;;) {
+        if (lstatSync(join(dir, '.git'), { throwIfNoEntry: false })) {
+          throw new SnapshotError('Git is required for this workspace (git not found on PATH)', { cause: error })
+        }
+        const parent = dirname(dir)
+        if (parent === dir) return true
+        dir = parent
+      }
+    }
+  }
   return gitExitCode(error) !== undefined
     && (/^fatal: (?:not a git repository\b|invalid gitfile format:|gitfile does not point to a valid repository:)/.test(error.stderr?.toString() ?? '')
       || /^false\r?\n$/.test(error.stdout?.toString() ?? ''))

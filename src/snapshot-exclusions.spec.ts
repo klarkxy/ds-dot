@@ -1089,8 +1089,9 @@ describe('snapshot capture without git support', () => {
       writeFileSync(join(root, 'dist', 'keep.txt'), 'keep')
       // An unset PATH falls back to the system default on POSIX; an empty directory hides git everywhere.
       for (const key of saved.keys()) process.env[key] = empty
-      expect(() => captureScope(root, root, 'directory')).toThrow(expect.objectContaining({ code: 'ENOENT' }))
-      await expect(captureScopeAsync(root, root, 'directory')).rejects.toMatchObject({ code: 'ENOENT' })
+      const refusal = 'Git is required for this workspace (git not found on PATH)'
+      expect(() => captureScope(root, root, 'directory')).toThrow(refusal)
+      await expect(captureScopeAsync(root, root, 'directory')).rejects.toThrow(refusal)
     } finally {
       for (const key of saved.keys()) delete process.env[key]
       for (const [key, value] of saved) if (value !== undefined) process.env[key] = value

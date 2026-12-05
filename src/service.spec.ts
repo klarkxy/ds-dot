@@ -6650,17 +6650,14 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       }
       const result = finishIsolated(h, id, write, kind === 'out-of-scope' ? JSON.stringify([{ path: 'a.ts', type: 'file' }]) : undefined)
-      await expect(result).rejects.toThrow(/re-run from a fresh baseline/)
+      const refusal = /cannot be closed on its pre-upgrade Git baseline.*finish or discard it manually, then dispatch a new task/
+      await expect(result).rejects.toThrow(refusal)
       if (kind === 'no-links') {
-        const rerun = await finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'a.ts'), 'rerun edit'))
-        const change = h.store.work.change(id)!
-        const verificationId = change.closeout!.verificationId
-        expect(h.store.work.verification(verificationId)?.subject?.changes)
-          .toEqual([expect.objectContaining({ path: 'a.ts', kind: 'modified' })])
-        expect(h.service.readWorkSource(id, 'change', 'a.ts', {
-          verificationId, inputRef: change.currentInputRef, inputRevision: change.currentRevision,
-        }, { view: 'diff' })).toMatchObject({ ok: true, body: expect.stringContaining('-task edit') })
-        expect(h.store.work.run(rerun)?.baselineRefs).toHaveLength(1)
+        await expect(finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'a.ts'), 'rerun edit'))).rejects.toThrow(refusal)
+        const { id: nextId } = JSON.parse(await h.service.manageTask({
+          action: 'create', title: 'New task', goal: 'edit', dir: repo, isolation: 'worktree', human_review: true,
+        })) as { id: string }
+        await expect(finishIsolated(h, nextId, cwd => writeFileSync(join(cwd, 'a.ts'), 'new task edit'))).resolves.toMatch(/^run-/)
       }
     } finally { await h.service.dispose(); cleanup() }
   })
@@ -6893,7 +6890,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         } else symlinkSync('target.ts', join(cwd, 'src', 'alias.ts'))
       }, JSON.stringify([{ path: gitlink ? 'src/nested' : 'src', type: 'directory' }]))
       if (kind === 'native' || kind === 'ignored-native' || kind === 'legacy-native') {
-        await expect(closeout).rejects.toThrow(kind === 'legacy-native' ? /re-run from a fresh baseline/ : /scope the link's parent directory instead/)
+        await expect(closeout).rejects.toThrow(kind === 'legacy-native' ? /pre-upgrade Git baseline.*dispatch a new task/ : /scope the link's parent directory instead/)
         return
       }
       await closeout
@@ -6976,7 +6973,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
           ...manifest, recordsGitlinks: undefined, saved: [...manifest.saved.filter(file => file.path !== 'module'), { ...before, path: 'module/a.ts' }],
         }))
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
-      })).rejects.toThrow(/re-run from a fresh baseline/)
+      })).rejects.toThrow(/pre-upgrade Git baseline.*dispatch a new task/)
     } finally { await h.service.dispose(); cleanup() }
   })
 
@@ -7014,7 +7011,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const closeout = finishIsolated(h, id, cwd => {
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       })
-      await expect(closeout).rejects.toThrow(/re-run from a fresh baseline/)
+      await expect(closeout).rejects.toThrow(/pre-upgrade Git baseline.*dispatch a new task/)
     } finally { await h.service.dispose(); cleanup() }
   })
 

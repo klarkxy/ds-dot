@@ -1131,7 +1131,7 @@ export function readSnapshotNode(root: string, rel: string, node: SnapshotNode):
   return actual && 'node' in actual && actual.node === node ? actual.body : undefined
 }
 
-export function isLegacyGitBaseline(manifest: Pick<SnapshotManifest, 'recordsGitlinks' | 'gitBaseline' | 'root'>): boolean {
+export function isLegacyGitBaseline(manifest: SnapshotManifest): boolean {
   return !manifest.recordsGitlinks && (!!manifest.gitBaseline || (!!manifest.root && snapshotRepoPrefix(manifest.root) !== undefined))
 }
 

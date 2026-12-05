@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCommand, taskPushRemote, type TaskMerge } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
-import { writerPrior, gitlinkOverBaselineFiles, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, deliveryWriter, deliveryBaselines, baselineLinkGap, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
+import { writerPrior, gitlinkOverBaselineFiles, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, deliveryWriter, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import { captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, isLegacyGitBaseline, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotScopeTarget, baselineCaptures, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
@@ -5060,9 +5060,13 @@ export class DotService {
     const look = this.subjectLook()
     const writer = deliveryWriter(runs)
     if (writer) this.checkWriteScopeLinks(writer.workspaceRoot, writer.writeScope)
-    const baselines = deliveryBaselines(change.baselineRefs, runs, look)
-    const baselineGap = baselineLinkGap(baselines, runs, look)
-    if (baselineGap) throw new DotError('dot/invalid', baselineGap)
+    for (const run of runs) {
+      if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
+      for (const ref of run.baselineRefs) {
+        const gap = look.baselineLinkGap?.(ref)
+        if (gap) throw new DotError('dot/invalid', gap)
+      }
+    }
     const writeScope = deliveryScope(runs)
     const scopes = writeScope.kind === 'workspace-exclusive' ? [{ path: root, type: 'directory' as const }] : writeScope.paths
     const scopeRoot = change.cwd
@@ -5073,7 +5077,7 @@ export class DotService {
     const baselineIgnoredFiles = new Set<string>()
     const baselineIgnoredDirs = new Set<string>()
     const baselineSaved: string[] = []
-    for (const ref of baselines) {
+    for (const ref of change.baselineRefs) {
       try {
         const manifest = readManifest(join(this.options.homeDir, 'artifacts', ref.artifactRef))
         const rebase = (path: string) => rebaseSnapshotPath(path, ref.workspaceRoot, root)
@@ -5137,7 +5141,7 @@ export class DotService {
       id = next
       attempt += 1
     }
-    const prior = writerPrior(baselines, runs, look.read, root)
+    const prior = writerPrior(change.baselineRefs, runs, look.read, root)
     if (prior.missing) throw new DotError('dot/invalid', `baseline ${prior.missing} is missing or incomplete`)
     const scopedPrior = prior.files.filter(file => scoped(file.path))
     const restored = gitlinkOverBaselineFiles(scopedPrior, captured.files)
@@ -5326,7 +5330,7 @@ export class DotService {
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
     const look = this.subjectLook()
     const prior = this.legacyDeliveryPrior(change, subject)
-      ?? writerPrior(deliveryBaselines(subject.baselineRefs, runs, look), runs, look.read, subject.workspaceRoot)
+      ?? writerPrior(subject.baselineRefs, runs, look.read, subject.workspaceRoot)
     if (this.diffPriors.size >= 8) this.diffPriors.delete(this.diffPriors.keys().next().value!)
     this.diffPriors.set(key, prior)
     return prior
@@ -5341,10 +5345,9 @@ export class DotService {
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
     const contains = scopePathMatcher(subject.writeScope, root)
     const scoped = (file: { path: string }) => contains(file.path)
-    const baselines = deliveryBaselines(subject.baselineRefs, runs, look)
-    const rebased = writerPrior(baselines, runs, look.read, root)
+    const rebased = writerPrior(subject.baselineRefs, runs, look.read, root)
     if (rebased.missing || !contributionGap(subject, rebased.files.filter(scoped), manifest)) return undefined
-    const legacy = writerPrior(baselines, runs, look.read, undefined)
+    const legacy = writerPrior(subject.baselineRefs, runs, look.read, undefined)
     if (!legacy.missing && !contributionGap(subject, legacy.files.filter(scoped), manifest)) return legacy
     return undefined
   }
@@ -5430,7 +5433,15 @@ export class DotService {
       writeScopeLinkGap: run => {
         try { this.checkWriteScopeLinks(run.workspaceRoot, run.writeScope) } catch (error) { return messageOf(error) }
       },
-      isLegacyBaseline: isLegacyGitBaseline,
+      baselineLinkGap: ref => {
+        if (artifactName(ref.artifactRef) !== ref.artifactRef) return `baseline ${ref.artifactRef} is not a single relative id`
+        try {
+          const manifest = readManifest(join(root, ref.artifactRef))
+          if (isLegacyGitBaseline(manifest)) return `this task cannot be closed on its pre-upgrade Git baseline ${ref.artifactRef}; finish or discard it manually, then dispatch a new task`
+        } catch {
+          return `baseline ${ref.artifactRef} is missing or incomplete`
+        }
+      },
       body: (workspaceRoot, path, node) => {
         try {
           return node ? readSnapshotNode(workspaceRoot, path, node) : readSnapshotRegular(workspaceRoot, path)

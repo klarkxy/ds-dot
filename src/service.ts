@@ -14,8 +14,8 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCommand, taskPushRemote, type TaskMerge } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
-import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, deliveryWriter, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, gitlinkOverBaselineFiles, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotScopeTarget, baselineCaptures, omittedBaselineGitlink, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
+import { writerPrior, contributionGap, matchesPriorSnapshot, parseEvidenceRef, reportBullet, deliveryScope, deliveryWriter, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
+import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, gitlinkOverBaselineFiles, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotPlaceholderHash, snapshotScopeTarget, baselineCaptures, omittedBaselineGitlink, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -5160,7 +5160,7 @@ export class DotService {
     for (const entry of manifest.saved) {
       const prior = before.get(foldRel(entry.path))
       if (!prior) changes.push({ path: entry.path, kind: 'added', sha256: entry.sha256 })
-      else if (prior.sha256 !== entry.sha256) changes.push({ path: entry.path, kind: 'modified', sha256: entry.sha256 })
+      else if (!matchesPriorSnapshot(prior, entry, (path, hash) => snapshotPlaceholderHash(root, path, hash))) changes.push({ path: entry.path, kind: 'modified', sha256: entry.sha256 })
       else protectedDirty.push(entry.path)
     }
     for (const entry of before.values()) {
@@ -5343,9 +5343,10 @@ export class DotService {
     const contains = scopePathMatcher(subject.writeScope, root)
     const scoped = (file: { path: string }) => contains(file.path)
     const rebased = writerPrior(subject.baselineRefs, runs, look.read, root, process.platform, manifest.exclusions)
-    if (rebased.missing || !contributionGap(subject, rebased.files.filter(scoped), manifest)) return undefined
+    const placeholderHash = (path: string, hash: string) => snapshotPlaceholderHash(root, path, hash)
+    if (rebased.missing || !contributionGap(subject, rebased.files.filter(scoped), manifest, process.platform, placeholderHash)) return undefined
     const legacy = writerPrior(subject.baselineRefs, runs, look.read, undefined, process.platform, manifest.exclusions)
-    if (!legacy.missing && !contributionGap(subject, legacy.files.filter(scoped), manifest)) return legacy
+    if (!legacy.missing && !contributionGap(subject, legacy.files.filter(scoped), manifest, process.platform, placeholderHash)) return legacy
     return undefined
   }
 
@@ -5419,7 +5420,7 @@ export class DotService {
         if (!artifactName(ref) || artifactName(ref) !== ref) return undefined
         try {
           const manifest = readManifest(join(root, ref))
-          return { root: manifest.root, saved: manifest.saved, deleted: manifest.deleted, exclusions: manifest.exclusions, gitIgnored: manifest.gitIgnored, gitProtected: manifest.gitProtected, gitOpenDirs: manifest.gitOpenDirs }
+          return { root: manifest.root, recordsGitlinks: manifest.recordsGitlinks, saved: manifest.saved, deleted: manifest.deleted, exclusions: manifest.exclusions, gitIgnored: manifest.gitIgnored, gitProtected: manifest.gitProtected, gitOpenDirs: manifest.gitOpenDirs }
         } catch { return undefined }
       },
       live: (workspaceRoot, scope, filter) => {
@@ -5446,6 +5447,7 @@ export class DotService {
           return node ? readSnapshotNode(workspaceRoot, path, node) : readSnapshotRegular(workspaceRoot, path)
         } catch { return undefined }
       },
+      placeholderHash: snapshotPlaceholderHash,
     }
   }
 

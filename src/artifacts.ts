@@ -641,7 +641,9 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
       const saved = manifest.saved.find(item => sameRel(item.path, rel, platform))
       const node = live.nodes?.get(rel)
       if (!saved) return { ok: false, reason: `omitted ${rel}` }
-      if (node?.node !== saved.node) return { ok: false, reason: `content mismatch ${rel}` }
+      const legacyPlaceholder = !manifest.recordsGitlinks && !saved.node && node?.node === 'symlink'
+        && snapshotPlaceholderHash(liveRoot, rel, snapshotDigest(node.body, 'symlink')) === saved.sha256
+      if (node?.node !== saved.node && !legacyPlaceholder) return { ok: false, reason: `content mismatch ${rel}` }
       const body = node?.body ?? readSnapshotRegular(liveRoot, rel)
       if (!body || snapshotDigest(body, saved.node) !== saved.sha256 || body.byteLength !== saved.bytes) return { ok: false, reason: `content mismatch ${rel}` }
     }
@@ -903,6 +905,13 @@ function readSnapshotGitIndex(root: string, platform: NodeJS.Platform): Snapshot
 
 export function isSnapshotSymlinkPlaceholder(root: string, target: string): boolean {
   return readSnapshotGitIndex(root, process.platform)?.placeholders.has(foldRel(relativePath(root, target))) ?? false
+}
+
+export function snapshotPlaceholderHash(root: string, rel: string, symlinkHash: string): string | undefined {
+  try {
+    const body = readSnapshotRegular(root, rel)
+    if (body && snapshotDigest(body, 'symlink') === symlinkHash && isSnapshotSymlinkPlaceholder(root, join(root, rel))) return sha256(body)
+  } catch { /* placeholder is no longer readable */ }
 }
 
 export function snapshotGitlinkPaths(root: string): ReadonlySet<string> {

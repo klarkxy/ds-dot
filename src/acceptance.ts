@@ -84,6 +84,7 @@ export function subjectGap(subject: DeliverySubject, baselines: readonly Baselin
 /** A snapshot the book has already loaded. Comparison uses these bytes, not the caller's id. */
 export interface SubjectSnapshot {
   readonly root: string
+  readonly recordsGitlinks?: true
   readonly saved: readonly { readonly path: string; readonly sha256: string; readonly node?: SnapshotNode }[]
   readonly deleted: readonly string[]
   /** Present when the on-disk manifest declared exclusions, including an empty list. */
@@ -100,6 +101,7 @@ export interface SubjectLook {
   /** Relative paths in the workspace now. Undefined means the tree could not be read. */
   live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | undefined
   body(workspaceRoot: string, path: string, node?: SnapshotNode): Uint8Array | undefined
+  placeholderHash?(workspaceRoot: string, path: string, symlinkHash: string): string | undefined
   writeScopeLinkGap?(run: RunRecord): string | undefined
   baselineGitlinkGap?(baseline: BaselineRef, run: RunRecord): string | undefined
   /** Scan-time exclusions currently in the workspace. Undefined means the tree could not be read. */
@@ -322,6 +324,18 @@ interface PriorFile {
   readonly artifactRef: string
   readonly artifactPath: string
   readonly legacySymlinkBody?: Uint8Array
+  readonly legacyRegular?: boolean
+}
+
+type PlaceholderHash = (path: string, symlinkHash: string) => string | undefined
+
+export function matchesPriorSnapshot(
+  before: Pick<PriorFile, 'sha256' | 'legacyRegular'>,
+  entry: SubjectSnapshot['saved'][number],
+  placeholderHash?: PlaceholderHash,
+): boolean {
+  return before.sha256 === entry.sha256 || (before.legacyRegular === true && entry.node === 'symlink'
+    && placeholderHash?.(entry.path, entry.sha256) === before.sha256)
 }
 
 /**
@@ -352,7 +366,7 @@ export function writerPrior(
       const key = pathKey(rel, platform)
       if (seen.has(key)) continue
       seen.add(key)
-      files.push({ path: rel, sha256: entry.sha256, artifactRef: ref.artifactRef, artifactPath: entry.path })
+      files.push({ path: rel, sha256: entry.sha256, artifactRef: ref.artifactRef, artifactPath: entry.path, legacyRegular: !snapshot.recordsGitlinks && !entry.node })
     }
     for (const entry of snapshot.exclusions ?? []) {
       const rel = root === undefined ? entry.path : rebaseSnapshotPath(entry.path, ref.workspaceRoot, root, platform)
@@ -371,9 +385,10 @@ export function writerPrior(
 /** The caller's added, modified, deleted and protectedDirty labels have to match the writer baseline. */
 export function contributionGap(
   subject: DeliverySubject,
-  prior: readonly { readonly path: string; readonly sha256: string }[],
+  prior: readonly Pick<PriorFile, 'path' | 'sha256' | 'legacyRegular'>[],
   manifest: SubjectSnapshot,
   platform: NodeJS.Platform = process.platform,
+  placeholderHash?: PlaceholderHash,
 ): string | undefined {
   const exclusions = effectiveExclusions(manifest)
   const exclusionIndex = indexExclusions(exclusions, platform)
@@ -389,6 +404,17 @@ export function contributionGap(
   const deletedSet = new Set(manifest.deleted.map(rel => pathKey(rel, platform)))
   const changeOf = (rel: string) => changeByPath.get(pathKey(rel, platform))
   const dirty = (rel: string) => dirtySet.has(pathKey(rel, platform))
+  const comparisons = new Map<string, boolean>()
+  const unchanged = (rel: string): boolean => {
+    const key = pathKey(rel, platform)
+    const cached = comparisons.get(key)
+    if (cached !== undefined) return cached
+    const before = earlier.get(key)
+    const entry = saved.get(key)
+    const result = !!before && !!entry && matchesPriorSnapshot(before, entry, placeholderHash)
+    comparisons.set(key, result)
+    return result
+  }
   for (const entry of manifest.saved) {
     if (excluded(entry.path)) continue
     const before = earlier.get(pathKey(entry.path, platform))
@@ -397,7 +423,7 @@ export function contributionGap(
       if (!change || change.kind !== 'added') return `${entry.path} is not in the original baseline and is not added`
       continue
     }
-    if (before.sha256 === entry.sha256) {
+    if (unchanged(entry.path)) {
       if (change) return `${entry.path} is unchanged from its original baseline`
       if (!dirty(entry.path)) return `${entry.path} is unchanged from its original baseline`
       continue
@@ -411,14 +437,12 @@ export function contributionGap(
     if (!change || change.kind !== 'deleted') return `${file.path} was removed from its original baseline`
   }
   for (const name of subject.protectedDirty) {
-    const before = earlier.get(pathKey(name, platform))
-    const entry = saved.get(pathKey(name, platform))
-    if (!before || !entry || before.sha256 !== entry.sha256) return `protectedDirty ${name} does not match its original baseline`
+    if (!unchanged(name)) return `protectedDirty ${name} does not match its original baseline`
   }
   for (const change of subject.changes) {
     const before = earlier.get(pathKey(change.path, platform))
     if (change.kind === 'added' && before) return `added ${change.path} is already in the original baseline`
-    if (change.kind === 'modified' && (!before || before.sha256 === saved.get(pathKey(change.path, platform))?.sha256)) return `modified ${change.path} does not differ from its original baseline`
+    if (change.kind === 'modified' && (!before || unchanged(change.path))) return `modified ${change.path} does not differ from its original baseline`
     if (change.kind === 'deleted' && !before) return `deleted ${change.path} is not in the original baseline`
   }
   return undefined
@@ -552,5 +576,6 @@ export function subjectMaterial(
   }
   const prior = writerPrior(baselines, runs, ref => look.read(ref), subject.workspaceRoot, platform, deliveryLinks)
   if (prior.missing) return `baseline ${prior.missing} is missing or incomplete`
-  return contributionGap(subject, prior.files.filter(file => scoped(file.path)), manifest, platform)
+  return contributionGap(subject, prior.files.filter(file => scoped(file.path)), manifest, platform,
+    (path, hash) => look.placeholderHash?.(subject.workspaceRoot, path, hash))
 }

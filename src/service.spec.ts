@@ -6662,6 +6662,39 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('keeps an unchanged legacy symlink placeholder out of delivery changes', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-placeholder-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      await runGit(['config', 'core.symlinks', 'false'], repo)
+      const blob = await runGit(['hash-object', '-w', '--stdin'], repo, { input: Buffer.from('a.ts') })
+      await runGit(['update-index', '--add', '--cacheinfo', `120000,${blob},alias.ts`], repo)
+      await runGit(['commit', '-m', 'Track the link'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Upgrade', goal: 'edit the target', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => {
+        const run = h.store.work.listRuns().find(item => item.changeId === id)!
+        const dir = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
+        const { manifest } = readSnapshot(dir)
+        const { recordsGitlinks: _, ...legacy } = manifest
+        const rawHash = createHash('sha256').update('a.ts').digest('hex')
+        mkdirSync(join(dir, 'blobs'), { recursive: true })
+        writeFileSync(join(dir, 'blobs', rawHash), 'a.ts')
+        writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
+          ...legacy, saved: manifest.saved.map(file => file.path === 'alias.ts'
+            ? { ...file, node: undefined, sha256: rawHash }
+            : file),
+        }))
+        writeFileSync(join(cwd, 'a.ts'), 'task edit')
+      })
+      const change = h.store.work.change(id)!
+      const subject = h.store.work.verification(change.closeout!.verificationId)?.subject
+      expect(subject?.changes.map(file => file.path)).toEqual(['a.ts'])
+      expect(subject?.protectedDirty).toContain('alias.ts')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('excludes unsafe symlink placeholders without aborting baseline capture or delivery', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-unsafe-placeholder-')
     const h = setup(undefined, undefined, home, { git: runGit })

@@ -133,6 +133,22 @@ it.skipIf(!gitAvailable)('reconfirms legacy snapshot leaves against the same wor
   } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
 })
 
+it.skipIf(!gitAvailable)('reconfirms a legacy baseline that hashed a symlink placeholder as a file', async () => {
+  const root = initGitRepo()
+  const home = tmp('dot-legacy-placeholder-baseline-')
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('config', 'core.symlinks', 'false')
+    writeFileSync(join(root, 'alias'), 'target')
+    git('update-index', '--add', '--cacheinfo', `120000,${git('hash-object', '-w', 'alias')},alias`)
+    const { recordsGitlinks: _, ...legacy } = saveSnapshot(join(home, 'artifacts', 'baseline'), [{ path: 'alias', body: Buffer.from('target') }], undefined, { root })
+    const run = { cwd: root, workspaceRoot: root, writeScope: { kind: 'workspace-exclusive' as const } }
+    expect(baselineCaptures(run, legacy)).toEqual({ ok: true })
+    writeFileSync(join(root, 'alias'), 'other')
+    expect(baselineCaptures(run, legacy)).toEqual({ ok: false, reason: 'content mismatch alias' })
+  } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
+})
+
 it.skipIf(!gitAvailable)('scans a nonempty plain directory replacing an indexed gitlink', async () => {
   const root = initGitRepo()
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()

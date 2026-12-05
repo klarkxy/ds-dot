@@ -257,6 +257,31 @@ describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan
     }
   })
 
+  it('does not sweep a blob being published by an independent artifact module', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-independent-prune-'))
+    const root = join(home, 'project')
+    const dir = join(home, 'artifacts', 'base-1')
+    try {
+      mkdirSync(root)
+      const source = join(root, 'body.txt')
+      writeFileSync(source, 'body')
+      const { files } = await captureScopeAsync(root, source, 'file')
+      vi.resetModules()
+      const independent = await import('./artifacts.ts')
+      expect(independent.pruneSnapshots).not.toBe(pruneSnapshots)
+      const originalLink = linkMock.getMockImplementation()!
+      await linkMock.withImplementation(async (from, to) => {
+        if (to === join(dir, 'manifest.json')) independent.pruneSnapshots(home, new Set())
+        await originalLink(from, to)
+      }, async () => {
+        await saveSnapshot(dir, files)
+      })
+      expect(readSnapshotEntry(dir, 'body.txt')).toEqual(new TextEncoder().encode('body'))
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it.each(['EPERM', 'ENOTSUP', 'EXDEV'])('publishes complete snapshots when hard links fail with %s', async code => {
     const home = mkdtempSync(join(tmpdir(), 'dot-art-no-links-'))
     const root = join(home, 'project')

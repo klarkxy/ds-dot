@@ -9,12 +9,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { execFile, execFileSync } from 'node:child_process'
 import { constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { link, lstat as lstatAsync, mkdir, open, readdir as readdirAsync, readlink as readlinkAsync, realpath as realpathAsync, rm, stat as statAsync, writeFile, type FileHandle } from 'node:fs/promises'
+import { hostname } from 'node:os'
 import path, { dirname, join, relative, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { absoluteScopePath, canonicalPath, scopeWrites, type WriteScope } from './work.ts'
 
 /** Maximum single-file size admitted into a snapshot (64 MiB). */
 export const SNAPSHOT_MAX_FILE_BYTES = 64 * 1024 * 1024
-let activeSaves = 0
+const activityHost = createHash('sha256').update(hostname()).digest('hex').slice(0, 16)
 
 /**
  * Dependency, VCS, and transient build caches skipped during directory walks.
@@ -242,10 +244,16 @@ async function saveBlob(cas: string, file: SnapshotFile, verified: Set<string>):
 export async function saveSnapshot(dir: string, files: readonly (SnapshotFile | { readonly path: string; readonly deleted: true })[], failOn?: string, capture?: SnapshotCapture): Promise<SnapshotManifest> {
   const manifestPath = join(dir, 'manifest.json')
   if (existsSync(manifestPath)) throw new SnapshotError(`snapshot ${dir} is immutable`)
-  activeSaves += 1
   const cas = sharedBlobDir(dir)
+  await mkdir(dir, { recursive: true })
+  const root = dirname(dir)
+  const activity = markActivity(root, 'save')
   try {
-    await mkdir(dir, { recursive: true })
+    const deadline = Date.now() + 5000
+    while (hasActivity(root, 'prune')) {
+      if (Date.now() >= deadline) throw new SnapshotError('snapshot cleanup is in progress; retry the capture')
+      await delay(25)
+    }
     await mkdir(cas, { recursive: true })
     const saved: SnapshotEntry[] = []
     const deleted: string[] = []
@@ -265,8 +273,32 @@ export async function saveSnapshot(dir: string, files: readonly (SnapshotFile | 
     }
     return manifest
   } finally {
-    activeSaves -= 1
+    rmSync(activity, { force: true })
   }
+}
+
+type SnapshotActivity = 'save' | 'prune'
+
+function markActivity(root: string, kind: SnapshotActivity): string {
+  const marker = join(root, `.cas-${kind}-${activityHost}-${process.pid}-${randomUUID()}`)
+  writeFileSync(marker, '', { flag: 'wx' })
+  return marker
+}
+
+function hasActivity(root: string, kind: SnapshotActivity): boolean {
+  const pattern = new RegExp(`^\\.cas-${kind}-([a-f0-9]{16})-([1-9][0-9]*)-[a-f0-9-]{36}$`)
+  for (const name of readdirSync(root)) {
+    const match = pattern.exec(name)
+    if (!match) continue
+    if (match[1] !== activityHost) return true
+    try { process.kill(Number(match[2]), 0) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return true
+      rmSync(join(root, name), { force: true })
+      continue
+    }
+    return true
+  }
+  return false
 }
 
 /** Remove all snapshots, evidence, subject records, and shared CAS blobs under `homeDir`. */
@@ -290,30 +322,42 @@ export function pruneSnapshots(homeDir: string, keepRefs: ReadonlySet<string>): 
       removed += 1
     } catch { /* best-effort GC */ }
   }
-  if (activeSaves === 0) pruneSharedBlobs(root, join(homeDir, 'cas-blobs'))
+  pruneSharedBlobs(root, join(homeDir, 'cas-blobs'))
   return removed
 }
 
 function pruneSharedBlobs(root: string, cas: string): void {
   if (!existsSync(cas)) return
   try {
-    const live = new Set<string>()
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue
-      const dir = join(root, entry.name)
-      const manifestPath = join(dir, 'manifest.json')
-      if (!existsSync(manifestPath)) continue
-      const manifest = parseManifest(JSON.parse(readFileSync(manifestPath, 'utf8')))
-      for (const file of manifest.saved) {
-        if (!existsSync(join(dir, 'blobs', file.sha256))) live.add(file.sha256)
-      }
-    }
-    for (const entry of readdirSync(cas, { withFileTypes: true })) {
-      if (entry.isFile() && /^(?:[a-f0-9]{64}|\.tmp-[a-f0-9-]{36})$/.test(entry.name) && !live.has(entry.name)) {
-        rmSync(join(cas, entry.name), { force: true })
-      }
+    // Announce before looking for writers; a later writer sees this marker
+    // before it can use a blob from the store.
+    const activity = markActivity(root, 'prune')
+    try {
+      if (!hasActivity(root, 'save')) sweepSharedBlobs(root, cas)
+    } finally {
+      rmSync(activity, { force: true })
     }
   } catch { /* best-effort GC */ }
+}
+
+function sweepSharedBlobs(root: string, cas: string): void {
+  const live = new Set<string>()
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const dir = join(root, entry.name)
+    const manifestPath = join(dir, 'manifest.json')
+    if (!existsSync(manifestPath)) continue
+    const manifest = parseManifest(JSON.parse(readFileSync(manifestPath, 'utf8')))
+    for (const file of manifest.saved) {
+      if (!/^[a-f0-9]{64}$/.test(file.sha256)) throw new SnapshotError(`invalid blob hash ${file.path}`)
+      if (!existsSync(join(dir, 'blobs', file.sha256))) live.add(file.sha256)
+    }
+  }
+  for (const entry of readdirSync(cas, { withFileTypes: true })) {
+    if (entry.isFile() && /^(?:[a-f0-9]{64}|\.tmp-[a-f0-9-]{36})$/.test(entry.name) && !live.has(entry.name)) {
+      rmSync(join(cas, entry.name), { force: true })
+    }
+  }
 }
 
 function sharedBlobDir(dir: string): string {

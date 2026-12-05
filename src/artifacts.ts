@@ -972,9 +972,9 @@ export function snapshotGitlinkPaths(root: string): ReadonlySet<string> {
 
 function linkBody(root: string, target: string, body: Buffer, platform: NodeJS.Platform): Buffer | undefined {
   try {
-    const boundary = unwrap(realpathSync.native(root))
-    const parent = unwrap(realpathSync.native(dirname(target)))
-    if (!pathIsInside(boundary, parent, platform)) return undefined
+    const boundary = physicalPath(root)
+    const parent = physicalPath(dirname(target))
+    if (!pathIsInside(boundary, parent, platform) || credentialLikePath(relativePath(boundary, join(parent, basename(target))))) return undefined
     const api = platform === 'win32' ? path.win32 : path.posix
     let remaining = 40
     const resolveTarget = (initial: string, bytes: Buffer): string | undefined => {
@@ -1141,7 +1141,7 @@ function scanLink(root: string, target: string, index: SnapshotGitIndex | undefi
     const placeholder = !linked && index.placeholders.has(key)
     const raw = placeholder ? readSnapshotRegular(root, rel) : linked ? readLinkBytes(target) : undefined
     if (raw) {
-      const body = credentialLikePath(relativePath(index.root, target)) ? undefined : linkBody(index.root, target, raw, platform)
+      const body = linkBody(index.root, target, raw, platform)
       if (body) return { node: 'symlink', body: linked && platform === 'win32' ? Buffer.from(body.toString().replaceAll('\\', '/')) : body }
       if (placeholder) return { path: rel, reason: `symlink:blocked:${sha256(raw)}` }
     }

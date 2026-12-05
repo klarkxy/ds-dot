@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { isUnmergedLinkReason, snapshotDigest, snapshotScopeTarget, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
-import { absoluteScopePath, canonicalPath, pathsOverlap, relativePhysicalPath, samePhysicalPath, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WriteScope } from './work.ts'
+import { absoluteScopePath, canonicalPath, pathsOverlap, relativePhysicalPath, samePhysicalPath, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WritePath, type WriteScope } from './work.ts'
 
 export interface DeliveryChange {
   readonly path: string
@@ -183,13 +183,24 @@ export function deliveryScope(runs: readonly RunRecord[]): WriteScope {
 }
 
 export function scopeContainsPath(scope: WriteScope, root: string, rel: string, platform: NodeJS.Platform = process.platform): boolean {
-  if (scope.kind === 'workspace-exclusive') return true
-  const absolute = absoluteScopePath(root, rel, platform)
-  return scope.paths.some(item => {
-    let target: string
-    try { target = snapshotScopeTarget(root, item.path, platform, root, item.type === 'file') } catch { return false }
-    return item.type === 'file' ? canonicalPath(target, platform) === canonicalPath(absolute, platform) : scopeWithinRoot(target, absolute, platform)
+  return scopePathMatcher(scope, root, platform)(rel)
+}
+
+export function scopePathMatcher(
+  scope: WriteScope | undefined,
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+  resolveTarget: (item: WritePath) => string = item => snapshotScopeTarget(root, item.path, platform, root, item.type === 'file'),
+): (rel: string) => boolean {
+  if (!scope || scope.kind === 'workspace-exclusive') return () => true
+  const paths = scope.paths.flatMap(item => {
+    try { return [{ type: item.type, target: resolveTarget(item) }] } catch { return [] }
   })
+  return rel => {
+    const absolute = absoluteScopePath(root, rel, platform)
+    return paths.some(item => item.type === 'file'
+      ? canonicalPath(item.target, platform) === canonicalPath(absolute, platform) : scopeWithinRoot(item.target, absolute, platform))
+  }
 }
 
 function foldRel(value: string, platform: NodeJS.Platform): string {
@@ -441,7 +452,7 @@ export function subjectMaterial(
   const manifest = look.read(subject.artifactRef)
   if (!manifest) return `delivery snapshot ${subject.artifactRef} is missing or incomplete`
   if (!samePhysicalPath(manifest.root, subject.workspaceRoot, platform)) return `delivery snapshot root is not ${subject.workspaceRoot}`
-  const scoped = (rel: string) => !subject.writeScope || scopeContainsPath(subject.writeScope, subject.workspaceRoot, rel, platform)
+  const scoped = scopePathMatcher(subject.writeScope, subject.workspaceRoot, platform)
   if (subject.writeScope && scopeKey(subject.writeScope, subject.workspaceRoot, platform) !== scopeKey(deliveryScope(runs), subject.workspaceRoot, platform)) return 'delivery scope does not match the writer runs'
   if (manifest.saved.some(entry => !scoped(entry.path)) || manifest.deleted.some(name => !scoped(name))) return 'snapshot contains a path outside the delivery scope'
   const snapshotExclusions = effectiveExclusions(manifest)

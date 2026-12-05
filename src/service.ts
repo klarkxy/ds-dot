@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCommand, taskPushRemote, type TaskMerge } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
-import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopeContainsPath, insideLegacyGitlink, unchangedLegacyGitlinkPaths, type DeliverySubject, type SubjectLook } from './acceptance.ts'
+import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopePathMatcher, insideLegacyGitlink, unchangedLegacyGitlinkPaths, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotScopeTarget, baselineCaptures, unchangedLegacyGitlink, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
@@ -5057,6 +5057,8 @@ export class DotService {
     const writeScope = deliveryScope(runs)
     const scopes = writeScope.kind === 'workspace-exclusive' ? [{ path: root, type: 'directory' as const }] : writeScope.paths
     const scopeRoot = change.cwd
+    const targets = new Map(scopes.map(scope => [scope, this.scopeTarget(scopeRoot, scope.path, root, scope.type === 'file')]))
+    const scoped = scopePathMatcher(writeScope, root, process.platform, scope => targets.get(scope)!)
     const baselineIgnored = new Set<string>()
     const baselineSaved: string[] = []
     const baselineLinks: SnapshotExclusion[] = []
@@ -5080,7 +5082,7 @@ export class DotService {
       } catch { /* writerPrior below reports the missing or incomplete baseline */ }
     }
     const explicit = writeScope.kind === 'paths'
-      ? writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, this.scopeTarget(scopeRoot, scope.path, root, scope.type === 'file')) }))
+      ? writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, targets.get(scope)!) }))
       : []
     const currentIgnored = await gitIgnoredPathsAsync(root)
     const ignored = [...new Set([...baselineIgnored, ...currentIgnored])].sort()
@@ -5090,8 +5092,7 @@ export class DotService {
     const files = new Map<string, SnapshotFile>()
     const exclusions = new Map<string, SnapshotExclusion>()
     try {
-      for (const scope of scopes) {
-        const target = this.scopeTarget(scopeRoot, scope.path, root, scope.type === 'file')
+      for (const [scope, target] of targets) {
         const rel = relativePath(root, target)
         const cover = defaultIgnoreCover(rel, process.platform, scope.type)
         if (cover) throw new Error(`explicit ${scope.type} target ${rel} is a default-ignored path/file (${cover}) and is not supported by delivery capture`)
@@ -5110,7 +5111,7 @@ export class DotService {
     let outOfScopePaths: string[] = []
     try {
       const outside = await scanScopeAsync(root, root, 'directory', process.platform, filter)
-      outOfScopePaths = [...outside.files, ...outside.exclusions.map(item => item.path)].filter(rel => !scopeContainsPath(writeScope, scopeRoot, rel))
+      outOfScopePaths = [...outside.files, ...outside.exclusions.map(item => item.path)].filter(rel => !scoped(rel))
     } catch { /* outside observations do not decide closeout */ }
     const stem = artifactName(`sub-${change.id}-${change.currentRevision}-${this.store.work.revision}`)
     if (!stem) throw new DotError('dot/invalid', `${change.id} has no subject id`)
@@ -5127,7 +5128,7 @@ export class DotService {
     const deliveredSymlinks = new Set(captured.files.filter(file => 'node' in file && file.node === 'symlink').map(file => foldRel(file.path)))
     const prior = writerPrior(change.baselineRefs, runs, look.read, root, process.platform, deliveredSymlinks)
     if (prior.missing) throw new DotError('dot/invalid', `baseline ${prior.missing} is missing or incomplete`)
-    const before = new Map(prior.files.filter(file => scopeContainsPath(writeScope, scopeRoot, file.path) && !insideLegacyGitlink(legacyGitlinks, file.path)).map(file => [foldRel(file.path), file]))
+    const before = new Map(prior.files.filter(file => scoped(file.path) && !insideLegacyGitlink(legacyGitlinks, file.path)).map(file => [foldRel(file.path), file]))
     const deleted = [...before.values()]
       .filter(entry => !captured.files.some(file => foldRel(file.path) === foldRel(entry.path)))
       .filter(entry => !ignoreCovered(captured.exclusions, entry.path) && !captured.exclusions.some(item => isLinkReason(item.reason) && foldRel(item.path) === foldRel(entry.path)))
@@ -5328,7 +5329,8 @@ export class DotService {
     const manifest = look.read(subject.artifactRef)
     if (!manifest) return undefined
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
-    const scoped = (file: { path: string }) => !subject.writeScope || scopeContainsPath(subject.writeScope, root, file.path)
+    const contains = scopePathMatcher(subject.writeScope, root)
+    const scoped = (file: { path: string }) => contains(file.path)
     const rebased = writerPrior(subject.baselineRefs, runs, look.read, root)
     if (rebased.missing || !contributionGap(subject, rebased.files.filter(scoped), manifest)) return undefined
     const legacy = writerPrior(subject.baselineRefs, runs, look.read, undefined)

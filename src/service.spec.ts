@@ -6440,6 +6440,31 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.skipIf(process.platform === 'win32')('resolves a scoped symlink once when capturing a delivery', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-scoped-symlink-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      symlinkSync('a.ts', join(repo, 'alias.ts'))
+      const change = await h.service.createWorkChange({ title: 'Retarget', cwd: repo, goal: 'retarget' })
+      const reserved = await h.service.reserveWorkRun({
+        changeId: change.id, root: { workspaceRoot: repo },
+        writeScope: { kind: 'paths', paths: [{ path: 'alias.ts', type: 'file' }] },
+      })
+      if (!reserved.ok) throw new Error(reserved.message)
+      expect(await h.service.captureWorkBaseline(reserved.run.id)).toMatchObject({ applied: true })
+      rmSync(join(repo, 'alias.ts'))
+      symlinkSync('other.ts', join(repo, 'alias.ts'))
+      for (let i = 0; i < 16; i += 1) writeFileSync(join(repo, `outside-${i}.txt`), 'out of scope')
+      const resolveScope = vi.spyOn(artifacts, 'snapshotScopeTarget')
+      try {
+        const subject = await h.service.captureWorkSubject(change.id)
+        expect(subject.changes).toEqual([expect.objectContaining({ path: 'alias.ts', kind: 'modified' })])
+        expect(subject.outOfScopePaths).toContain('a.ts')
+        expect(resolveScope).toHaveBeenCalledTimes(1)
+      } finally { resolveScope.mockRestore() }
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.each(['symlink', 'gitlink'])('refuses delivery capture with an unmerged %s', async kind => {
     const { repo, home, cleanup } = makeSpecRepo('dot-unmerged-delivery-')
     const h = setup(undefined, undefined, home, { git: runGit })

@@ -6510,6 +6510,24 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('accepts an unstaged replacement of a gitlink with a regular file', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-gitlink-replacement-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const oid = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `160000,${oid},module`], repo)
+      await runGit(['commit', '-m', 'Track the gitlink'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Replace', goal: 'replace the module', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => {
+        rmSync(join(cwd, 'module'), { recursive: true, force: true })
+        writeFileSync(join(cwd, 'module'), 'replacement')
+      })
+      const commit = h.store.work.change(id)!.isolation!.commitSha!
+      expect(await runGit(['ls-tree', commit, 'module'], repo)).toMatch(/^100644 blob /)
+    } finally { await h.service.dispose(); cleanup() }
+  })
 
 
 

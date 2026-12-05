@@ -938,9 +938,12 @@ function scanNode(root: string, target: string, index: SnapshotGitIndex | undefi
   const key = foldRel(rel, platform)
   const oid = index?.gitlinks.get(key)
   if (oid) {
-    const body = gitlinkBody(target, oid)
-    if (!body) throw new SnapshotError(`could not read gitlink ${relativePath(root, target)}`)
-    return { node: 'gitlink', body }
+    const stat = lstatSync(target, { throwIfNoEntry: false })
+    if (!stat || (stat.isDirectory() && !linked)) {
+      const body = gitlinkBody(target, oid)
+      if (!body) throw new SnapshotError(`could not read gitlink ${rel}`)
+      return { node: 'gitlink', body }
+    }
   }
   if (index) {
     const placeholder = !linked && index.placeholders.has(key)

@@ -6546,7 +6546,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const change = h.store.work.change(id)!
       expect(h.service.readWorkSource(id, 'change', 'alias.ts', {
         verificationId: change.closeout!.verificationId, inputRef: change.currentInputRef, inputRevision: change.currentRevision,
-      }, { view: 'diff' })).toMatchObject({ ok: true, body: expect.stringContaining('new mode 120000') })
+      }, { view: 'diff' })).toMatchObject({ ok: true, body: expect.stringMatching(/^@@ .* @@ .*new mode 120000/m) })
     } finally { await h.service.dispose(); cleanup() }
   })
 

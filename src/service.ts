@@ -5277,8 +5277,10 @@ export class DotService {
     const patch = createTwoFilesPatch(`a/${named.path}`, `b/${named.path}`, leftText, rightText, undefined, undefined, { context: 3, timeout: 1500 })
     if (patch === undefined) return { ok: false, code: 'invalid', message: `${named.path} has too many changes for a diff; open the full file` }
     const kind = (side: string, node?: SnapshotNode) => node ? `${side} mode ${node === 'symlink' ? '120000' : '160000'}` : `${side} type regular file`
-    const header = named.kind === 'modified' && leftNode !== rightNode ? `${kind('old', leftNode)}\n${kind('new', rightNode)}\n` : ''
-    return { ok: true, source: `diff:${named.path}`, body: header + patch }
+    const modeChange = named.kind === 'modified' && leftNode !== rightNode
+      ? `@@ -0,0 +0,0 @@ ${kind('old', leftNode)} → ${kind('new', rightNode)}\n`
+      : ''
+    return { ok: true, source: `diff:${named.path}`, body: patch + modeChange }
   }
 
   /** writerPrior re-reads every baseline manifest per file; a subject's baseline set is immutable, so one lookup serves all its files. */

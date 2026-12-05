@@ -832,10 +832,18 @@ export function snapshotScopeTarget(root: string, scope: string, platform: NodeJ
     throw new SnapshotError(`scope ${scope} is outside ${root}`)
   }
   let cursor = api.resolve(absolute)
-  const parts: string[] = []
-  while (!samePhysicalPath(root, cursor, platform)) {
+  let boundary: string | undefined
+  for (;;) {
+    if (samePhysicalPath(root, cursor, platform)) boundary = cursor
     const parent = api.dirname(cursor)
-    if (cursor === parent) throw new SnapshotError(`scope ${scope} is outside ${root}`)
+    if (cursor === parent) break
+    cursor = parent
+  }
+  if (boundary === undefined) throw new SnapshotError(`scope ${scope} is outside ${root}`)
+  cursor = api.resolve(absolute)
+  const parts: string[] = []
+  while (cursor !== boundary) {
+    const parent = api.dirname(cursor)
     const spelling = platform === 'win32' ? onDiskPath(cursor, platform) : cursor
     if (lstatSync(spelling, { throwIfNoEntry: false }) && linkAt(spelling, platform)) {
       throw new SnapshotError(`refusing to follow a link at ${cursor}`)

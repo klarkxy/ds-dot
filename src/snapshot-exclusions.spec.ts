@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
-  baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync,
+  baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync, snapshotScopeTarget,
   saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
@@ -44,6 +44,20 @@ it('matches a baseline through a root junction without following child links', a
   } finally {
     rmSync(base, { recursive: true, force: true })
   }
+})
+
+it('rejects a scope through a link below the workspace boundary', () => {
+  const base = tmp('dot-scope-link-boundary-')
+  const root = join(base, 'Project')
+  const alias = join(base, 'Alias')
+  try {
+    mkdirSync(root)
+    const type = process.platform === 'win32' ? 'junction' : 'dir'
+    symlinkSync(root, alias, type)
+    expect(snapshotScopeTarget(root, alias)).toBe(root)
+    symlinkSync(root, join(root, 'Nested'), type)
+    expect(() => snapshotScopeTarget(root, join(alias, 'Nested', 'file.txt'))).toThrow(/refusing to follow a link/)
+  } finally { rmSync(base, { recursive: true, force: true }) }
 })
 
 const gitAvailable = (() => {

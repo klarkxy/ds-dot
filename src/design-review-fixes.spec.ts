@@ -474,6 +474,8 @@ describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan
       await expect(saveSnapshot(third, capture.files)).rejects.toThrow(/corrupt blob/)
       expect(existsSync(join(third, 'manifest.json'))).toBe(false)
       expect(() => readSnapshotEntry(second, 'body.txt')).toThrow(/corrupt blob/)
+      writeFileSync(join(cas, hash), 'oversized')
+      await expect(saveSnapshot(third, capture.files)).rejects.toThrow(/corrupt blob/)
     } finally {
       rmSync(home, { recursive: true, force: true })
     }

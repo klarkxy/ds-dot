@@ -156,7 +156,7 @@ function snapshotManifest(saved: SnapshotEntry[], deleted: string[], capture?: S
   }
 }
 
-async function digestFile(file: string, rel: string, limit: number, copy?: FileHandle): Promise<{ sha256: string; bytes: number }> {
+async function digestFile(file: string, rel: string, limit: number, copy?: FileHandle, expectedBytes?: number): Promise<{ sha256: string; bytes: number }> {
   if (process.platform === 'win32' && await isLinkAsync(file, process.platform)) {
     throw new SnapshotError(`refusing to follow a link at ${file}`)
   }
@@ -165,8 +165,10 @@ async function digestFile(file: string, rel: string, limit: number, copy?: FileH
     const info = await handle.stat()
     if (!info.isFile()) throw new SnapshotError(`${file} is not a file`)
     const checkSize = (size: number) => {
+      if (expectedBytes !== undefined && size > expectedBytes) throw new SnapshotError(`corrupt blob ${rel}`)
       if (size > limit) throw new SnapshotError(`file ${rel} exceeds snapshot size limit (${size} > ${limit} bytes)`)
     }
+    if (expectedBytes !== undefined && info.size !== expectedBytes) throw new SnapshotError(`corrupt blob ${rel}`)
     checkSize(info.size)
     const hash = createHash('sha256')
     const buffer = Buffer.allocUnsafe(128 * 1024)
@@ -188,7 +190,7 @@ async function digestFile(file: string, rel: string, limit: number, copy?: FileH
 
 async function verifyBlob(target: string, entry: SnapshotEntry): Promise<boolean> {
   let stored: Awaited<ReturnType<typeof digestFile>>
-  try { stored = await digestFile(target, entry.path, entry.bytes) } catch (error) {
+  try { stored = await digestFile(target, entry.path, entry.bytes, undefined, entry.bytes) } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
     throw error
   }

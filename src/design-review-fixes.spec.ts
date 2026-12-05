@@ -13,7 +13,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { assessApprovalRisk } from './approval-risk.ts'
 import {
   captureScope, captureScopeAsync, ignoredDirName, pruneSnapshots,
@@ -31,6 +31,13 @@ import { DotStore, MAX_STORED_CARDS, MAX_TASKS, type DotDomainHandle } from './s
 import { apply } from './tools.ts'
 import { forceReleasePayload } from './work-board.ts'
 import { WorkBook } from './work.ts'
+
+const { linkMock } = vi.hoisted(() => ({ linkMock: vi.fn<typeof import('node:fs/promises').link>() }))
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  linkMock.mockImplementation(fs.link)
+  return { ...fs, link: linkMock }
+})
 
 function makeFakeDomain() {
   const tables: Record<string, Map<string, unknown>> = {
@@ -224,6 +231,39 @@ describe('2. Runtime tools/pre-execute WriteScope enforcement on child sessions'
 })
 
 describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan snapshot GC', () => {
+  it.each(['EPERM', 'ENOTSUP', 'EXDEV'])('publishes complete snapshots when hard links fail with %s', async code => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-no-links-'))
+    const root = join(home, 'project')
+    const first = join(home, 'artifacts', 'base-1')
+    const empty = join(home, 'artifacts', 'sub-1')
+    try {
+      mkdirSync(root)
+      const source = join(root, 'body.txt')
+      writeFileSync(source, 'body')
+      const { files } = await captureScopeAsync(root, source, 'file')
+      await linkMock.withImplementation(async () => {
+        throw Object.assign(new Error('hard links unavailable'), { code })
+      }, async () => {
+        await saveSnapshot(empty, [], undefined, { root, empty: true })
+        const outcomes = await Promise.allSettled([
+          saveSnapshot(first, files, undefined, { root }),
+          saveSnapshot(first, [], undefined, { root, empty: true }),
+        ])
+        expect(outcomes.filter(item => item.status === 'fulfilled')).toHaveLength(1)
+        const manifest = readManifest(first)
+        expect(manifest).toEqual((outcomes.find(item => item.status === 'fulfilled') as PromiseFulfilledResult<typeof manifest>).value)
+        expect(readdirSync(first)).toEqual(['manifest.json'])
+        expect(readManifest(empty)).toMatchObject({ empty: true, saved: [] })
+        const body = join(home, 'artifacts', 'base-2')
+        await saveSnapshot(body, files, undefined, { root })
+        expect(readSnapshotEntry(body, 'body.txt')).toEqual(new TextEncoder().encode('body'))
+        expect(readdirSync(join(home, 'cas-blobs'))).toEqual([readManifest(body).saved[0]!.sha256])
+      })
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('captures asynchronously, validates manifests without reading all blobs, reads single entries, enforces size limits, and prunes unreferenced snapshots', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dot-art-async-'))
     const home = mkdtempSync(join(tmpdir(), 'dot-art-home-'))

@@ -7,7 +7,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile, execFileSync } from 'node:child_process'
-import { constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { link, lstat as lstatAsync, mkdir, open, readdir as readdirAsync, readlink as readlinkAsync, realpath as realpathAsync, rm, stat as statAsync, writeFile, type FileHandle } from 'node:fs/promises'
 import path, { dirname, join, relative, resolve } from 'node:path'
 import { absoluteScopePath, canonicalPath, scopeWrites, type WriteScope } from './work.ts'
@@ -194,6 +194,22 @@ async function verifyBlob(target: string, entry: SnapshotEntry): Promise<boolean
   return true
 }
 
+async function publishFile(temporary: string, target: string): Promise<boolean> {
+  try {
+    await link(temporary, target)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EEXIST') return false
+    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS'].includes(code ?? '')) throw error
+    // Both paths are in the same directory. Keep the existence check and
+    // atomic rename synchronous so another fallback cannot overwrite ours.
+    if (lstatSync(target, { throwIfNoEntry: false })) return false
+    renameSync(temporary, target)
+    return true
+  }
+}
+
 async function saveBlob(cas: string, file: SnapshotFile, verified: Set<string>): Promise<SnapshotEntry> {
   const sourceDigest = async (copy?: FileHandle) => {
     try { return await digestFile(file.source, file.path, file.maxFileBytes, copy) } catch (error) {
@@ -211,8 +227,8 @@ async function saveBlob(cas: string, file: SnapshotFile, verified: Set<string>):
       let written: typeof digest
       try { written = await sourceDigest(copy) } finally { await copy.close() }
       if (written.sha256 !== entry.sha256 || written.bytes !== entry.bytes) throw new SnapshotSourceError(`file ${entry.path} changed during snapshot`)
-      try { await link(temporary, target) } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !(await verifyBlob(target, entry))) throw error
+      if (!(await publishFile(temporary, target)) && !(await verifyBlob(target, entry))) {
+        throw new SnapshotError(`missing blob ${entry.path}`)
       }
     } finally {
       await rm(temporary, { force: true })
@@ -243,7 +259,7 @@ export async function saveSnapshot(dir: string, files: readonly (SnapshotFile | 
     const temporary = join(dir, `.manifest-${randomUUID()}`)
     try {
       await writeFile(temporary, JSON.stringify(manifest), { flag: 'wx' })
-      await link(temporary, manifestPath)
+      if (!(await publishFile(temporary, manifestPath))) throw new SnapshotError(`snapshot ${dir} is immutable`)
     } finally {
       await rm(temporary, { force: true })
     }

@@ -6443,6 +6443,29 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('excludes unsafe symlink placeholders without aborting baseline capture or delivery', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-unsafe-placeholder-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      await runGit(['config', 'core.symlinks', 'false'], repo)
+      for (const [name, target] of [['outside', '..'], ['credential', '.env']] as const) {
+        const blob = await runGit(['hash-object', '-w', '--stdin'], repo, { input: Buffer.from(target) })
+        await runGit(['update-index', '--add', '--cacheinfo', `120000,${blob},${name}`], repo)
+      }
+      await runGit(['commit', '-m', 'Track unsafe links'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit the file', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const runId = await finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'a.ts'), 'task edit'))
+      const baseline = readSnapshot(join(home, 'artifacts', h.store.work.run(runId)!.baselineRefs[0]!.artifactRef))
+      expect([...baseline.bodies.keys()]).toEqual(['a.ts'])
+      expect(baseline.manifest.exclusions).toEqual(expect.arrayContaining([
+        { path: 'outside', reason: expect.stringMatching(/^symlink:blocked:[a-f0-9]{64}$/) },
+        { path: 'credential', reason: expect.stringMatching(/^symlink:blocked:[a-f0-9]{64}$/) },
+      ]))
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.each([false, true])('offers a corrected verification for an approved legacy subdirectory delivery (rework: %s)', async rework => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-subdir-')
     const h = setup(undefined, undefined, home, { git: runGit })

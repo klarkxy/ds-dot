@@ -933,7 +933,7 @@ function gitlinkBody(target: string, indexOid: string): Buffer | undefined {
   return GIT_OID.test(head) ? Buffer.from(head) : undefined
 }
 
-function scanNode(root: string, target: string, index: SnapshotGitIndex | undefined, linked: boolean, platform: NodeJS.Platform): SnapshotNodeBody | undefined {
+function scanNode(root: string, target: string, index: SnapshotGitIndex | undefined, linked: boolean, platform: NodeJS.Platform): SnapshotNodeBody | SnapshotExclusion | undefined {
   const rel = relativePath(root, target)
   const key = foldRel(rel, platform)
   const oid = index?.gitlinks.get(key)
@@ -942,13 +942,13 @@ function scanNode(root: string, target: string, index: SnapshotGitIndex | undefi
     if (!body) throw new SnapshotError(`could not read gitlink ${relativePath(root, target)}`)
     return { node: 'gitlink', body }
   }
-  if (index && !credentialLikePath(target)) {
+  if (index) {
     const placeholder = !linked && index.placeholders.has(key)
     const raw = placeholder ? readSnapshotRegular(root, rel) : linked ? readLinkBytes(target) : undefined
     if (raw) {
-      const body = linkBody(index.root, target, raw, platform)
+      const body = credentialLikePath(target) ? undefined : linkBody(index.root, target, raw, platform)
       if (body) return { node: 'symlink', body }
-      if (placeholder) throw new SnapshotError(`refusing to capture an unsafe symlink at ${rel}`)
+      if (placeholder) return { path: rel, reason: `symlink:blocked:${sha256(raw)}` }
     }
   }
   return undefined
@@ -969,7 +969,7 @@ export function readSnapshotNode(root: string, rel: string, node: SnapshotNode):
   const index = readSnapshotGitIndex(root, process.platform)
   if (!scopeParentClear(root, target, index, process.platform)) return undefined
   const actual = scanNode(root, target, index, linkAt(target), process.platform)
-  return actual?.node === node ? actual.body : undefined
+  return actual && 'node' in actual && actual.node === node ? actual.body : undefined
 }
 
 export function readSnapshotRegular(root: string, rel: string): Buffer | undefined {
@@ -1005,6 +1005,7 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
   const linked = !!stat && isLink(scope, platform)
   const node = scanNode(root, scope, index, linked, platform)
   const scopeRel = relativePath(root, scope)
+  if (node && 'reason' in node) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   const legacy = legacyLink(filter, scopeRel, node, platform)
   if (legacy) return { files: [], exclusions: [legacy] }
   if (node) return { files: [scopeRel], nodes: new Map([[scopeRel, node]]), exclusions: [] }
@@ -1026,6 +1027,7 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
       const rel = relativePath(root, full)
       const link = entry.isSymbolicLink() || linkAt(full, platform)
       const special = scanNode(root, full, index, link, platform)
+      if (special && 'reason' in special) { exclusions.push(special); continue }
       const legacy = legacyLink(filter, rel, special, platform)
       if (legacy) { exclusions.push(legacy); continue }
       if (special && (active.protectedExact.has(foldRel(rel, platform)) || (!ignoredDirName(entry.name, platform) && !ignoredFileName(entry.name, platform) && !ignoredCovers(active, rel, platform)))) {
@@ -1116,6 +1118,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   const linked = !!scopeStat && await isLinkAsync(scope, platform)
   const node = scanNode(root, scope, index, linked, platform)
   const scopeRel = relativePath(root, scope)
+  if (node && 'reason' in node) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   const legacy = legacyLink(filter, scopeRel, node, platform)
   if (legacy) return { files: [], exclusions: [legacy] }
   if (node) return { files: [scopeRel], nodes: new Map([[scopeRel, node]]), exclusions: [] }
@@ -1138,6 +1141,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
       const rel = relativePath(root, full)
       const link = entry.isSymbolicLink() || await linkAtAsync(full, platform)
       const special = scanNode(root, full, index, link, platform)
+      if (special && 'reason' in special) { exclusions.push(special); continue }
       const legacy = legacyLink(filter, rel, special, platform)
       if (legacy) { exclusions.push(legacy); continue }
       if (special && (active.protectedExact.has(foldRel(rel, platform)) || (!ignoredDirName(entry.name, platform) && !ignoredFileName(entry.name, platform) && !ignoredCovers(active, rel, platform)))) {

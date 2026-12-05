@@ -1381,13 +1381,11 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   const top = probe && snapshotWorkTree(probe)
   let index: SnapshotGitIndex | undefined
   if (top) {
-    const [stage, symlinks] = await Promise.all([
-      git('ls-files', '--stage', '-z').catch(error => throwSnapshotGitIndexError(root, error)),
-      git('config', '--bool', 'core.symlinks').then(value => value.toString().trim() !== 'false', (error: GitIndexCommandFailure) => {
-        if (gitExitCode(error) !== 1 || error.stderr?.length) throw error
-        return true
-      }),
-    ])
+    const stage = await git('ls-files', '--stage', '-z').catch(error => throwSnapshotGitIndexError(root, error))
+    const symlinks = await git('config', '--bool', 'core.symlinks').then(value => value.toString().trim() !== 'false', (error: GitIndexCommandFailure) => {
+      if (gitExitCode(error) !== 1 || error.stderr?.length) throw error
+      return true
+    })
     index = snapshotGitIndex(top, stage, symlinks, platform)
   }
   const parentGap = scopeParentGap(root, scope, index, platform, filter)

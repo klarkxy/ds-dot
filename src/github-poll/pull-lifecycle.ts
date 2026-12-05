@@ -1,10 +1,11 @@
 // Adapted from deepseek-ai/dsh-superagent-prototype@8c32a9d (MIT).
 import { z } from 'zod'
 import type { InboxEventInput, InboxRecord, TaskLink } from '../contracts.ts'
+import { githubPullRequestState, normalizeGithubThread } from '../github-thread.ts'
 import { applyLinkEvent, linkMatchesSubject, makeTaskLink, threadClosed as updateClosedLinks } from '../links.ts'
 import { normalizeGithubRepo } from '../settings.ts'
 import { changeIsTerminal, type ChangeRecord, type RunRecord } from '../work.ts'
-import { GITHUB_SUMMARY_MAX, GITHUB_TITLE_MAX, UserSchema, clipText, deterministicKey, githubAuthorAssociation, sameName, timestampMs } from './triggers.ts'
+import { UserSchema, deterministicKey, sameName, timestampMs } from './triggers.ts'
 
 export const PullSchema = z.object({
   number: z.number().int().positive(),
@@ -44,31 +45,21 @@ export function buildPullInboxInput(params: {
   const merged = params.action === 'closed' && (params.pr.merged === true || Boolean(params.pr.merged_at))
   const eventAction = merged ? 'merged' : params.action
   const at = timestampMs(params.pr.merged_at ?? params.pr.closed_at ?? params.pr.updated_at ?? params.pr.created_at, params.now)
-  const parts: string[] = []
-  if (params.pr.head.sha) parts.push(`head ${params.pr.head.sha.slice(0, 10)}`)
-  if (params.pr.base?.ref) parts.push(`→ ${params.pr.base.ref}`)
-  if (merged) parts.push('merged')
-  if (params.action === 'opened' && params.pr.body) parts.push(params.pr.body)
-  const headRepo = params.pr.head.repo?.full_name ? params.pr.head.repo.full_name.toLowerCase() : undefined
+  const view = normalizeGithubThread({
+    kind: 'pull', action: eventAction, repo, number: params.pr.number, title: params.pr.title, body: params.pr.body,
+    actor: params.action === 'closed' ? (merged ? params.pr.merged_by?.login : undefined) : params.pr.user.login,
+    association: params.action === 'closed' ? undefined : params.pr.author_association,
+    url: params.pr.html_url, headSha: params.pr.head.sha, baseRef: params.pr.base?.ref,
+    headRef: params.pr.head.ref, headRepo: params.pr.head.repo?.full_name,
+  })
   return {
+    ...view,
     source: 'github',
     sourceId: params.sourceId,
     deliveryId: `gh-poll:${deterministicKey('github-pr', repo, String(params.pr.number), eventAction, params.pr.merged_at ?? params.pr.closed_at ?? params.pr.created_at ?? '')}`,
-    type: `pull_request.${eventAction}`,
-    subject: `${repo}#${params.pr.number}`,
-    title: clipText(params.pr.title || `pull request ${eventAction}`, GITHUB_TITLE_MAX),
-    ...(params.action === 'closed' ? (merged && params.pr.merged_by?.login ? { actor: params.pr.merged_by.login } : {}) : { actor: params.pr.user.login }),
-    ...(params.action !== 'closed' && githubAuthorAssociation(params.pr.author_association) ? { actorRole: githubAuthorAssociation(params.pr.author_association) } : {}),
     url: params.pr.html_url,
-    summary: clipText(parts.join(' · '), GITHUB_SUMMARY_MAX),
     receivedAt: at,
-    pullRequestState: {
-      state: merged ? 'merged' : params.action === 'closed' ? 'closed' : 'open',
-      at,
-      type: `pull_request.${eventAction}` as 'pull_request.opened' | 'pull_request.reopened' | 'pull_request.closed' | 'pull_request.merged',
-    },
-    headRef: params.pr.head.ref,
-    ...(headRepo ? { headRepo } : {}),
+    pullRequestState: githubPullRequestState(view.type, at),
     originSource: 'github-poll',
   }
 }

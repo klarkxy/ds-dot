@@ -6,7 +6,8 @@
  * retry then reject so a failed write is not treated as an acknowledgement.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { GITHUB_AUTHOR_ASSOCIATIONS, type GithubAuthorAssociation, type InboxEventInput } from './contracts.ts'
+import type { InboxEventInput } from './contracts.ts'
+import { GITHUB_SUMMARY_MAX as SUMMARY_MAX, GITHUB_TITLE_MAX as TITLE_MAX, clipText as clip, flattenText as flatten, githubAuthorRole, githubPullRequestState, normalizeGithubThread } from './github-thread.ts'
 
 export interface VerifiedWebhookDelivery {
   readonly kind: string
@@ -119,18 +120,10 @@ export function installInboxIngress(
 
 // ---- normalization ---------------------------------------------------------
 
-const TITLE_MAX = 200
-const SUMMARY_MAX = 500
-
 const rec = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const str = (value: unknown): string => typeof value === 'string' ? value : ''
 const num = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
-const flatten = (text: string): string => text.replace(/\s+/g, ' ').trim()
-const clip = (text: string, max: number): string => {
-  const flat = flatten(text)
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`
-}
 const shortSha = (value: unknown): string | undefined => {
   const sha = str(value)
   return sha ? sha.slice(0, 10) : undefined
@@ -141,10 +134,6 @@ type EventView = Omit<InboxEventInput, keyof Base>
 interface EventCtx { readonly repo: string; readonly sender?: string }
 
 const actor = (primary: string | undefined, fallback?: string) => (primary || fallback) ? { actor: primary || fallback } : {}
-const authorRole = (value: unknown): { readonly actorRole: GithubAuthorAssociation } | Record<string, never> => {
-  const upper = str(value).trim().toUpperCase()
-  return GITHUB_AUTHOR_ASSOCIATIONS.includes(upper as GithubAuthorAssociation) ? { actorRole: upper as GithubAuthorAssociation } : {}
-}
 const link = (value: unknown) => str(value) ? { url: str(value) } : {}
 
 const NOISY_CONCLUSIONS = ['success', 'skipped', 'neutral']
@@ -190,18 +179,14 @@ export function normalizeGithub(delivery: VerifiedWebhookDelivery): InboxEventIn
   const deliveryId = str(delivery.deliveryId)
   if (!sourceId || !deliveryId) return undefined
   const receivedAt = num(delivery.receivedAt) ?? 0
-  const lifecycleType = ['pull_request.opened', 'pull_request.reopened', 'pull_request.closed', 'pull_request.merged'].includes(view.type)
-    ? view.type as 'pull_request.opened' | 'pull_request.reopened' | 'pull_request.closed' | 'pull_request.merged'
-    : undefined
+  const pullRequestState = githubPullRequestState(view.type, receivedAt)
   return {
     ...view,
     source: str(delivery.kind) || 'github',
     sourceId,
     deliveryId,
     receivedAt,
-    ...(lifecycleType
-      ? { pullRequestState: { state: lifecycleType === 'pull_request.merged' ? 'merged' : lifecycleType === 'pull_request.closed' ? 'closed' : 'open', at: receivedAt, type: lifecycleType } }
-      : {}),
+    ...(pullRequestState ? { pullRequestState } : {}),
     // Flatten untrusted whitespace so a workflow name cannot inject notice
     // lines, but do not clip: subject is the coalesce key and two long names
     // that share a prefix must stay distinct.
@@ -212,59 +197,33 @@ export function normalizeGithub(delivery: VerifiedWebhookDelivery): InboxEventIn
 
 function pullRequest(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
   const action = str(p.action)
-  if (!['opened', 'reopened', 'ready_for_review', 'closed', 'review_requested'].includes(action)) return undefined
+  if (action !== 'opened' && action !== 'reopened' && action !== 'ready_for_review' && action !== 'closed' && action !== 'review_requested') return undefined
   const pr = rec(p.pull_request)
   if (!pr) return undefined
-  const number = num(pr.number) ?? num(p.number)
-  const merged = action === 'closed' && pr.merged === true
-  const parts: string[] = []
-  const head = shortSha(rec(pr.head)?.sha)
-  if (head) parts.push(`head ${head}`)
-  const baseRef = str(rec(pr.base)?.ref)
-  if (baseRef) parts.push(`→ ${baseRef}`)
-  if (merged) parts.push('merged')
-  if (action === 'review_requested') {
-    const reviewers = [p.requested_reviewer, ...Array.isArray(pr.requested_reviewers) ? pr.requested_reviewers : []]
-      .map(row => str(rec(row)?.login)).filter(Boolean)
-    if (reviewers.length) parts.push(`review requested from ${[...new Set(reviewers)].join(', ')}`)
-  }
-  if (action === 'opened') parts.push(str(pr.body))
-  const headRef = str(rec(pr.head)?.ref)
-  const headRepo = str(rec(rec(pr.head)?.repo)?.full_name).toLowerCase()
-  return {
-    type: `pull_request.${merged ? 'merged' : action}`,
-    subject: number !== undefined ? `${ctx.repo}#${number}` : ctx.repo,
-    title: clip(str(pr.title) || `pull request ${merged ? 'merged' : action}`, TITLE_MAX),
-    ...actor(undefined, ctx.sender),
-    ...link(pr.html_url),
-    summary: clip(parts.join(' · '), SUMMARY_MAX),
-    ...(ctx.sender && ctx.sender === str(rec(pr.user)?.login) ? authorRole(pr.author_association) : {}),
-    ...(headRef ? { headRef } : {}),
-    ...(headRepo ? { headRepo } : {}),
-  }
+  const reviewers = action === 'review_requested'
+    ? [p.requested_reviewer, ...Array.isArray(pr.requested_reviewers) ? pr.requested_reviewers : []]
+        .map(row => str(rec(row)?.login)).filter(Boolean)
+    : undefined
+  return normalizeGithubThread({
+    kind: 'pull', action: action === 'closed' && pr.merged === true ? 'merged' : action,
+    repo: ctx.repo, number: num(pr.number) ?? num(p.number), title: str(pr.title), body: str(pr.body),
+    actor: ctx.sender, association: ctx.sender === str(rec(pr.user)?.login) ? str(pr.author_association) : undefined,
+    url: str(pr.html_url), headSha: str(rec(pr.head)?.sha), baseRef: str(rec(pr.base)?.ref), reviewers,
+    ...pullHead(pr),
+  })
 }
 
 function issue(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
   const action = str(p.action)
-  if (!['opened', 'reopened', 'closed', 'assigned'].includes(action)) return undefined
+  if (action !== 'opened' && action !== 'reopened' && action !== 'closed' && action !== 'assigned') return undefined
   const row = rec(p.issue)
   if (!row) return undefined
-  const number = num(row.number) ?? num(p.number)
-  const parts: string[] = []
-  if (action === 'assigned') {
-    const assignee = str(rec(p.assignee)?.login) || str(rec(row.assignee)?.login)
-    if (assignee) parts.push(`assigned to ${assignee}`)
-  }
-  if (action === 'opened') parts.push(str(row.body))
-  return {
-    type: `issues.${action}`,
-    subject: number !== undefined ? `${ctx.repo}#${number}` : ctx.repo,
-    title: clip(str(row.title) || `issue ${action}`, TITLE_MAX),
-    ...actor(undefined, ctx.sender),
-    ...link(row.html_url),
-    summary: clip(parts.join(' · '), SUMMARY_MAX),
-    ...(ctx.sender && ctx.sender === str(rec(row.user)?.login) ? authorRole(row.author_association) : {}),
-  }
+  return normalizeGithubThread({
+    kind: 'issue', action, repo: ctx.repo, number: num(row.number) ?? num(p.number), title: str(row.title),
+    body: str(row.body), actor: ctx.sender, url: str(row.html_url),
+    association: ctx.sender === str(rec(row.user)?.login) ? str(row.author_association) : undefined,
+    assignee: str(rec(p.assignee)?.login) || str(rec(row.assignee)?.login),
+  })
 }
 
 function issueComment(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
@@ -272,16 +231,22 @@ function issueComment(p: Record<string, unknown>, ctx: EventCtx): EventView | un
   const row = rec(p.issue)
   const comment = rec(p.comment)
   if (!row || !comment) return undefined
-  const number = num(row.number) ?? num(p.number)
   const onPr = rec(row.pull_request) !== undefined
+  return normalizeGithubThread({
+    kind: 'conversation', fallbackTitle: onPr ? 'pull request comment' : 'issue comment',
+    ...threadCommentFields(p, ctx, row, comment),
+  })
+}
+
+function pullHead(pr: Record<string, unknown>) {
+  const head = rec(pr.head)
+  return { headRef: str(head?.ref) || undefined, headRepo: str(rec(head?.repo)?.full_name) }
+}
+
+function threadCommentFields(p: Record<string, unknown>, ctx: EventCtx, thread: Record<string, unknown>, comment: Record<string, unknown>) {
   return {
-    type: 'issue_comment.created',
-    subject: number !== undefined ? `${ctx.repo}#${number}` : ctx.repo,
-    title: clip(str(row.title) || `${onPr ? 'pull request' : 'issue'} comment`, TITLE_MAX),
-    ...actor(str(rec(comment.user)?.login), ctx.sender),
-    ...authorRole(comment.author_association),
-    ...link(comment.html_url),
-    summary: clip(str(comment.body), SUMMARY_MAX),
+    repo: ctx.repo, number: num(thread.number) ?? num(p.number), title: str(thread.title), body: str(comment.body),
+    actor: str(rec(comment.user)?.login) || ctx.sender, association: str(comment.author_association), url: str(comment.html_url),
   }
 }
 
@@ -290,23 +255,10 @@ function reviewComment(p: Record<string, unknown>, ctx: EventCtx): EventView | u
   const pr = rec(p.pull_request)
   const comment = rec(p.comment)
   if (!pr || !comment) return undefined
-  const number = num(pr.number) ?? num(p.number)
-  const path = str(comment.path)
-  const line = num(comment.line) ?? num(comment.original_line)
-  const where = path ? `${path}${line !== undefined ? `:${line}` : ''} — ` : ''
-  const headRef = str(rec(pr.head)?.ref)
-  const headRepo = str(rec(rec(pr.head)?.repo)?.full_name).toLowerCase()
-  return {
-    type: 'pull_request_review_comment.created',
-    subject: number !== undefined ? `${ctx.repo}#${number}` : ctx.repo,
-    title: clip(str(pr.title) || 'review comment', TITLE_MAX),
-    ...actor(str(rec(comment.user)?.login), ctx.sender),
-    ...authorRole(comment.author_association),
-    ...link(comment.html_url),
-    summary: clip(`${where}${str(comment.body)}`, SUMMARY_MAX),
-    ...(headRef ? { headRef } : {}),
-    ...(headRepo ? { headRepo } : {}),
-  }
+  return normalizeGithubThread({
+    kind: 'inline', path: str(comment.path), line: num(comment.line) ?? num(comment.original_line),
+    ...threadCommentFields(p, ctx, pr, comment), ...pullHead(pr),
+  })
 }
 
 function pullRequestReview(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
@@ -314,21 +266,10 @@ function pullRequestReview(p: Record<string, unknown>, ctx: EventCtx): EventView
   const review = rec(p.review)
   const pr = rec(p.pull_request)
   if (!review || !pr) return undefined
-  const number = num(pr.number) ?? num(p.number)
-  const state = str(review.state) || 'submitted'
-  const headRef = str(rec(pr.head)?.ref)
-  const headRepo = str(rec(rec(pr.head)?.repo)?.full_name).toLowerCase()
-  return {
-    type: `pull_request_review.${state}`,
-    subject: number !== undefined ? `${ctx.repo}#${number}` : ctx.repo,
-    title: clip(str(pr.title) || `review ${state}`, TITLE_MAX),
-    ...actor(str(rec(review.user)?.login), ctx.sender),
-    ...authorRole(review.author_association),
-    ...link(review.html_url),
-    summary: clip(`state ${state}${str(review.body) ? ` — ${str(review.body)}` : ''}`, SUMMARY_MAX),
-    ...(headRef ? { headRef } : {}),
-    ...(headRepo ? { headRepo } : {}),
-  }
+  return normalizeGithubThread({
+    kind: 'review', state: str(review.state) || 'submitted',
+    ...threadCommentFields(p, ctx, pr, review), ...pullHead(pr),
+  })
 }
 
 function discussionComment(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
@@ -342,7 +283,7 @@ function discussionComment(p: Record<string, unknown>, ctx: EventCtx): EventView
     subject: `${ctx.repo}:discussion#${number ?? ''}`,
     title: clip(str(discussion.title) || 'discussion comment', TITLE_MAX),
     ...actor(str(rec(comment.user)?.login), ctx.sender),
-    ...authorRole(comment.author_association),
+    ...githubAuthorRole(str(comment.author_association)),
     ...link(comment.html_url),
     summary: clip(str(comment.body), SUMMARY_MAX),
   }

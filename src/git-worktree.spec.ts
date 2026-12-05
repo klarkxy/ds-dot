@@ -255,6 +255,30 @@ describe.skipIf(!gitAvailable)('git worktrees (real git)', { timeout: 30_000 }, 
     } finally { cleanup() }
   })
 
+  it('refuses a staging mismatch before committing and restores the exact index', async () => {
+    const { repo, home, cleanup } = makeRepo()
+    try {
+      const { worktree } = await createTaskWorktree({ dir: repo, homeDir: home })
+      const head = await runGit(['rev-parse', 'HEAD'], worktree)
+      const index = await runGit(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktree)
+      writeFileSync(join(worktree, 'a.txt'), 'accepted')
+      const git: GitRunner = async (args, cwd, options) => {
+        if (args.includes('add') && args.includes('-f')) {
+          const oid = await runGit(['hash-object', '-w', '--stdin'], cwd, { input: Buffer.from('different') })
+          await runGit(['update-index', '--cacheinfo', `100644,${oid},a.txt`], cwd)
+          return ''
+        }
+        return runGit(args, cwd, options)
+      }
+      await runGit(['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=dirty'], worktree)
+      const indexBefore = readFileSync(index)
+      await expect(commitDelivery({ worktree, files: [{ path: 'a.txt', kind: 'modified' }], message: 'deliver' }, git))
+        .resolves.toMatchObject({ ok: false, message: expect.stringContaining('differs from acceptance') })
+      expect(await runGit(['rev-parse', 'HEAD'], worktree)).toBe(head)
+      expect(readFileSync(index)).toEqual(indexBefore)
+    } finally { cleanup() }
+  })
+
   it('commitDelivery refuses edits, missing delivered files and anything extra', async () => {
     const { repo, home, cleanup } = makeRepo()
     try {

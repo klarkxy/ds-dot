@@ -5,7 +5,7 @@
  * delivery from the panel; nothing here touches a checkout dot did not create.
  */
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { lstat, realpath } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import path, { isAbsolute, join, relative, resolve } from 'node:path'
@@ -287,7 +287,7 @@ export async function commitDelivery(input: {
       return { ok: false, message: `worktree changed since acceptance: ${file.path} was edited` }
     }
     const oid = file.node === 'gitlink' ? Buffer.from(bytes).toString()
-      : await git(file.node === 'symlink' ? ['hash-object', '--stdin'] : ['hash-object', '--path', file.path, '--stdin'], worktree, { input: Buffer.from(bytes) })
+      : await git(file.node === 'symlink' ? ['hash-object', '-w', '--stdin'] : ['hash-object', '--path', file.path, '--stdin'], worktree, { input: Buffer.from(bytes) })
     expectedOids.set(file.path, oid)
   }
   // -uall lists each new file inside an untracked directory instead of just the
@@ -314,8 +314,8 @@ export async function commitDelivery(input: {
   if (extraCommittedBefore.length > 0) {
     return { ok: false, message: `worktree changed since acceptance: unexpected committed changes outside the delivery (${extraCommittedBefore.join(', ')})` }
   }
-  const present = input.files.filter(file => file.kind !== 'deleted' && file.node !== 'gitlink').map(file => file.path)
-  const gitlinks = input.files.filter(file => file.kind !== 'deleted' && file.node === 'gitlink')
+  const present = input.files.filter(file => file.kind !== 'deleted' && !file.node).map(file => file.path)
+  const nodes = input.files.filter(file => file.kind !== 'deleted' && file.node)
   const deleted = input.files.filter(file => file.kind === 'deleted').map(file => file.path)
   if (deleted.length > 0) {
     const sparse = await git(['--literal-pathspecs', 'ls-files', '-t', '--', ...deleted], worktree, { stdoutLineMatch: row => row.startsWith('S ') })
@@ -324,34 +324,53 @@ export async function commitDelivery(input: {
   // Remove exact index entries before adding files that may replace them
   // with directories. -f so an ignored-but-delivered file is staged.
   // --literal-pathspecs keeps names like app/[id]/page.tsx exact, never globs.
-  if (deleted.length > 0) await git(['update-index', '--force-remove', '--', ...deleted], worktree)
-  if (present.length > 0) await git(['--literal-pathspecs', 'add', '-f', '--', ...present], worktree)
-  for (const file of gitlinks) await git(['update-index', '--add', '--cacheinfo', `160000,${expectedOids.get(file.path)},${file.path}`], worktree)
-  const clean = await git(['diff', '--cached', '--quiet', '--ignore-submodules=none'], worktree).then(() => true, () => false)
-  if (!clean) {
-    await git(['commit', '-m', input.message], worktree)
+  const indexPath = await git(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktree)
+  const indexBefore = existsSync(indexPath) ? readFileSync(indexPath) : undefined
+  const restoreIndex = () => {
+    if (indexBefore) writeFileSync(indexPath, indexBefore)
+    else rmSync(indexPath, { force: true })
+  }
+  const verifyTree = async (tree: string): Promise<string | undefined> => {
+    const extraPaths = await unexpectedCommitted(tree)
+    if (extraPaths.length > 0) return `unexpected committed changes outside the delivery (${extraPaths.join(', ')})`
+    const entries = await treeEntries(worktree, tree, input.files.map(file => file.path), git)
+    for (const file of input.files) {
+      const entry = entries.get(file.path)
+      if (file.kind === 'deleted') {
+        if (entry && entry.type !== 'tree') return `${file.path} is still present in the delivery tree`
+        continue
+      }
+      if (!entry || (file.node === 'gitlink' ? entry.mode !== '160000'
+        : file.node === 'symlink' ? entry.mode !== '120000' : !/^100(?:644|755)$/.test(entry.mode))) {
+        return `${file.path} is missing from the delivery tree or has the wrong mode`
+      }
+      if (entry.oid !== expectedOids.get(file.path)) {
+        return `${file.path} committed content differs from acceptance`
+      }
+    }
+  }
+  try {
+    if (deleted.length > 0) await git(['update-index', '--force-remove', '--', ...deleted], worktree)
+    if (present.length > 0) await git(['--literal-pathspecs', 'add', '-f', '--', ...present], worktree)
+    for (const file of nodes) {
+      const mode = file.node === 'symlink' ? '120000' : '160000'
+      await git(['update-index', '--add', '--cacheinfo', `${mode},${expectedOids.get(file.path)},${file.path}`], worktree)
+    }
+    const tree = await git(['write-tree'], worktree)
+    const mismatch = await verifyTree(tree)
+    if (mismatch) {
+      restoreIndex()
+      return { ok: false, message: `worktree changed since acceptance: ${mismatch}` }
+    }
+    const clean = tree === await git(['rev-parse', 'HEAD^{tree}'], worktree)
+    if (!clean) await git(['commit', '-m', input.message], worktree)
+  } catch (error) {
+    restoreIndex()
+    throw error
   }
   const commitSha = await git(['rev-parse', 'HEAD'], worktree)
-  const extraCommittedAfter = await unexpectedCommitted(commitSha)
-  if (extraCommittedAfter.length > 0) {
-    return { ok: false, message: `worktree changed since acceptance: unexpected committed changes outside the delivery (${extraCommittedAfter.join(', ')})` }
-  }
-  const headEntries = await treeEntries(worktree, commitSha, input.files.map(file => file.path), git)
-  for (const file of input.files) {
-    const entry = headEntries.get(file.path)
-    if (file.kind === 'deleted') {
-      if (entry && entry.type !== 'tree') return { ok: false, message: `worktree changed since acceptance: ${file.path} is still committed at HEAD` }
-      continue
-    }
-    if (!entry || (file.node === 'gitlink' ? entry.mode !== '160000'
-      : file.node === 'symlink' ? entry.mode !== '120000' : !/^100(?:644|755)$/.test(entry.mode))) {
-      return { ok: false, message: `worktree changed since acceptance: ${file.path} is missing from HEAD` }
-    }
-    if (entry.oid !== expectedOids.get(file.path)) {
-      return { ok: false, message: `worktree changed since acceptance: ${file.path} committed content differs from acceptance` }
-    }
-  }
-  return { ok: true, commitSha }
+  const mismatch = await verifyTree(commitSha)
+  return mismatch ? { ok: false, message: `worktree changed since acceptance: ${mismatch}` } : { ok: true, commitSha }
 }
 
 export const deliveryRef = (branch: string): string => `refs/dot/deliveries/${branch}`

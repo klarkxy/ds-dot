@@ -930,8 +930,15 @@ function readSnapshotGitIndex(root: string, platform: NodeJS.Platform): Snapshot
   } catch { return undefined }
 }
 
+export function snapshotRepoPrefix(root: string): string | undefined {
+  try {
+    return execFileSync('git', ['rev-parse', '--show-prefix'], { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\r?\n$/, '')
+  } catch { return undefined }
+}
+
 export function isSnapshotSymlinkPlaceholder(root: string, target: string): boolean {
-  return readSnapshotGitIndex(root, process.platform)?.placeholders.has(foldRel(relativePath(root, target))) ?? false
+  const index = readSnapshotGitIndex(root, process.platform)
+  return index?.placeholders.has(foldRel(relativePath(index.root, target))) ?? false
 }
 
 export function snapshotPlaceholderHash(root: string, rel: string, symlinkHash: string): string | undefined {
@@ -945,7 +952,8 @@ export function legacyBaselineSymlinks(manifest: SnapshotManifest, platform: Nod
   const baseline = manifest.gitBaseline
   if (!baseline || !manifest.root || manifest.recordsGitlinks || !manifest.saved.some(entry => !entry.node)) return new Set()
   try {
-    const prefix = execFileSync('git', ['rev-parse', '--show-prefix'], { ...gitOptions, cwd: manifest.root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\r?\n$/, '')
+    const prefix = snapshotRepoPrefix(manifest.root)
+    if (prefix === undefined) return new Set()
     const dirty = new Set(baseline.status.split('\0').filter(Boolean).map(row => foldRel(row.slice(3), platform)))
     const tree = execFileSync('git', [...gitObjectArgs(baseline.commonDir), 'ls-tree', '-r', '-z', '--full-tree', baseline.head], { ...gitOptions, stdio: ['ignore', 'pipe', 'ignore'] })
     const symlinks = new Set<string>()

@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { credentialLikePath } from './approval-risk.ts'
-import { isUnmergedLinkReason, snapshotDigest, snapshotScopeTarget, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
+import { isUnmergedLinkReason, snapshotDigest, snapshotRepoPrefix, snapshotScopeTarget, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
 import { absoluteScopePath, canonicalPath, pathsOverlap, relativePhysicalPath, samePhysicalPath, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WritePath, type WriteScope } from './work.ts'
 
 export interface DeliveryChange {
@@ -313,8 +313,11 @@ function legacySymlinkBody(reason: string, rel: string): Buffer | undefined {
   if (!reason.startsWith('symlink:')) return undefined
   const target = reason.slice('symlink:'.length)
   if (!target || target.startsWith('blocked:') || target.includes('\0') || path.posix.isAbsolute(target) || path.win32.isAbsolute(target) || /^[a-z]:/i.test(target)) return undefined
-  const resolved = path.posix.join(path.posix.dirname(rel), target.replaceAll('\\', '/'))
-  if (resolved === '..' || resolved.startsWith('../') || credentialLikePath(resolved) || resolved.toLowerCase().split('/').includes('.git')) return undefined
+  let resolved = path.posix.dirname(rel)
+  for (const part of target.replaceAll('\\', '/').split('/')) {
+    resolved = path.posix.join(resolved, part)
+    if (resolved === '..' || resolved.startsWith('../') || credentialLikePath(resolved) || resolved.toLowerCase().split('/').includes('.git')) return undefined
+  }
   return Buffer.from(target)
 }
 
@@ -360,6 +363,7 @@ export function writerPrior(
     const snapshot = read(ref.artifactRef)
     if (!snapshot) return { files, missing: ref.artifactRef }
     if (reviewOnly.has(ref.artifactRef)) continue
+    let repoPrefix: string | null | undefined
     for (const entry of snapshot.saved) {
       const rel = root === undefined ? entry.path : rebaseSnapshotPath(entry.path, ref.workspaceRoot, root, platform)
       if (rel === undefined) continue
@@ -373,7 +377,10 @@ export function writerPrior(
       if (rel === undefined) continue
       const key = pathKey(rel, platform)
       if (excludedLinks.has(key) || seen.has(key)) continue
-      const body = legacySymlinkBody(entry.reason, entry.path)
+      if (!entry.reason.startsWith('symlink:')) continue
+      if (repoPrefix === undefined) repoPrefix = snapshotRepoPrefix(snapshot.root) ?? null
+      if (repoPrefix === null) continue
+      const body = legacySymlinkBody(entry.reason, repoPrefix + entry.path)
       if (!body) continue
       seen.add(key)
       files.push({ path: rel, sha256: snapshotDigest(body, 'symlink'), artifactRef: ref.artifactRef, artifactPath: entry.path, legacySymlinkBody: body })
@@ -533,10 +540,14 @@ export function subjectMaterial(
       const recorded = declaredExclusions(baseline)
       if (!baseline || recorded === undefined) continue
       const scopedDelivery = deliveryLinks.filter(item => linkCoveredByRun(run, item.path, subject.workspaceRoot, platform))
+      let repoPrefix: string | null | undefined
       const scopedBaseline = recorded.flatMap(item => {
         if (!isLinkReason(item.reason) || !linkCoveredByRun(run, item.path, ref.workspaceRoot, platform)) return []
         const rel = rebaseSnapshotPath(item.path, ref.workspaceRoot, subject.workspaceRoot, platform)
-        if (rel !== undefined && !excludedLinks.has(pathKey(rel, platform)) && legacySymlinkBody(item.reason, item.path)) return []
+        if (rel !== undefined && !excludedLinks.has(pathKey(rel, platform)) && item.reason.startsWith('symlink:')) {
+          if (repoPrefix === undefined) repoPrefix = snapshotRepoPrefix(baseline.root) ?? null
+          if (repoPrefix !== null && legacySymlinkBody(item.reason, repoPrefix + item.path)) return []
+        }
         return rel === undefined ? [] : [{ ...item, path: rel }]
       })
       if (!sameExclusionSet(scopedBaseline, scopedDelivery, platform)) return 'source link appeared or changed'

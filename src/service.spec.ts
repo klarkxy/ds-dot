@@ -6719,6 +6719,34 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.skipIf(process.platform === 'win32')('recognizes a legacy excluded link from a subdirectory to the repo root', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-link-subdir-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      mkdirSync(join(repo, 'sub'))
+      symlinkSync('../a.ts', join(repo, 'sub', 'alias.ts'))
+      await runGit(['add', 'sub/alias.ts'], repo)
+      await runGit(['commit', '-m', 'Track the link'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Upgrade', goal: 'remove the link', dir: join(repo, 'sub'), isolation: 'none', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => {
+        const run = h.store.work.listRuns().find(item => item.changeId === id)!
+        const dir = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
+        const { recordsGitlinks: _, ...manifest } = readSnapshot(dir).manifest
+        expect(manifest.root).toBe(artifacts.snapshotScopeTarget(repo, 'sub'))
+        writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
+          ...manifest, saved: manifest.saved.filter(file => file.path !== 'alias.ts'),
+          exclusions: [...(manifest.exclusions ?? []), { path: 'alias.ts', reason: 'symlink:../a.ts' }],
+        }))
+        rmSync(join(cwd, 'alias.ts'))
+      })
+      const change = h.store.work.change(id)!
+      expect(h.store.work.verification(change.closeout!.verificationId)?.subject?.changes)
+        .toEqual([{ path: 'alias.ts', kind: 'deleted' }])
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('excludes unsafe symlink placeholders without aborting baseline capture or delivery', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-unsafe-placeholder-')
     const h = setup(undefined, undefined, home, { git: runGit })

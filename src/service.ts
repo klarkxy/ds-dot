@@ -6337,7 +6337,10 @@ export class DotService {
         ? await this.taskWorktreeFor(cwd)
         : undefined
       try {
-        if (worktree !== undefined && paths) paths = this.remapSelfScopePaths(cwd, worktree.cwd, paths)
+        if (worktree !== undefined && paths) {
+          paths = this.worktreeScopePaths(worktree.cwd, this.remapSelfScopePaths(cwd, worktree.cwd, paths, true))
+          this.checkWriteScopeLinks(worktree.cwd, plannedScope(role, input.access, paths, worktree.cwd))
+        }
         change = await this.store.work.createChange({
           title: input.title,
           cwd: worktree?.cwd ?? cwd,
@@ -6364,7 +6367,7 @@ export class DotService {
     } else if (paths && role !== 'review' && input.access === 'write' && change.isolation?.kind === 'worktree') {
       const self = this.options.selfInstall
       if (self?.mode === 'linked' && this.sameRealPath(change.isolation.repoRoot, self.root)) {
-        paths = this.remapSelfScopePaths(change.isolation.repoRoot, change.isolation.worktree, paths)
+        paths = this.remapSelfScopePaths(change.isolation.repoRoot, change.isolation.worktree, paths, true)
       }
     }
     if (paths && role !== 'review' && change.isolation) paths = this.worktreeScopePaths(change.cwd, paths)

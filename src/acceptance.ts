@@ -354,7 +354,7 @@ export function gitlinkOverBaselineFiles(prior: readonly PriorFile[], captured: 
     if (entry.node) continue
     for (let slash = entry.path.lastIndexOf('/'); slash > 0; slash = entry.path.lastIndexOf('/', slash - 1)) {
       const parent = entry.path.slice(0, slash)
-      if (gitlinks.has(foldRel(parent, platform))) return `baseline ${entry.artifactRef} contains ordinary files under gitlink ${parent}; re-run from a fresh baseline`
+      if (gitlinks.has(foldRel(parent, platform))) return `baseline ${entry.artifactRef} contains ordinary files under gitlink ${parent}; finish or discard it manually, then dispatch a new task`
     }
   }
 }

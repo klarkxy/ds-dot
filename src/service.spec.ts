@@ -6825,7 +6825,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         if (state === 'empty') rmSync(join(cwd, 'module', 'file.ts'))
         else writeFileSync(join(cwd, 'module', 'file.ts'), 'edited')
       })
-      if (state === 'empty') await expect(closeout).rejects.toThrow(/gitlink module.*re-run from a fresh baseline/)
+      if (state === 'empty') await expect(closeout).rejects.toThrow(/gitlink module.*finish or discard it manually, then dispatch a new task/)
       else {
         await closeout
         const change = h.store.work.change(id)!
@@ -7032,7 +7032,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it('requires a fresh baseline when a restored gitlink hides ordinary baseline files', async () => {
+  it('requires finishing or discarding the task when a restored gitlink hides ordinary baseline files', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-baseline-restored-gitlink-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -7058,7 +7058,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       await expect(h.service.manageTask({
         action: 'closeout', task_id: id, expected_input_ref: change.currentInputRef, expected_input_revision: change.currentRevision,
         checks: [{ requirementRef: 'goal', applicability: 'applicable', verdict: 'pass', evidenceRefs: [`run:${runId}`] }],
-      })).rejects.toThrow(/gitlink module.*re-run from a fresh baseline/)
+      })).rejects.toThrow(/gitlink module.*finish or discard it manually, then dispatch a new task/)
       expect(readFileSync(join(repo, 'module', 'a.ts'), 'utf8')).toBe(original)
     } finally { await h.service.dispose(); cleanup() }
   })
@@ -8280,6 +8280,25 @@ describe.skipIf(!worktreeGitAvailable)('self-checkout guard and self-upgrade', {
       await h2.service.manageTask({ action: 'dispatch', title: 'R', message: 'read dot', dir: join(repo2, 'node_modules', 'ds-dot'), access: 'read' })
       expect(h2.store.work.listChanges().at(-1)!.isolation).toBeUndefined()
     } finally { await h2.service.dispose(); cleanup2() }
+  })
+
+  it.skipIf(process.platform === 'win32').each([false, true])('refuses a self-checkout link scope after isolation (existing task: %s)', async existing => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-self-link-scope-')
+    const h = setup(undefined, undefined, home, { git: runGit, selfInstall: linkedSelf(repo) })
+    try {
+      symlinkSync('a.ts', join(repo, 'alias.ts'))
+      await runGit(['add', 'alias.ts'], repo)
+      await runGit(['commit', '-m', 'Track the link'], repo)
+      const target = existing ? { task_id: JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Self', goal: 'patch dot', dir: repo,
+      })).id } : { title: 'Self', dir: repo }
+      await expect(h.service.manageTask({
+        action: 'dispatch', ...target, message: 'edit', instruction: 'edit', access: 'write',
+        paths: JSON.stringify([{ path: join(repo, 'alias.ts'), type: 'file' }]),
+      })).rejects.toThrow(/alias\.ts.*scope the link's parent directory/)
+      expect(h.store.work.listRuns()).toHaveLength(0)
+      if (!existing) expect(h.store.work.listChanges()).toHaveLength(0)
+    } finally { await h.service.dispose(); cleanup() }
   })
 
   it('a pre-existing non-isolated self change refuses a write dispatch; isolated and non-self changes run', async () => {

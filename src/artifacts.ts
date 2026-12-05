@@ -581,10 +581,14 @@ function readSavedBody(dir: string, manifest: SnapshotManifest, entry: SnapshotE
 
 /** Read and SHA-256 verify a single file body from a saved snapshot. */
 export function readSnapshotEntry(dir: string, relPath: string, platform: NodeJS.Platform = process.platform): Uint8Array | undefined {
+  return readSnapshotFile(dir, relPath, platform)?.body
+}
+
+export function readSnapshotFile(dir: string, relPath: string, platform: NodeJS.Platform = process.platform): { body: Uint8Array; node?: SnapshotNode } | undefined {
   const manifest = parseManifest(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')))
   const entry = manifest.saved.find(item => sameRel(item.path, relPath, platform))
   if (!entry) return undefined
-  return new Uint8Array(readSavedBody(dir, manifest, entry))
+  return { body: new Uint8Array(readSavedBody(dir, manifest, entry)), node: entry.node }
 }
 
 export function readSnapshot(dir: string): { readonly manifest: SnapshotManifest; readonly bodies: ReadonlyMap<string, Uint8Array> } {

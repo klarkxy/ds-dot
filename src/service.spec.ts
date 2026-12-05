@@ -6529,6 +6529,26 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.skipIf(process.platform === 'win32')('shows a type-only change when a regular file becomes a symlink', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-diff-node-type-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      writeFileSync(join(repo, 'alias.ts'), 'a.ts')
+      await runGit(['add', 'alias.ts'], repo)
+      await runGit(['commit', '-m', 'Track the file'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Convert', goal: 'convert the file', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => {
+        rmSync(join(cwd, 'alias.ts'))
+        symlinkSync('a.ts', join(cwd, 'alias.ts'))
+      })
+      const change = h.store.work.change(id)!
+      expect(h.service.readWorkSource(id, 'change', 'alias.ts', {
+        verificationId: change.closeout!.verificationId, inputRef: change.currentInputRef, inputRevision: change.currentRevision,
+      }, { view: 'diff' })).toMatchObject({ ok: true, body: expect.stringContaining('new mode 120000') })
+    } finally { await h.service.dispose(); cleanup() }
+  })
 
 
   it.each([false, true])('offers a corrected verification for an approved legacy subdirectory delivery (rework: %s)', async rework => {

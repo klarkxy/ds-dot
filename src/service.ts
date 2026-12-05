@@ -15,7 +15,7 @@ import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCom
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopeContainsPath, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, baselineCaptures, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile } from './artifacts.ts'
+import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, baselineCaptures, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -5242,23 +5242,27 @@ export class DotService {
     const artifacts = join(this.options.homeDir, 'artifacts')
     const invalid = { ok: false as const, code: 'invalid' as const, message: `${named.path} is binary or larger than 256 KiB; open the full file` }
     let right: Uint8Array = new Uint8Array()
+    let rightNode: SnapshotNode | undefined
     if (named.kind !== 'deleted') {
       if (!artifactName(subject.artifactRef) || artifactName(subject.artifactRef) !== subject.artifactRef) return { ok: false, code: 'invalid', message: 'delivery snapshot is not a single relative id' }
-      let delivered: Uint8Array | undefined
-      try { delivered = readSnapshotEntry(join(artifacts, subject.artifactRef), named.path) } catch { delivered = undefined }
+      let delivered: ReturnType<typeof readSnapshotFile>
+      try { delivered = readSnapshotFile(join(artifacts, subject.artifactRef), named.path) } catch { delivered = undefined }
       if (!delivered) return { ok: false, code: 'missing', message: `${named.path} is missing from the delivery snapshot` }
-      right = delivered
+      right = delivered.body
+      rightNode = delivered.node
     }
     let left: Uint8Array = new Uint8Array()
+    let leftNode: SnapshotNode | undefined
     if (named.kind !== 'added') {
       const prior = this.diffPrior(change, verificationId, subject)
       if (prior.missing) return { ok: false, code: 'missing', message: `baseline ${prior.missing} is missing or incomplete` }
       const entry = prior.files.find(file => foldRel(file.path) === foldRel(named.path))
       if (entry) {
-        let before: Uint8Array | undefined
-        try { before = readSnapshotEntry(join(artifacts, entry.artifactRef), entry.artifactPath) } catch { before = undefined }
+        let before: ReturnType<typeof readSnapshotFile>
+        try { before = readSnapshotFile(join(artifacts, entry.artifactRef), entry.artifactPath) } catch { before = undefined }
         if (!before) return { ok: false, code: 'missing', message: `baseline ${entry.artifactRef} does not contain ${entry.artifactPath}` }
-        left = before
+        left = before.body
+        leftNode = before.node
       }
     }
     if (left.byteLength > 262_144 || right.byteLength > 262_144) return invalid
@@ -5272,7 +5276,9 @@ export class DotService {
     // jsdiff gives up past the timeout instead.
     const patch = createTwoFilesPatch(`a/${named.path}`, `b/${named.path}`, leftText, rightText, undefined, undefined, { context: 3, timeout: 1500 })
     if (patch === undefined) return { ok: false, code: 'invalid', message: `${named.path} has too many changes for a diff; open the full file` }
-    return { ok: true, source: `diff:${named.path}`, body: patch }
+    const kind = (side: string, node?: SnapshotNode) => node ? `${side} mode ${node === 'symlink' ? '120000' : '160000'}` : `${side} type regular file`
+    const header = named.kind === 'modified' && leftNode !== rightNode ? `${kind('old', leftNode)}\n${kind('new', rightNode)}\n` : ''
+    return { ok: true, source: `diff:${named.path}`, body: header + patch }
   }
 
   /** writerPrior re-reads every baseline manifest per file; a subject's baseline set is immutable, so one lookup serves all its files. */

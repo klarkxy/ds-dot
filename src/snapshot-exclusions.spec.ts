@@ -9,8 +9,8 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
-  captureScope, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync,
-  saveLocalSnapshot as saveSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES,
+  captureScope, captureScopeAsync, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync,
+  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
 import { DotService } from './service.ts'
@@ -113,6 +113,40 @@ it.skipIf(!gitAvailable)('keeps scoped Git baseline bytes through edits, checkou
   } finally {
     h.cleanup()
     rmSync(repo, { recursive: true, force: true })
+  }
+}, 25_000)
+
+it.skipIf(!gitAvailable)('keeps the pre-work body when a shared clone loses its borrowed Git object', async () => {
+  const source = initGitRepo()
+  const home = tmp('dot-excl-shared-git-')
+  const repo = join(home, 'clone')
+  const checkout = join(home, 'linked-checkout')
+  const artifact = join(home, 'artifacts', 'base-1')
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' })
+  try {
+    git(source, 'config', 'core.autocrlf', 'false')
+    writeFileSync(join(source, 'file.txt'), 'before\n')
+    git(source, 'add', '.')
+    git(source, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Before')
+    const branch = git(source, 'symbolic-ref', '--short', 'HEAD').trim()
+    const oid = git(source, 'rev-parse', 'HEAD:file.txt').trim()
+    git(home, 'clone', '--shared', '--config', 'core.autocrlf=false', source, repo)
+    git(repo, 'worktree', 'add', '--detach', checkout)
+    const captured = await captureScopeAsync(checkout, checkout, 'directory')
+    await saveStreamingSnapshot(artifact, captured.files, undefined, { root: checkout }, true)
+    git(source, 'checkout', '--orphan', 'unrelated')
+    writeFileSync(join(source, 'file.txt'), 'after\n')
+    git(source, 'add', '.')
+    git(source, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'After')
+    git(source, 'branch', '-D', branch)
+    git(source, 'reflog', 'expire', '--expire=now', '--all')
+    git(source, 'gc', '--prune=now')
+    expect(() => git(repo, 'cat-file', '-e', oid)).toThrow()
+    expect(Buffer.from(readSnapshotEntry(artifact, 'file.txt')!).toString()).toBe('before\n')
+    expect(readManifest(artifact).gitBaseline).toBeUndefined()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(source, { recursive: true, force: true })
   }
 }, 25_000)
 

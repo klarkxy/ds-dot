@@ -306,6 +306,7 @@ interface GitBaselinePlan {
 }
 
 async function planGitBaseline(root: string): Promise<GitBaselinePlan | undefined> {
+  if (process.env.GIT_OBJECT_DIRECTORY || process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES) return undefined
   const git = async (...args: string[]) => (await gitExec('git', ['--no-optional-locks', '--no-replace-objects', ...args], { ...gitOptions, cwd: root })).stdout
   try {
     const head = (await git('rev-parse', '--verify', 'HEAD^{commit}')).toString().trim()
@@ -319,6 +320,13 @@ async function planGitBaseline(root: string): Promise<GitBaselinePlan | undefine
     const line = (value: Buffer) => value.toString('utf8').replace(/\r?\n$/, '')
     const commonDir = line(common)
     if (!path.isAbsolute(commonDir)) return undefined
+    if (lstatSync(join(commonDir, 'objects', 'info', 'alternates'), { throwIfNoEntry: false })) return undefined
+    try {
+      await git('config', '--get-regexp', '^(extensions\\.partialclone|remote\\..*\\.promisor)$')
+      return undefined
+    } catch (error) {
+      if ((error as { code?: unknown }).code !== 1) return undefined
+    }
     const pathPrefix = line(prefix)
     const status = porcelain.toString('utf8')
     if (!Buffer.from(status).equals(porcelain)) return undefined

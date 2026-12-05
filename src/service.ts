@@ -5120,7 +5120,8 @@ export class DotService {
       id = next
       attempt += 1
     }
-    const prior = writerPrior(change.baselineRefs, runs, ref => this.subjectLook().read(ref), root)
+    const deliveredSymlinks = new Set(captured.files.filter(file => 'node' in file && file.node === 'symlink').map(file => foldRel(file.path)))
+    const prior = writerPrior(change.baselineRefs, runs, ref => this.subjectLook().read(ref), root, process.platform, deliveredSymlinks)
     if (prior.missing) throw new DotError('dot/invalid', `baseline ${prior.missing} is missing or incomplete`)
     const before = new Map(prior.files.filter(file => scopeContainsPath(writeScope, root, file.path)).map(file => [foldRel(file.path), file]))
     const deleted = [...before.values()]
@@ -5257,7 +5258,10 @@ export class DotService {
       const prior = this.diffPrior(change, verificationId, subject)
       if (prior.missing) return { ok: false, code: 'missing', message: `baseline ${prior.missing} is missing or incomplete` }
       const entry = prior.files.find(file => foldRel(file.path) === foldRel(named.path))
-      if (entry) {
+      if (entry?.legacySymlinkBody) {
+        left = entry.legacySymlinkBody
+        leftNode = 'symlink'
+      } else if (entry) {
         let before: ReturnType<typeof readSnapshotFile>
         try { before = readSnapshotFile(join(artifacts, entry.artifactRef), entry.artifactPath) } catch { before = undefined }
         if (!before) return { ok: false, code: 'missing', message: `baseline ${entry.artifactRef} does not contain ${entry.artifactPath}` }
@@ -5304,8 +5308,10 @@ export class DotService {
     const cached = this.diffPriors.get(key)
     if (cached) return cached
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
+    const look = this.subjectLook()
+    const deliveredSymlinks = new Set(look.read(subject.artifactRef)?.saved.filter(entry => entry.node === 'symlink').map(entry => foldRel(entry.path)))
     const prior = this.legacyDeliveryPrior(change, subject)
-      ?? writerPrior(subject.baselineRefs, runs, ref => this.subjectLook().read(ref), subject.workspaceRoot)
+      ?? writerPrior(subject.baselineRefs, runs, look.read, subject.workspaceRoot, process.platform, deliveredSymlinks)
     if (this.diffPriors.size >= 8) this.diffPriors.delete(this.diffPriors.keys().next().value!)
     this.diffPriors.set(key, prior)
     return prior

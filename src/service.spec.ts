@@ -6360,7 +6360,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.skipIf(process.platform === 'win32')('accepts a delivery with an unchanged symlink excluded by a legacy baseline', async () => {
+  it.skipIf(process.platform === 'win32').each([false, true])('accepts a delivery with a legacy excluded symlink (retargeted: %s)', async retarget => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-symlink-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6379,9 +6379,23 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
           exclusions: [...(manifest.exclusions ?? []), { path: 'alias.ts', reason: 'symlink:a.ts' }],
         }))
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
+        if (retarget) {
+          rmSync(join(cwd, 'alias.ts'))
+          symlinkSync('other.ts', join(cwd, 'alias.ts'))
+        }
       })
       const change = h.store.work.change(id)!
-      expect(h.store.work.verification(change.closeout!.verificationId)?.subject?.changes.map(file => file.path)).toEqual(['a.ts'])
+      const changes = h.store.work.verification(change.closeout!.verificationId)?.subject?.changes
+      if (!retarget) {
+        expect(changes?.map(file => file.path)).toEqual(['a.ts'])
+      } else {
+        expect(changes).toContainEqual(expect.objectContaining({ path: 'alias.ts', kind: 'modified' }))
+        const diff = h.service.readWorkSource(id, 'change', 'alias.ts', {
+          verificationId: change.closeout!.verificationId, inputRef: change.currentInputRef, inputRevision: change.currentRevision,
+        }, { view: 'diff' })
+        expect(diff).toMatchObject({ ok: true, body: expect.stringContaining('-a.ts') })
+        expect(diff).toMatchObject({ ok: true, body: expect.stringContaining('+other.ts') })
+      }
     } finally { await h.service.dispose(); cleanup() }
   })
 

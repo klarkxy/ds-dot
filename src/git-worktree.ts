@@ -6,6 +6,7 @@
  */
 import { execFile, spawn } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { lstat, realpath } from 'node:fs/promises'
 import { createHash, randomBytes } from 'node:crypto'
 import path, { isAbsolute, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -434,14 +435,59 @@ export async function mergeInto(input: { readonly repoRoot: string; readonly bra
   return { ok: true, mergedInto: current }
 }
 
-export async function removeCleanDeliveryWorktree(repoRoot: string, worktree: string, branch: string, commitSha: string, git: GitRunner): Promise<boolean> {
+export async function removeCleanDeliveryWorktree(repoRoot: string, worktree: string, branch: string, commitSha: string, git: GitRunner, canRemove = () => true): Promise<boolean> {
   try {
     if (await git(['branch', '--show-current'], worktree) !== branch || await refAt(worktree, 'HEAD', git) !== commitSha) return false
     const hidden = await git(['ls-files', '-v'], worktree, { stdoutLineMatch: row => /^[a-zS] /.test(row) })
     if (hidden !== '') return false
     if (await git(['status', '--porcelain', '--untracked-files=all', '--ignored'], worktree) !== '') return false
+    if (!canRemove()) return false
     await git(['worktree', 'remove', worktree], repoRoot)
     return true
+  } catch { return false }
+}
+
+export async function removeSettledTaskWorktree(input: {
+  readonly homeDir: string
+  readonly repoRoot: string
+  readonly worktree: string
+  readonly branch: string
+  readonly commitSha: string
+  readonly mergedInto?: string
+}, git: GitRunner, canRemove: () => boolean): Promise<boolean> {
+  try {
+    const { repoRoot, branch, commitSha, mergedInto } = input
+    if (!branch.startsWith(TASK_BRANCH_PREFIX) || !/^[\da-f]{40}(?:[\da-f]{24})?$/.test(commitSha)) return false
+    const slug = branch.slice(TASK_BRANCH_PREFIX.length)
+    if (!/^[\da-f]{6}$/.test(slug)) return false
+    const expected = join(resolve(input.homeDir), TASK_WORKTREES_DIR, slug)
+    if (canonicalPath(input.worktree) !== canonicalPath(expected)) return false
+    if (!(await lstat(input.worktree)).isDirectory()) return false
+    const worktree = await realpath(input.worktree)
+    if (canonicalPath(worktree) !== canonicalPath(join(await realpath(input.homeDir), TASK_WORKTREES_DIR, slug))) return false
+    if (canonicalPath(worktree) === canonicalPath(await realpath(repoRoot))) return false
+    const registered = (await git(['worktree', 'list', '--porcelain', '-z'], repoRoot, { raw: true })).split('\0\0')
+    const ref = `refs/heads/${branch}`
+    const matching = registered.map(row => row.split('\0')).filter(row =>
+      row[0]?.startsWith('worktree ') && canonicalPath(row[0].slice(9)) === canonicalPath(worktree))
+    if (matching.length !== 1) return false
+    const [entry] = matching
+    if (!entry!.includes(`branch ${ref}`) || !entry!.includes(`HEAD ${commitSha}`) || entry!.some(field => /^(locked|prunable)( |$)/.test(field))) return false
+    const commonDir = ['rev-parse', '--path-format=absolute', '--git-common-dir']
+    if (canonicalPath(await realpath(await git(commonDir, repoRoot))) !== canonicalPath(await realpath(await git(commonDir, worktree)))) return false
+    if (mergedInto !== undefined) {
+      await git(['merge-base', '--is-ancestor', commitSha, `refs/heads/${mergedInto}`], repoRoot)
+    } else if (await git(['for-each-ref', '--format=%(refname)', deliveryRef(branch)], repoRoot) !== '') return false
+    const gitDir = await realpath(await git(['rev-parse', '--absolute-git-dir'], worktree))
+    const pending = await Promise.all(
+      ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_START', 'sequencer', 'rebase-merge', 'rebase-apply']
+        .map(name => lstat(join(gitDir, name)).then(() => true, (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return false
+          throw error
+        })),
+    )
+    if (pending.some(Boolean)) return false
+    return removeCleanDeliveryWorktree(repoRoot, worktree, branch, commitSha, git, canRemove)
   } catch { return false }
 }
 

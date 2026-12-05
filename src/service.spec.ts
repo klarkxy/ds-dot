@@ -6132,6 +6132,125 @@ async function finishIsolated(h: ReturnType<typeof setup>, changeId: string, wri
 }
 
 describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_000 }, () => {
+  it('cleans up a settled cancelled worktree left behind across restart', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-startup-')
+    const { domain } = memoryDomain({})
+    const original = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
+    let restarted: ReturnType<typeof setup> | undefined
+    try {
+      const { id } = JSON.parse(await original.service.manageTask({
+        action: 'create', title: 'Cancelled task', goal: 'land', dir: repo, isolation: 'worktree',
+      })) as { id: string }
+      const { worktree } = original.store.work.change(id)!.isolation!
+      // Interrupt cancellation after persisting the terminal state, before Git cleanup.
+      expect(await original.store.work.prepareCancel(id)).toMatchObject({ ok: true, runs: [] })
+      await original.service.dispose()
+      expect(existsSync(worktree)).toBe(true)
+
+      restarted = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
+      expect(restarted.store.work.change(id)?.control).toBe('cancelled')
+      expect(restarted.service.startReminders()).toBeUndefined()
+      await vi.waitFor(() => expect(existsSync(worktree)).toBe(false), { timeout: 10_000 })
+    } finally { await restarted?.service.dispose(); await original.service.dispose(); cleanup() }
+  })
+
+  it('only removes clean, owned and settled startup worktrees', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-startup-preserve-')
+    const { domain } = memoryDomain({})
+    const original = setup(undefined, undefined, home, {
+      store: new DotStore(domain),
+      git: (args, cwd, opts) => args[0] === 'worktree' && args[1] === 'remove'
+        ? Promise.reject(new Error('interrupted before cleanup'))
+        : runGit(args, cwd, opts),
+    })
+    let restarted: ReturnType<typeof setup> | undefined
+    try {
+      const create = async (title: string) => {
+        const { id } = JSON.parse(await original.service.manageTask({
+          action: 'create', title, goal: 'land', dir: repo, isolation: 'worktree', human_review: true,
+        })) as { id: string }
+        return { id, ...original.store.work.change(id)!.isolation! }
+      }
+      const dirty = await create('Dirty cancellation')
+      writeFileSync(join(dirty.worktree, 'untracked.ts'), 'keep')
+      const committed = await create('Unintegrated cancellation')
+      writeFileSync(join(committed.worktree, 'a.ts'), 'patch parent')
+      await runGit(['commit', '-am', 'Do not remove unintegrated commit'], committed.worktree)
+      writeFileSync(join(committed.worktree, 'a.ts'), 'patch payload')
+      await runGit(['commit', '-am', 'Patch for another checkout'], committed.worktree)
+      const paused = await create('Paused patch series')
+      const patch = await runGit(['format-patch', '-1', '--stdout'], committed.worktree, { raw: true })
+      await expect(runGit(['am'], paused.worktree, { input: Buffer.from(patch) })).rejects.toThrow(/patch does not apply/)
+      expect(await runGit(['status', '--porcelain'], paused.worktree)).toBe('')
+      const flagged = await create('Index-hidden cancellation')
+      await runGit(['update-index', '--assume-unchanged', 'a.ts'], flagged.worktree)
+      writeFileSync(join(flagged.worktree, 'a.ts'), 'keep')
+      const ambiguous = await create('Different branch')
+      await runGit(['switch', '-c', 'not-dot-owned'], ambiguous.worktree)
+      for (const task of [dirty, committed, paused, flagged, ambiguous]) {
+        expect(await original.store.work.prepareCancel(task.id)).toMatchObject({ ok: true })
+      }
+      const pending = await create('Accepted, not integrated')
+      await finishIsolated(original, pending.id, cwd => writeFileSync(join(cwd, 'pending.ts'), 'keep'))
+      const merged = await create('Merged, cleanup interrupted')
+      await finishIsolated(original, merged.id, cwd => writeFileSync(join(cwd, 'merged.ts'), 'landed'))
+      expect(await original.service.integrateWork(merged.id, 'merge')).toMatchObject({ ok: true })
+      expect(existsSync(merged.worktree)).toBe(true)
+      const unmanaged = join(home, 'worktrees', 'abc123')
+      await runGit(['worktree', 'add', '-b', 'dot/task-abc123', unmanaged], repo)
+      await original.service.dispose()
+
+      restarted = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
+      restarted.service.startReminders()
+      await vi.waitFor(() => expect(existsSync(merged.worktree)).toBe(false), { timeout: 10_000 })
+      expect(await runGit(['am', '--show-current-patch'], paused.worktree)).toContain('+patch payload')
+      for (const worktree of [dirty.worktree, committed.worktree, flagged.worktree, ambiguous.worktree, pending.worktree, unmanaged]) {
+        expect(existsSync(worktree)).toBe(true)
+      }
+      expect(readFileSync(join(flagged.worktree, 'a.ts'), 'utf-8')).toBe('keep')
+      expect(readFileSync(join(repo, 'merged.ts'), 'utf-8')).toBe('landed')
+      expect(await runGit(['rev-parse', '--verify', merged.branch], repo)).toBe(restarted.store.work.change(merged.id)?.isolation?.commitSha)
+    } finally { await restarted?.service.dispose(); await original.service.dispose(); cleanup() }
+  })
+
+  it.each(['checkout', 'directory'] as const)('keeps a startup worktree another task references as its %s', async reference => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-startup-followup-')
+    const { domain } = memoryDomain({})
+    const linkedHome = join(home, 'home-alias')
+    symlinkSync(realpathSync.native(home), linkedHome, 'junction')
+    const original = setup(undefined, undefined, linkedHome, { git: runGit, store: new DotStore(domain) })
+    let restarted: ReturnType<typeof setup> | undefined
+    try {
+      const create = async (title: string, dir: string, isolate = true) => {
+        const { id } = JSON.parse(await original.service.manageTask({
+          action: 'create', title, goal: 'land', dir, ...(isolate ? { isolation: 'worktree' } : {}), human_review: true,
+        })) as { id: string }
+        return original.store.work.change(id)!
+      }
+      const retained = await create('Cancelled task', repo)
+      const worktree = retained.isolation!.worktree
+      const followup = await create('Follow-up', worktree, reference === 'checkout')
+      if (reference === 'checkout') {
+        expect(realpathSync.native(followup.isolation!.repoRoot)).toBe(realpathSync.native(worktree))
+      } else {
+        expect(followup.isolation).toBeUndefined()
+        expect(await original.store.work.prepareCancel(followup.id)).toMatchObject({ ok: true })
+      }
+      expect(await original.store.work.prepareCancel(retained.id)).toMatchObject({ ok: true })
+      const last = await create('Unreferenced cancellation', repo)
+      expect(await original.store.work.prepareCancel(last.id)).toMatchObject({ ok: true })
+      await original.service.dispose()
+
+      restarted = setup(undefined, undefined, linkedHome, { git: runGit, store: new DotStore(domain) })
+      restarted.service.startReminders()
+      await vi.waitFor(() => expect(existsSync(last.isolation!.worktree)).toBe(false), { timeout: 10_000 })
+      expect(existsSync(worktree)).toBe(true)
+      if (reference === 'checkout') {
+        await finishIsolated(restarted, followup.id, cwd => writeFileSync(join(cwd, 'followup.ts'), 'accepted'))
+      }
+    } finally { await restarted?.service.dispose(); await original.service.dispose(); cleanup() }
+  })
+
   it('captures relative write paths under the isolated task subdirectory, not the worktree root', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-human-subdir-')
     const h = setup(undefined, undefined, home, { git: runGit })

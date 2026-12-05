@@ -683,7 +683,8 @@ export function scopeKey(scope: WriteScope, root: string, platform: NodeJS.Platf
 
 function scopePaths(scope: WriteScope, cwd: string, platform: NodeJS.Platform): readonly string[] {
   if (scope.kind === 'workspace-exclusive') return []
-  return scope.paths.map(item => absoluteScopePath(cwd, item.path, platform))
+  const api = platform === 'win32' ? path.win32 : path.posix
+  return scope.paths.map(item => api.normalize(absoluteScopePath(cwd, item.path, platform)))
 }
 
 export function scopeWrites(scope: WriteScope): boolean {

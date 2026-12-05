@@ -137,6 +137,30 @@ describe('work records', () => {
     expect(await book.reserveRun({ changeId: change.id, cwd: 'H:\\c', writeScope: { kind: 'paths', paths: [] }, at: 5 })).toMatchObject({ code: 'paused' })
   })
 
+  it.skipIf(process.platform === 'win32')('normalizes an absolute scope before resolving symlinks for reservations', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'dot-scope-dotdot-'))
+    const workspace = join(base, 'Workspace')
+    const outside = join(base, 'Outside')
+    try {
+      mkdirSync(workspace)
+      mkdirSync(join(outside, 'Child'), { recursive: true })
+      symlinkSync(join(outside, 'Child'), join(workspace, 'Link'), 'dir')
+      writeFileSync(join(workspace, 'target.txt'), 'workspace')
+      writeFileSync(join(outside, 'target.txt'), 'outside')
+      const book = new WorkBook(memoryPersist().persist, process.platform)
+      const reserve = async (file: string) => {
+        const change = await book.createChange({ title: 'Writer', cwd: workspace, goal: 'edit' })
+        return book.reserveRun({
+          changeId: change.id, root: { workspaceRoot: workspace },
+          writeScope: { kind: 'paths', paths: [{ path: file, type: 'file' }] },
+        })
+      }
+      expect(await reserve(workspace + '/Link/../target.txt')).toMatchObject({ ok: true })
+      expect(await reserve(join(workspace, 'target.txt'))).toMatchObject({ ok: false, code: 'conflict' })
+      expect(await reserve(join(outside, 'target.txt'))).toMatchObject({ ok: true })
+    } finally { rmSync(base, { recursive: true, force: true }) }
+  })
+
   it('blocks on an external session and refuses the first write until the baseline is published at the same revision', async () => {
     const { book } = openBook()
     const change = await book.createChange({ title: 'A', cwd: 'H:\\proj', goal: 'a', maxConcurrentRuns: 2, at: 1 })

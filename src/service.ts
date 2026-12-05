@@ -15,7 +15,7 @@ import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCom
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopeContainsPath, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, baselineCaptures, wipeArtifacts, type SnapshotExclusion, type SnapshotSource } from './artifacts.ts'
+import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, baselineCaptures, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -4977,7 +4977,11 @@ export class DotService {
    * completed in that same directory.
    * `failOn` is the snapshot body's failure injection. Production callers omit it.
    */
-  async captureWorkBaseline(runId: string, attempt?: { readonly failOn?: string }) {
+  captureWorkBaseline(runId: string, attempt?: { readonly failOn?: string }) {
+    return this.track(() => this.captureWorkBaselineNow(runId, attempt))
+  }
+
+  private async captureWorkBaselineNow(runId: string, attempt?: { readonly failOn?: string }) {
     const run = this.store.work.run(runId)
     if (!run) throw new DotError('dot/invalid', `unknown run ${runId}`)
     if (!scopeWrites(run.writeScope)) throw new DotError('dot/invalid', `${runId} does not write, so it has no baseline`)
@@ -5000,7 +5004,7 @@ export class DotService {
     const gitProtected = [...new Set(explicit.filter(item => item.type === 'file' && item.rel !== '').map(item => item.rel))].sort()
     const gitOpenDirs = [...new Set(explicit.filter(item => item.type === 'directory' && item.rel !== '').map(item => item.rel))].sort()
     const filter = snapshotFilter({ ignored, protected: gitProtected, openDirs: gitOpenDirs })
-    const files: SnapshotSource[] = []
+    const files: SnapshotFile[] = []
     const exclusions: SnapshotExclusion[] = []
     const seen = new Set<string>()
     const seenExclusion = new Set<string>()
@@ -5026,8 +5030,11 @@ export class DotService {
     const id = this.nextBaselineArtifact(run.id, this.store.work.revision)
     this.pendingArtifacts.add(id)
     try {
-      saveSnapshot(join(this.options.homeDir, 'artifacts', id), files, attempt?.failOn, { root, empty: files.length === 0, exclusions, gitIgnored: ignored, gitProtected, gitOpenDirs })
+      await saveSnapshot(join(this.options.homeDir, 'artifacts', id), files, attempt?.failOn, { root, empty: files.length === 0, exclusions, gitIgnored: ignored, gitProtected, gitOpenDirs })
       return await this.publishWorkBaseline(runId, this.store.work.revision, id)
+    } catch (error) {
+      if (error instanceof SnapshotSourceError) throw new DotError('dot/invalid', error.message)
+      throw error
     } finally {
       this.pendingArtifacts.delete(id)
     }
@@ -5037,7 +5044,11 @@ export class DotService {
    * Save the current workspace as the delivery subject and name what changed against the published baselines.
    * The snapshot stays pending (kept from GC) until the caller releases it after recording the verification.
    */
-  async captureWorkSubject(changeId: string): Promise<DeliverySubject> {
+  captureWorkSubject(changeId: string): Promise<DeliverySubject> {
+    return this.track(() => this.captureWorkSubjectNow(changeId))
+  }
+
+  private async captureWorkSubjectNow(changeId: string): Promise<DeliverySubject> {
     const change = this.store.work.change(changeId)
     if (!change) throw new DotError('dot/invalid', `unknown change ${changeId}`)
     const root = change.cwd
@@ -5074,7 +5085,7 @@ export class DotService {
     const gitProtected = [...new Set([...baselineSaved, ...baselineLinks, ...explicit.filter(item => item.type === 'file').map(item => item.rel)].filter(path => path !== ''))].sort()
     const gitOpenDirs = [...new Set(explicit.filter(item => item.type === 'directory' && item.rel !== '').map(item => item.rel))].sort()
     const filter = snapshotFilter({ ignored, protected: gitProtected, openDirs: gitOpenDirs })
-    const files = new Map<string, SnapshotSource>()
+    const files = new Map<string, SnapshotFile>()
     const exclusions = new Map<string, SnapshotExclusion>()
     try {
       for (const scope of scopes) {
@@ -5101,7 +5112,7 @@ export class DotService {
     // stays in place and the retry gets a fresh id.
     let id = stem
     let attempt = 2
-    while (existsSync(join(this.options.homeDir, 'artifacts', id, 'manifest.json'))) {
+    while (this.pendingArtifacts.has(id) || existsSync(join(this.options.homeDir, 'artifacts', id, 'manifest.json'))) {
       const next = artifactName(`${stem}-a${attempt}`)
       if (!next || next === id || attempt > 40) throw new DotError('dot/invalid', `${change.id} has too many failed subject attempts`)
       id = next
@@ -5115,13 +5126,14 @@ export class DotService {
       .filter(entry => !ignoreCovered(captured.exclusions, entry.path) && !captured.exclusions.some(item => isLinkReason(item.reason) && foldRel(item.path) === foldRel(entry.path)))
       .map(entry => ({ path: entry.path, deleted: true as const }))
     this.pendingArtifacts.add(id)
-    let manifest: ReturnType<typeof saveSnapshot>
+    let manifest: Awaited<ReturnType<typeof saveSnapshot>>
     try {
-      manifest = saveSnapshot(join(this.options.homeDir, 'artifacts', id), [...captured.files, ...deleted], undefined, {
+      manifest = await saveSnapshot(join(this.options.homeDir, 'artifacts', id), [...captured.files, ...deleted], undefined, {
         root, empty: captured.empty && deleted.length === 0, exclusions: captured.exclusions, gitIgnored: ignored, gitProtected, gitOpenDirs,
       })
     } catch (error) {
       this.pendingArtifacts.delete(id)
+      if (error instanceof SnapshotSourceError) throw new DotError('dot/invalid', error.message)
       throw error
     }
     const changes: DeliverySubject['changes'][number][] = []
@@ -6447,7 +6459,7 @@ export class DotService {
     if (!stem) throw new DotError('dot/invalid', `${runId} has no baseline id`)
     let id = stem
     let attempt = 2
-    while (existsSync(join(this.options.homeDir, 'artifacts', id, 'manifest.json'))) {
+    while (this.pendingArtifacts.has(id) || existsSync(join(this.options.homeDir, 'artifacts', id, 'manifest.json'))) {
       const next = artifactName(`${stem}-a${attempt}`)
       if (!next || next === id) throw new DotError('dot/invalid', `${runId} has too many failed baseline attempts`)
       id = next

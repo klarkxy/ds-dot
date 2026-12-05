@@ -10,7 +10,7 @@ import { DEFAULT_SETTINGS, PRESET_ID, RECIPE_HISTORY_MAX, REMINDER_HEAD, type Do
 import { bindHost, FULL_ACCESS, type DotHost, type SessionRow, type WorkspaceRow } from './host.ts'
 import { DotService, HOME_TITLE } from './service.ts'
 import { CHAT_FILE_RECEIPT_TTL_MS } from './chat-files.ts'
-import { readSnapshot, saveSnapshot } from './artifacts.ts'
+import { readSnapshot, saveLocalSnapshot as saveSnapshot } from './artifacts.ts'
 import * as artifacts from './artifacts.ts'
 import { launchReservedRun } from './execution.ts'
 import { shouldDeferApprovalToSafeAuto } from './approval-safe-auto.ts'

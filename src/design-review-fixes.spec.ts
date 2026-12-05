@@ -10,7 +10,7 @@
  * 7. CJK-aware queryTerms segmentation & concurrent multi-session searchHistory.
  * 8. Locale-aware cardAnswerText, boardRev watermark on ChatFeed, and forceReleasePayload on WorkBoard.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -245,8 +245,15 @@ describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan
 
       const snapKeep = join(home, 'artifacts', 'base-keep-1')
       const snapDrop = join(home, 'artifacts', 'base-drop-1')
-      saveSnapshot(snapKeep, captured.files, undefined, { root, exclusions: captured.exclusions })
-      saveSnapshot(snapDrop, captured.files, undefined, { root, exclusions: captured.exclusions })
+      const first = await saveSnapshot(snapKeep, captured.files, undefined, { root, exclusions: captured.exclusions })
+      const cas = join(home, 'cas-blobs')
+      const names = first.saved.map(entry => entry.sha256).sort()
+      const originalBlobs = names.map(name => statSync(join(cas, name), { bigint: true }).mtimeNs)
+      expect(readdirSync(cas).sort()).toEqual(names)
+      expect(await saveSnapshot(snapDrop, captured.files, undefined, { root, exclusions: captured.exclusions })).toEqual(first)
+      expect(readdirSync(cas).sort()).toEqual(names)
+      expect(names.map(name => statSync(join(cas, name), { bigint: true }).mtimeNs)).toEqual(originalBlobs)
+      expect(existsSync(join(snapKeep, 'blobs'))).toBe(false)
 
       const manifest = readManifest(snapKeep)
       expect(manifest.saved).toHaveLength(2)
@@ -257,8 +264,44 @@ describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan
       expect(pruneSnapshots(home, new Set(['base-keep-1']))).toBe(1)
       expect(existsSync(snapKeep)).toBe(true)
       expect(existsSync(snapDrop)).toBe(false)
+      expect(readSnapshotEntry(snapKeep, 'src/two.ts')).toEqual(new TextEncoder().encode('two'))
+      expect(pruneSnapshots(home, new Set())).toBe(1)
+      expect(readdirSync(cas)).toEqual([])
     } finally {
       rmSync(root, { recursive: true, force: true })
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('publishes only complete snapshots and never trusts a corrupt shared blob', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-cas-'))
+    const root = join(home, 'project')
+    const first = join(home, 'artifacts', 'base-1')
+    const second = join(home, 'artifacts', 'sub-1')
+    try {
+      mkdirSync(root)
+      const file = join(root, 'body.txt')
+      writeFileSync(file, 'body')
+      const capture = await captureScopeAsync(root, file, 'file', process.platform, 4)
+      writeFileSync(file, 'too large')
+      await expect(saveSnapshot(first, capture.files)).rejects.toThrow(/exceeds snapshot size limit/)
+      expect(existsSync(join(first, 'manifest.json'))).toBe(false)
+      writeFileSync(file, 'body')
+
+      const [a, b] = await Promise.all([saveSnapshot(first, capture.files), saveSnapshot(second, capture.files)])
+      expect(a).toEqual(b)
+      const hash = a.saved[0]!.sha256
+      const cas = join(home, 'cas-blobs')
+      expect(readdirSync(cas)).toEqual([hash])
+      await expect(saveSnapshot(first, capture.files)).rejects.toThrow(/immutable/)
+      expect(readSnapshotEntry(first, 'body.txt')).toEqual(new TextEncoder().encode('body'))
+
+      writeFileSync(join(cas, hash), 'fake')
+      const third = join(home, 'artifacts', 'base-2')
+      await expect(saveSnapshot(third, capture.files)).rejects.toThrow(/corrupt blob/)
+      expect(existsSync(join(third, 'manifest.json'))).toBe(false)
+      expect(() => readSnapshotEntry(second, 'body.txt')).toThrow(/corrupt blob/)
+    } finally {
       rmSync(home, { recursive: true, force: true })
     }
   })

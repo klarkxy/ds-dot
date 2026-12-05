@@ -6182,6 +6182,15 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         { path: 'remove.ts', kind: 'deleted' },
       ])
       expect(subject?.protectedDirty).toEqual(['keep.ts'])
+      const bound = {
+        verificationId: change.closeout!.verificationId,
+        inputRef: change.currentInputRef,
+        inputRevision: change.currentRevision,
+      }
+      expect(h.service.readWorkSource(created.id, 'change', 'edit.ts', bound, { view: 'diff' }))
+        .toMatchObject({ ok: true, body: expect.stringContaining('-original\n') })
+      expect(h.service.readWorkSource(created.id, 'change', 'remove.ts', bound, { view: 'diff' }))
+        .toMatchObject({ ok: true, body: expect.stringContaining('-original\n') })
     } finally { await h.service.dispose(); cleanup() }
   })
 

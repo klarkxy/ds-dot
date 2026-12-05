@@ -1,6 +1,6 @@
 {
   "slug": "parallel-and-diff",
-  "date": "2026.11.30",
+  "date": "2026.12.05",
   "category": "work",
   "image": "images/chibi-dispatch.jpg",
   "aspect": "square",
@@ -20,22 +20,22 @@
     "ja": "いくつか並行で進めても机が散らからない理由"
   },
   "excerpt": {
-    "zh": "不打架的事分头跑，大改动或接着改某个 PR 时先在旁边的临时分支里做好；约定好稍后再接上的后续活，我也会记条提醒免得转头忘掉。真要派活的项目才登记工作区并顺嘴告诉你，交活前连改动和删掉的文件都先核一遍，被 `.gitignore` 忽略的构建产物也不会混进交付快照。",
-    "en": "Independent tasks move side by side while larger edits—or follow-ups on an existing PR branch—wait in a spare branch, and any promised follow-up gets a reminder so it never slips between turns. I only register workspaces for projects we’re actually working in (and tell you when I do), then check deliverables and diffs myself first, with ignored build output kept out of delivery snapshots.",
-    "ja": "重ならない作業は並行で進め、大きな修正や既存の PR の続きは別ブランチに隔離します。あとで続ける約束にはすぐリマインダーを付け、ワークスペースも実際に作業する分だけ登録してお知らせしたうえで、提出前に自分の目で差分を確かめ、無視されたビルド成果物は提出用スナップショットに混ぜません。"
+    "zh": "交活前我先核一遍差分；哪怕任务只在仓库的子目录里跑，改了什么、删了什么也对得上。被 `.gitignore` 忽略的构建产物不会混进来。",
+    "en": "I check the diff before handing work back. Edits and deletions now show up correctly even when a task runs in a subfolder, and ignored build output stays out of the snapshot.",
+    "ja": "提出する前に差分を見直します。サブフォルダだけで進めた作業でも変更と削除がきちんと出て、無視されたビルド成果物は混ざりません。"
   },
   "paragraphs": {
     "zh": [
       "手头几件事如果互不打架，我会一起安排下去；要是你刚好也在改同一批文件，这轮改动动静比较大，或者想直接顺着外面某个 PR 分支继续补改，就等前面依赖的改动落稳再去旁边单开临时分支做好——从当前检出切出来的最后选合回来、留着或丢掉，而从别的 PR 或远端分支拉出来的只留“保留分支”和“丢弃”，免得误合进本地工作区。平时也只给真要派活的项目登记工作区，添完顺嘴告诉你一声，不会为了随便翻一翻就把整片上级目录都挂进来。",
-      "要是约好了等你点完验收再接着往下做，我会立刻挂条对应着前置任务的提醒，哪怕关了空闲巡检也不会跨轮断掉；写要求前也会先核对仓库里实际有的脚本和分支，不凭印象瞎猜。每次交活前我自己先把改动和删掉的文件看一遍，你觉得哪几行不顺直接圈出来退回就行，同一处连卡三次就停下来找你商量，不瞎转圈。交付快照现在会顺着 `.gitignore` 跳过被忽略的构建产物和大文件，免得一堆生成物混进验收；明确写进交付范围的路径就算平时被忽略，也照样算交付。"
+      "要是约好了等你点完验收再接着往下做，我会立刻挂条对应着前置任务的提醒，哪怕关了空闲巡检也不会跨轮断掉；写要求前也会先核对仓库里实际有的脚本和分支，不凭印象瞎猜。每次交活前我自己先把改动和删掉的文件看一遍，你觉得哪几行不顺直接圈出来退回就行，同一处连卡三次就停下来找你商量，不瞎转圈。交付快照现在会顺着 `.gitignore` 跳过被忽略的构建产物和大文件，免得一堆生成物混进验收；明确写进交付范围的路径就算平时被忽略，也照样算交付。 在子目录里做的隔离任务，也能分清哪些文件改了、哪些删了，没动过的不会冒出来凑数。"
     ],
     "en": [
       "When requests don’t step on the same files, I move them forward together. If you’re mid-edit, the change is wide, or you want to pick up directly from an existing PR or remote branch, I wait until any prerequisite commits have actually landed and then isolate the work in a spare branch from that starting point—leaving merge, keep, or discard up to you for local branches, and only keep or discard for foreign refs so outside work never gets merged straight onto your checkout by accident. I also only register a workspace when we’re dispatching work into that project (and let you know right away), rather than adding broad parent folders just to browse.",
-      "Whenever we agree on a follow-up after you accept an earlier task, I set a reminder tied to it right away so the handoff doesn’t vanish between turns even with routine idle checks turned off, and I double-check the repo’s actual scripts and branches before naming them. Before handing anything back, I read the changed files myself, keep deleted files in the side-by-side diff so you can quote exact lines for another pass, and pause to ask if the same spot stalls three times. Delivery snapshots now follow `.gitignore` and skip ignored build output or oversized generated files, so those don’t clutter acceptance. A path explicitly written into the delivery scope still counts, even if it would normally be ignored."
+      "Whenever we agree on a follow-up after you accept an earlier task, I set a reminder tied to it right away so the handoff doesn’t vanish between turns even with routine idle checks turned off, and I double-check the repo’s actual scripts and branches before naming them. Before handing anything back, I read the changed files myself, keep deleted files in the side-by-side diff so you can quote exact lines for another pass, and pause to ask if the same spot stalls three times. Delivery snapshots now follow `.gitignore` and skip ignored build output or oversized generated files, so those don’t clutter acceptance. A path explicitly written into the delivery scope still counts, even if it would normally be ignored. For an isolated task in a subfolder, the diff now shows the edits and deletions without listing untouched files as new."
     ],
     "ja": [
       "同じファイルに触らない用事はまとめて進められますし、編集中の箇所と重なるときや大がかりな修正、あるいは既存の PR・別ブランチの続きを直したいときは、前提になる変更が落ち着いてからその参照を起点に別ブランチで仕上げます。手元から切ったブランチはマージ・保持・破棄を選べますが、別の参照から切ったブランチは誤って手元へ混ぜないよう保持と破棄だけを出しています。ワークスペースも実際に作業を頼むプロジェクト分だけ登録してその場でお知らせし、中身を覗くためだけに親フォルダごと追加したりはしません。",
-      "先のタスクを承認してもらってから続きを進める約束をしたときは、定期チェックをオフにしていても見落とさないよう、元のタスクに紐づけたリマインダーをその場で入れておきます。リポジトリ内のスクリプトやブランチも推測せず事前に確認し、提出前には削除ファイルまで含めた差分を自分で確かめてから返します。気になる行があればそのまま指定して直せますし、同じ箇所で三度詰まったら手を止めて相談しますね。提出用のスナップショットは `.gitignore` を見て、無視されたビルド成果物や大きな生成ファイルを外すようになりました。配布物の山で確認が埋もれないようにするためですが、納品範囲に明示されたパスは、普段無視されるものでもちゃんと交付扱いにします。"
+      "先のタスクを承認してもらってから続きを進める約束をしたときは、定期チェックをオフにしていても見落とさないよう、元のタスクに紐づけたリマインダーをその場で入れておきます。リポジトリ内のスクリプトやブランチも推測せず事前に確認し、提出前には削除ファイルまで含めた差分を自分で確かめてから返します。気になる行があればそのまま指定して直せますし、同じ箇所で三度詰まったら手を止めて相談しますね。提出用のスナップショットは `.gitignore` を見て、無視されたビルド成果物や大きな生成ファイルを外すようになりました。配布物の山で確認が埋もれないようにするためですが、納品範囲に明示されたパスは、普段無視されるものでもちゃんと交付扱いにします。 サブフォルダで分けて進めたタスクでも、変更や削除が差分に出て、触っていないファイルが新規扱いされなくなりました。"
     ]
   }
 }

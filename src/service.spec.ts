@@ -6248,6 +6248,46 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('reads original lines for worktree-relative deletions in a legacy subdirectory delivery', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-subdir-diff-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    const dir = join(repo, 'src')
+    try {
+      mkdirSync(join(dir, 'src'), { recursive: true })
+      writeFileSync(join(dir, 'remove.ts'), 'outer original\n')
+      writeFileSync(join(dir, 'src', 'remove.ts'), 'inner original\n')
+      await runGit(['add', 'src'], repo)
+      await runGit(['commit', '-m', 'nested files'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Ship', goal: 'land', dir, isolation: 'worktree',
+      })) as { id: string }
+      const change = h.store.work.change(id)!
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: id, instruction: 'remove files', access: 'write' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      rmSync(join(change.cwd, 'remove.ts'))
+      rmSync(join(change.cwd, 'src', 'remove.ts'))
+      await h.service.manageTask({ action: 'finish', task_id: id, run_id: runId })
+      const current = h.store.work.change(id)!
+      const { writeScope } = h.store.work.run(runId)!
+      const artifactRef = 'legacy-deletions'
+      const deleted = ['src/remove.ts', 'src/src/remove.ts']
+      saveSnapshot(join(home, 'artifacts', artifactRef), deleted.map(path => ({ path, deleted: true })), undefined, { root: current.cwd })
+      const legacy = await h.service.recordWorkVerification(id, [
+        { requirementRef: 'goal', applicability: 'applicable', verdict: 'pass', evidenceRefs: [`run:${runId}`] },
+      ], [runId], {
+        inputRef: current.currentInputRef, inputRevision: current.currentRevision,
+        subject: { workspaceRoot: current.cwd, cwd: current.cwd, baselineRefs: current.baselineRefs, writeScope,
+          artifactRef, exclusions: [], protectedDirty: [], changes: deleted.map(path => ({ path, kind: 'deleted' })) },
+      })
+      if (!('id' in legacy)) throw new Error(legacy.message)
+      const bound = { verificationId: legacy.id, inputRef: legacy.inputRef, inputRevision: legacy.inputRevision }
+      expect(h.service.readWorkSource(id, 'change', 'src/src/remove.ts', bound, { view: 'diff' }))
+        .toMatchObject({ ok: true, body: expect.stringContaining('-inner original\n') })
+      expect(h.service.readWorkSource(id, 'change', 'src/remove.ts', bound, { view: 'diff' }))
+        .toMatchObject({ ok: true, body: expect.stringContaining('-outer original\n') })
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.each(['existing', 'quick'])('dispatches a %s writer to a new worktree when the human is running in the checkout', async mode => {
     const { repo, home, cleanup } = makeSpecRepo('dot-human-iso-')
     const h = setup(undefined, undefined, home, { git: runGit })

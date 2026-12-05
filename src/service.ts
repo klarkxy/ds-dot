@@ -5196,7 +5196,8 @@ export class DotService {
     const cached = this.diffPriors.get(key)
     if (cached) return cached
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
-    const prior = writerPrior(subject.baselineRefs, runs, ref => this.subjectLook().read(ref), subject.workspaceRoot)
+    const prior = this.legacyDeliveryPrior(change, subject)
+      ?? writerPrior(subject.baselineRefs, runs, ref => this.subjectLook().read(ref), subject.workspaceRoot)
     if (this.diffPriors.size >= 8) this.diffPriors.delete(this.diffPriors.keys().next().value!)
     this.diffPriors.set(key, prior)
     return prior

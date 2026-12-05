@@ -22,7 +22,7 @@ import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReserv
 import { detectWorkspaceRoot } from './git-root.ts'
 import { dshHomeDir } from './dsh-home.ts'
 import { expandHome } from './read-guard.ts'
-import { commitDelivery, createTaskWorktree, listTaskWorktrees, mergeInto, removeTaskWorktree, runGit, sanitizeRemoteDisplay, taskWorktreeRoot, type GitRunner, type TaskWorktree } from './git-worktree.ts'
+import { commitDelivery, committedDeliveryPaths, createTaskWorktree, deliveryRef, listTaskWorktrees, mergeInto, removeCleanDeliveryWorktree, removeTaskWorktree, runGit, sanitizeRemoteDisplay, taskWorktreeRoot, type GitRunner, type TaskWorktree } from './git-worktree.ts'
 import { clearSelfUpgradeJournal, defaultSelfBuild, insideOrEqual, libHashOf, realpathOrResolve, restoreSelfUpgradeLib, writeSelfUpgradeJournal, type SelfBackup, type SelfInstall, type SelfUpgradeMarker } from './self-root.ts'
 import {
   WRITE_PATHS_EXAMPLE, artifactName, constraintList, jsonArray,
@@ -1781,6 +1781,7 @@ export class DotService {
           // A failure here must propagate into dot/reset-incomplete so the
           // retained records let the human retry; do not swallow it.
           await removeTaskWorktree({ repoRoot: isolation.repoRoot, worktree: isolation.worktree, branch: isolation.branch, baseSha: isolation.baseSha }, this.git())
+          await this.dropDeliveryRef(isolation)
         }
         for (const leftover of listTaskWorktrees(this.options.homeDir)) {
           this.options.log?.(`dsh-dot: factory reset left unmanaged dir ${leftover} under worktrees`)
@@ -4599,7 +4600,38 @@ export class DotService {
     return this.store.work.recordVerification(changeId, checks, runIds, this.now(), detail)
   }
   acceptWork(changeId: string, verificationId: string, expectedInputRef: string, expectedSubjectKey: string, source = 'user', human?: { readonly expectedInputRevision: number; readonly expectedVerificationId: string }) {
-    return this.store.work.accept(changeId, verificationId, expectedInputRef, expectedSubjectKey, source, this.now(), human, this.subjectLook())
+    return this.store.work.accept(changeId, verificationId, expectedInputRef, expectedSubjectKey, source, this.now(), human, this.subjectLook(),
+      (change, subject) => this.freezeWorktreeDelivery(change, subject))
+  }
+
+  private async freezeWorktreeDelivery(change: ChangeRecord, subject: DeliverySubject): Promise<{ readonly commitSha: string } | WorkRefusal> {
+    const isolation = change.isolation!
+    const git = this.git()
+    try {
+      // The stored cwd is case-folded on Windows; Git pathspecs need the on-disk spelling.
+      const inside = relative(realpathSync.native(isolation.worktree), realpathSync.native(subject.workspaceRoot))
+      if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+        return { ok: false, code: 'baseline', message: 'the delivery is outside its task worktree' }
+      }
+      const prefix = inside === '' ? '' : `${inside.split(sep).join('/')}/`
+      const legacy = this.legacyDeliveryPrior(change, subject)
+      const files = subject.changes.map(row => ({
+        ...row, path: legacy && row.kind === 'deleted' ? row.path : `${prefix}${row.path}`,
+      }))
+      const committed = await commitDelivery({
+        worktree: isolation.worktree, files, baseSha: isolation.baseSha, branch: isolation.branch,
+        message: `${change.title}\n\nDorothy task ${change.id}`,
+      }, git)
+      if (!committed.ok) return { ok: false, code: 'baseline', message: committed.message }
+      await git(['update-ref', deliveryRef(isolation.branch), committed.commitSha], isolation.repoRoot)
+      return { commitSha: committed.commitSha }
+    } catch (error) {
+      return { ok: false, code: 'baseline', message: `commit in the task worktree failed: ${messageOf(error)}` }
+    }
+  }
+
+  private async dropDeliveryRef(isolation: TaskIsolation, commitSha = isolation.commitSha): Promise<void> {
+    if (commitSha) await this.git()(['update-ref', '-d', deliveryRef(isolation.branch), commitSha], isolation.repoRoot).catch(() => undefined)
   }
   async rejectWork(changeId: string, reviewRunId: string, expectedInputRevision: number) {
     const change = this.store.work.change(changeId)
@@ -4653,58 +4685,50 @@ export class DotService {
     if (mode === 'discard') {
       await removeTaskWorktree({ repoRoot: isolation.repoRoot, worktree: isolation.worktree, branch: isolation.branch, force: true }, git)
       await mark({ state: 'discarded' })
+      await this.dropDeliveryRef(isolation)
       return this.integrated(change, `discarded ${isolation.branch}`)
     }
-    // keep/merge commit exactly the accepted delivery: each delivered path is
-    // re-verified against its snapshot hash, and nothing extra may be dirty.
-    const subject = this.store.work.verification(change.closeout.verificationId)?.subject
-    if (!subject) return { ok: false, code: 'invalid', message: `${changeId} has no delivery subject to integrate` }
-    // Subject paths are relative to the change cwd; a task created in a repo
-    // subdir maps to <worktree>/<sub>, so prefix them for git pathspecs.
-    // The stored cwd is case-folded on win32, so take the on-disk spelling
-    // from realpath; git pathspecs are case-sensitive.
-    if (!existsSync(change.cwd)) return { ok: false, code: 'failed', message: `the task worktree ${isolation.worktree} is missing` }
-    const inside = relative(realpathSync.native(isolation.worktree), realpathSync.native(change.cwd))
-    const subdir = inside !== '' && inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside) ? `${inside.split(sep).join('/')}/` : ''
-    const delivered = subject.changes.map(row => ({ ...row, path: `${subdir}${row.path}` }))
-    let commitSha: string | undefined
-    try {
-      const committed = await commitDelivery({
-        worktree: isolation.worktree,
-        files: delivered,
-        baseSha: isolation.baseSha,
-        branch: isolation.branch,
-        message: `${change.title}\n\nDorothy task ${changeId}`,
-      }, git)
-      if (!committed.ok) return { ok: false, code: 'failed', message: committed.message }
-      commitSha = committed.commitSha
-    } catch (error) {
-      return { ok: false, code: 'failed', message: `commit in the task worktree failed: ${messageOf(error)}` }
+    let commitSha = isolation.commitSha
+    if (!commitSha) {
+      const subject = this.store.work.verification(change.closeout.verificationId)?.subject
+      if (!subject) return { ok: false, code: 'invalid', message: `${changeId} has no delivery subject to integrate` }
+      const frozen = await this.freezeWorktreeDelivery(change, subject)
+      if ('ok' in frozen) return { ok: false, code: 'failed', message: frozen.message }
+      commitSha = frozen.commitSha
+      const pinned = await mark({ commitSha })
+      if (!pinned.ok) return { ok: false, code: 'failed', message: pinned.message }
     }
-    const withSha = (patch: Parameters<typeof mark>[0]) => mark({ ...(commitSha !== undefined ? { commitSha } : {}), ...patch })
     if (mode === 'keep') {
-      await removeTaskWorktree({ repoRoot: isolation.repoRoot, worktree: isolation.worktree }, git)
-      await withSha({ state: 'committed' })
-      return this.integrated(change, `kept branch ${isolation.branch}; the worktree directory was removed`)
+      const tip = await git(['rev-parse', '--verify', `refs/heads/${isolation.branch}`], isolation.repoRoot).catch(() => undefined)
+      if (tip !== commitSha) return { ok: false, code: 'failed', message: `branch ${isolation.branch} no longer points to accepted commit ${commitSha}` }
+      const kept = await mark({ state: 'committed' })
+      if (!kept.ok) return { ok: false, code: 'failed', message: kept.message }
+      const removed = await removeCleanDeliveryWorktree(isolation.repoRoot, isolation.worktree, isolation.branch, commitSha, git)
+      await this.dropDeliveryRef(isolation, commitSha)
+      return this.integrated(change, `kept branch ${isolation.branch}${removed ? '; the worktree directory was removed' : '; the worktree was left untouched'}`)
     }
-    const merged = await mergeInto({
-      repoRoot: isolation.repoRoot, branch: isolation.branch,
-      deliveredPaths: delivered.map(row => row.path),
-      addedPaths: delivered.filter(row => row.kind === 'added').map(row => row.path),
-    }, git)
+    let paths: Awaited<ReturnType<typeof committedDeliveryPaths>>
+    try {
+      paths = await committedDeliveryPaths(isolation.repoRoot, isolation.baseSha, commitSha, git)
+    } catch (error) {
+      return { ok: false, code: 'failed', message: `could not read accepted commit ${commitSha}: ${messageOf(error)}` }
+    }
+    const merged = await mergeInto({ repoRoot: isolation.repoRoot, branch: isolation.branch, commitSha, ...paths }, git)
     if (!merged.ok) {
       return { ok: false, code: merged.conflicts ? 'conflict' : 'invalid', message: merged.message ?? 'merge failed', ...(merged.conflicts ? { conflicts: merged.conflicts } : {}) }
     }
-    await withSha({ state: 'merged', ...(merged.mergedInto ? { mergedInto: merged.mergedInto } : {}) })
-    // The branch is merged now, so -d succeeds and the worktree goes with it.
-    await removeTaskWorktree({ repoRoot: isolation.repoRoot, worktree: isolation.worktree, branch: isolation.branch }, git)
+    const marked = await mark({ state: 'merged', ...(merged.mergedInto ? { mergedInto: merged.mergedInto } : {}) })
+    if (!marked.ok) return { ok: false, code: 'failed', message: marked.message }
+    const removed = await removeCleanDeliveryWorktree(isolation.repoRoot, isolation.worktree, isolation.branch, commitSha, git)
+    if (removed) await git(['branch', '-d', isolation.branch], isolation.repoRoot).catch(() => undefined)
+    await this.dropDeliveryRef(isolation, commitSha)
     let deploySha = commitSha
     try {
       const head = await git(['rev-parse', 'HEAD'], isolation.repoRoot)
       if (head) deploySha = head
     } catch { /* keep the worktree commit when HEAD cannot be read */ }
     const deploying = this.queueSelfDeploy(isolation, deploySha, change)
-    return this.integrated(change, `merged ${isolation.branch} into ${merged.mergedInto}${deploying ? '; dot is rebuilding in the background, a notice follows when it finishes' : ''}`)
+    return this.integrated(change, `merged ${isolation.branch} into ${merged.mergedInto}${removed ? '' : '; the worktree was left untouched'}${deploying ? '; dot is rebuilding in the background, a notice follows when it finishes' : ''}`)
   }
 
   /**
@@ -4872,7 +4896,11 @@ export class DotService {
         // commits stays (removeTaskWorktree only -d deletes, which git refuses
         // for unmerged work). A pruned change takes its links with it.
         const isolation = change.isolation
-        if (isolation?.kind === 'worktree') {
+        if (isolation?.commitSha) {
+          if (await removeCleanDeliveryWorktree(isolation.repoRoot, isolation.worktree, isolation.branch, isolation.commitSha, this.git())) {
+            await this.dropDeliveryRef(isolation)
+          }
+        } else if (isolation?.kind === 'worktree') {
           await removeTaskWorktree({ repoRoot: isolation.repoRoot, worktree: isolation.worktree, branch: isolation.branch, baseSha: isolation.baseSha }, this.git()).catch(() => undefined)
         }
         await this.store.deleteLinksFor(change.id)

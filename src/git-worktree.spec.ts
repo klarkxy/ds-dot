@@ -186,8 +186,8 @@ describe.skipIf(!gitAvailable)('git worktrees (real git)', { timeout: 30_000 }, 
       const committed = await commitDelivery({ worktree: created.worktree, files, message: 'deliver' })
       expect(committed).toMatchObject({ ok: true })
       expect(await runGit(['ls-tree', '-r', '--name-only', created.branch], repo)).toContain('made.log')
-      // Nothing left to commit: a second call reports a clean tree, no sha.
-      expect(await commitDelivery({ worktree: created.worktree, files, message: 'deliver' })).toEqual({ ok: true })
+      // Nothing left to commit: a second call returns the same verified commit.
+      expect(await commitDelivery({ worktree: created.worktree, files, message: 'deliver' })).toEqual(committed)
     } finally { cleanup() }
   })
 
@@ -255,7 +255,7 @@ describe.skipIf(!gitAvailable)('git worktrees (real git)', { timeout: 30_000 }, 
       await commitAll(okWt.worktree, 'agent committed accepted change')
       const headBefore = await runGit(['rev-parse', 'HEAD'], okWt.worktree)
       const okFiles = [{ path: 'a.txt', kind: 'modified' as const, sha256: sha256(new TextEncoder().encode('accepted')) }]
-      expect(await commitDelivery({ worktree: okWt.worktree, files: okFiles, baseSha: okWt.baseSha, branch: okWt.branch, message: 'deliver' })).toEqual({ ok: true })
+      expect(await commitDelivery({ worktree: okWt.worktree, files: okFiles, baseSha: okWt.baseSha, branch: okWt.branch, message: 'deliver' })).toEqual({ ok: true, commitSha: headBefore })
       expect(await runGit(['rev-parse', 'HEAD'], okWt.worktree)).toBe(headBefore)
       expect(await mergeInto({ repoRoot: repo, branch: okWt.branch, deliveredPaths: ['a.txt'] })).toMatchObject({ ok: true })
 

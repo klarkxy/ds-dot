@@ -926,7 +926,13 @@ function snapshotGitIndex(root: Buffer, index: Buffer, symlinks: boolean, platfo
 }
 
 const workTreeProbe = ['rev-parse', '--is-inside-work-tree', '--show-toplevel'] as const
-const indexGitOptions = (cwd: string) => ({ ...gitOptions, cwd, env: { ...process.env, LC_ALL: 'C' } })
+function indexGitOptions(cwd: string) {
+  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C' }
+  for (const key of Object.keys(env)) {
+    if (/^GIT_TRACE2?(?:$|_)/i.test(key)) delete env[key]
+  }
+  return { ...gitOptions, cwd, env }
+}
 
 type GitIndexCommandFailure = {
   readonly status?: number | null
@@ -938,6 +944,10 @@ type GitIndexCommandFailure = {
 function gitExitCode(error: GitIndexCommandFailure): number | undefined {
   if (typeof error.code === 'number') return error.code
   if (error.code == null && typeof error.status === 'number') return error.status
+}
+
+function gitConfigUnset(error: GitIndexCommandFailure): boolean {
+  return gitExitCode(error) === 1 && !/^(?:warning|error|fatal):/im.test(error.stderr?.toString() ?? '')
 }
 
 function outsideSnapshotWorkTree(root: string, error: GitIndexCommandFailure): boolean {
@@ -956,7 +966,7 @@ function outsideSnapshotWorkTree(root: string, error: GitIndexCommandFailure): b
     }
   }
   return gitExitCode(error) !== undefined
-    && (/^fatal: (?:not a git repository\b|invalid gitfile format:|gitfile does not point to a valid repository:)/m.test(error.stderr?.toString() ?? '')
+    && (/^fatal: (?:not a git repository\b|invalid gitfile format:|gitfile does not point to a valid repository:|no path in gitfile:)/m.test(error.stderr?.toString() ?? '')
       || /^false\r?\n$/.test(error.stdout?.toString() ?? ''))
 }
 
@@ -992,7 +1002,7 @@ function readSnapshotGitIndex(root: string, platform: NodeJS.Platform): Snapshot
   try { stage = git('ls-files', '--stage', '-z') } catch (error) { throwSnapshotGitIndexError(root, error) }
   let symlinks = true
   try { symlinks = git('config', '--bool', 'core.symlinks').toString().trim() !== 'false' } catch (error) {
-    if (gitExitCode(error as GitIndexCommandFailure) !== 1) throw error
+    if (!gitConfigUnset(error as GitIndexCommandFailure)) throw error
   }
   return snapshotGitIndex(top, stage, symlinks, platform)
 }
@@ -1396,7 +1406,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   if (top) {
     const stage = await git('ls-files', '--stage', '-z').catch(error => throwSnapshotGitIndexError(root, error))
     const symlinks = await git('config', '--bool', 'core.symlinks').then(value => value.toString().trim() !== 'false', (error: GitIndexCommandFailure) => {
-      if (gitExitCode(error) !== 1) throw error
+      if (!gitConfigUnset(error)) throw error
       return true
     })
     index = snapshotGitIndex(top, stage, symlinks, platform)

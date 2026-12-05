@@ -6262,6 +6262,31 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.skipIf(process.platform === 'win32').each(['file', 'directory'] as const)('guides rescoping an earlier file scope after approval (later %s scope)', async laterType => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-approved-earlier-link-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      mkdirSync(join(repo, 'src'))
+      writeFileSync(join(repo, 'src', 'alias.ts'), 'base')
+      writeFileSync(join(repo, 'src', 'other.ts'), 'base')
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      const first = await h.service.manageTask({
+        action: 'dispatch', task_id: id, instruction: 'edit', access: 'write',
+        paths: JSON.stringify([{ path: 'src/alias.ts', type: 'file' }]),
+      })
+      const firstId = /started (run-\d+)/.exec(first)![1]!
+      writeFileSync(join(repo, 'src', 'alias.ts'), 'first edit')
+      await h.service.manageTask({ action: 'finish', task_id: id, run_id: firstId })
+      const later = JSON.stringify([{ path: laterType === 'file' ? 'src/other.ts' : 'src', type: laterType }])
+      await expect(finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'src', 'other.ts'), 'second edit'), later, cwd => {
+        rmSync(join(cwd, 'src', 'alias.ts'))
+        symlinkSync('other.ts', join(cwd, 'src', 'alias.ts'))
+      })).rejects.toThrow(/scope the link's parent directory instead/)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('surfaces index repair guidance when accepting an approved workspace-exclusive delivery', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-approved-index-')
     const h = setup(undefined, undefined, home, { git: runGit })

@@ -5441,8 +5441,8 @@ export class DotService {
           return error instanceof SnapshotGitIndexError ? error : undefined
         }
       },
-      writeScopeLinkGap: run => {
-        try { this.checkWriteScopeLinks(run.workspaceRoot, run.writeScope) } catch (error) { return messageOf(error) }
+      writeScopeLinkGap: (workspaceRoot, scope) => {
+        try { this.checkWriteScopeLinks(workspaceRoot, scope, true) } catch (error) { return messageOf(error) }
       },
       baselineLinkGap: (ref, run) => {
         if (artifactName(ref.artifactRef) !== ref.artifactRef) return `baseline ${ref.artifactRef} is not a single relative id`
@@ -6536,10 +6536,14 @@ export class DotService {
     }
   }
 
-  private checkWriteScopeLinks(root: string, scope: WriteScope): void {
+  private checkWriteScopeLinks(root: string, scope: WriteScope, allowCoveredPlaceholders = false): void {
     if (scope.kind !== 'paths') return
+    const dirs = allowCoveredPlaceholders
+      ? scope.paths.filter(item => item.type === 'directory').map(item => this.scopeTarget(root, item.path))
+      : []
     for (const item of scope.paths) {
       const target = this.scopeTarget(root, item.path)
+      if (item.type === 'file' && dirs.some(dir => dir !== target && isSameOrChildPath(dir, target))) continue
       if (isSnapshotSymlinkPlaceholder(root, target)) {
         throw new DotError('dot/invalid', `refusing an explicit symlink scope at ${target}; scope the link's parent directory instead`)
       }

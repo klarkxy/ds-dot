@@ -93,15 +93,15 @@ export interface SubjectSnapshot {
   readonly gitOpenDirs?: readonly string[]
 }
 
-/** Reads the artifact store and the live workspace. A missing read is a refusal, not a skip. */
+/** Reads the artifact store and live workspace. An index read error retains its refusal message; a missing read is a generic refusal. */
 export interface SubjectLook {
   read(ref: string): SubjectSnapshot | undefined
-  /** Relative paths in the workspace now. Undefined means the tree could not be read. */
+  /** Current workspace paths, an index read error, or undefined for other read failures. */
   live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | SnapshotGitIndexError | undefined
   body(workspaceRoot: string, path: string, node: SnapshotNode | undefined, filter: SnapshotFilter): Uint8Array | undefined
-  writeScopeLinkGap?(run: RunRecord): string | undefined
+  writeScopeLinkGap?(workspaceRoot: string, scope: WriteScope): string | undefined
   baselineLinkGap?(baseline: BaselineRef, run: RunRecord): string | undefined
-  /** Scan-time exclusions currently in the workspace. Undefined means the tree could not be read. */
+  /** Current scan exclusions, an index read error, or undefined for other read failures. */
   boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | SnapshotGitIndexError | undefined
 }
 
@@ -473,8 +473,7 @@ export function subjectMaterial(
       if (gap) return gap
     }
   }
-  const writer = deliveryWriter(runs)
-  const scopeLinkGap = writer && look.writeScopeLinkGap?.(writer)
+  const scopeLinkGap = look.writeScopeLinkGap?.(subject.workspaceRoot, deliveryScope(runs.filter(run => run.writeScope.kind === 'paths')))
   if (scopeLinkGap) return scopeLinkGap
   const scoped = scopePathMatcher(subject.writeScope, subject.workspaceRoot, platform)
   if (manifest.saved.some(entry => !scoped(entry.path)) || manifest.deleted.some(name => !scoped(name))) return 'snapshot contains a path outside the delivery scope'

@@ -2011,8 +2011,10 @@ export class DotService {
         if (!changeIsTerminal(change, own) || own.some(run => run.closeReason === 'force-released' || this.host.isRunning(run.sessionId ?? run.requestedSessionId))) return false
         if (runs.some(run => !runIsTerminal(run) && isSameOrChildPath(isolation.worktree, run.cwd))) return false
         return !book.listChanges().some(other => other.id !== change.id && (
-          (other.isolation && canonicalPath(other.isolation.worktree) === canonicalPath(isolation.worktree))
-          || (isSameOrChildPath(isolation.worktree, other.cwd) && !changeIsTerminal(other, runs.filter(run => run.changeId === other.id)))
+          isSameOrChildPath(isolation.worktree, other.cwd) || (other.isolation && (
+            isSameOrChildPath(isolation.worktree, other.isolation.worktree) ||
+            isSameOrChildPath(isolation.worktree, other.isolation.repoRoot)
+          ))
         ))
       }
       if (!canRemove()) continue

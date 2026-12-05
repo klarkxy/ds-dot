@@ -6205,6 +6205,42 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await restarted?.service.dispose(); await original.service.dispose(); cleanup() }
   })
 
+  it.each(['checkout', 'directory'] as const)('keeps a startup worktree another task references as its %s', async reference => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-startup-followup-')
+    const { domain } = memoryDomain({})
+    const original = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
+    let restarted: ReturnType<typeof setup> | undefined
+    try {
+      const create = async (title: string, dir: string, isolate = true) => {
+        const { id } = JSON.parse(await original.service.manageTask({
+          action: 'create', title, goal: 'land', dir, ...(isolate ? { isolation: 'worktree' } : {}), human_review: true,
+        })) as { id: string }
+        return original.store.work.change(id)!
+      }
+      const retained = await create('Cancelled task', repo)
+      const worktree = retained.isolation!.worktree
+      const followup = await create('Follow-up', worktree, reference === 'checkout')
+      if (reference === 'checkout') {
+        expect(realpathSync.native(followup.isolation!.repoRoot)).toBe(realpathSync.native(worktree))
+      } else {
+        expect(followup.isolation).toBeUndefined()
+        expect(await original.store.work.prepareCancel(followup.id)).toMatchObject({ ok: true })
+      }
+      expect(await original.store.work.prepareCancel(retained.id)).toMatchObject({ ok: true })
+      const last = await create('Unreferenced cancellation', repo)
+      expect(await original.store.work.prepareCancel(last.id)).toMatchObject({ ok: true })
+      await original.service.dispose()
+
+      restarted = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
+      restarted.service.startReminders()
+      await vi.waitFor(() => expect(existsSync(last.isolation!.worktree)).toBe(false), { timeout: 10_000 })
+      expect(existsSync(worktree)).toBe(true)
+      if (reference === 'checkout') {
+        await finishIsolated(restarted, followup.id, cwd => writeFileSync(join(cwd, 'followup.ts'), 'accepted'))
+      }
+    } finally { await restarted?.service.dispose(); await original.service.dispose(); cleanup() }
+  })
+
   it('captures relative write paths under the isolated task subdirectory, not the worktree root', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-human-subdir-')
     const h = setup(undefined, undefined, home, { git: runGit })

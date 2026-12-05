@@ -957,6 +957,7 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
     const settings = patchSettings(DEFAULT_SETTINGS, {
       githubPoll: { enabled: true, repos: ['acme/widgets'], webhookRepos: [], ghPath: 'gh', intervalSec: 120, streams: { issues: true, pulls: true, comments: true, ci: false }, ignoredActors: [] },
     })
+    const existing = new InboxLedger(memoryInboxTable(), parseInboxRecord)
     const adapter = new GithubPollSourceAdapter({
       settings: () => settings.githubPoll!,
       cursorStore,
@@ -967,7 +968,7 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
       runsForChange: () => [],
       markClosureReady: async () => ({ ok: true }),
       emitResultNotice: () => {},
-      inboxList: () => [],
+      inboxList: () => existing.list(),
       submitInbox: async input => { submitted.push(input); return 'stored' },
       dotSessionId: () => undefined,
       now: () => 200,
@@ -979,9 +980,13 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
       receivedAt, originSource: 'github-poll',
     })
     expect((await adapter.receive(pollEvent('poll-old', 100), { repo: 'acme/widgets', rawBody: 'old' })).action).toBe('deduped-handoff')
+    const mixedCase = { ...pollEvent('poll-mixed-case', 101), subject: 'Acme/Widgets@Topic@Canary', originSource: 'inbox-github' as const }
+    await existing.submit(mixedCase, 101)
+    expect((await adapter.receive({ ...mixedCase, deliveryId: 'matching', subject: 'acme/widgets@Topic@Canary' }, { repo: 'acme/widgets' })).action).toBe('deduped-handoff')
+    expect((await adapter.receive({ ...mixedCase, deliveryId: 'different-branch', subject: 'acme/widgets@topic@Canary' }, { repo: 'acme/widgets' })).inboxResult).toBe('stored')
     expect((await adapter.receive(pollEvent('poll-new', 101), { repo: 'acme/widgets', rawBody: 'new' })).inboxResult).toBe('stored')
     expect((await adapter.receive(pollEvent('poll-later', 102), { repo: 'acme/widgets', rawBody: 'later' })).inboxResult).toBe('stored')
-    expect(submitted.map(input => input.deliveryId)).toEqual(['poll-new', 'poll-later'])
+    expect(submitted.map(input => input.deliveryId)).toEqual(['different-branch', 'poll-new', 'poll-later'])
     expect(cursorStore.getRepoState('acme/widgets')).toMatchObject({
       lastWebhookDeliveredAt: 100,
       lastPollDeliveredAt: 102,

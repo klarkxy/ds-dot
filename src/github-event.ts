@@ -18,14 +18,17 @@ export type GithubEventView = Pick<InboxEventInput, 'type' | 'subject' | 'title'
 
 type GithubDelivery = Pick<InboxEventInput, 'source' | 'sourceId' | 'deliveryId' | 'receivedAt' | 'originSource'>
 
+export function githubSubjectKey(subject: string): string {
+  return subject.replace(/^[\w.-]+\/[\w.-]+(?=[#:@]|$)/, repo => repo.toLowerCase())
+}
+
 export function finalizeGithubEvent(view: GithubEventView, delivery: GithubDelivery): InboxEventInput {
   const role = view.association?.trim().toUpperCase() as GithubAuthorAssociation
   const pullRequestState = githubPullRequestState(view.type, delivery.receivedAt)
   return {
     ...delivery,
     type: view.type,
-    // Preserve poll keys and flatten webhook whitespace without clipping coalesce keys.
-    subject: delivery.originSource === 'inbox-github' ? flattenText(view.subject) : view.subject,
+    subject: githubSubjectKey(delivery.originSource === 'inbox-github' ? flattenText(view.subject) : view.subject),
     title: clipText(view.title, GITHUB_TITLE_MAX),
     summary: clipText(view.summary, GITHUB_SUMMARY_MAX),
     ...(view.actor ? { actor: view.actor } : {}),

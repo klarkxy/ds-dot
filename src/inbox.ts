@@ -6,6 +6,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { INBOX_FENCE_PREFIX, type InboxEventInput, type InboxRecord, type InboxSubmitResult } from './contracts.ts'
+import { githubSubjectKey } from './github-event.ts'
 
 /** Merged delivery ids kept on a record; retries repeat the newest ones. */
 export const INBOX_DELIVERY_IDS_MAX = 50
@@ -112,11 +113,12 @@ export class InboxLedger {
         return { result: 'duplicate' }
       }
     }
+    const subjectKey = input.source === 'github' ? githubSubjectKey : (subject: string) => subject
     const pending = [...rows.values()].find(row =>
       row.status === 'pending'
       && row.source === input.source
       && row.sourceId === input.sourceId
-      && row.subject === input.subject
+      && subjectKey(row.subject) === subjectKey(input.subject)
       && (row.headRepo ?? '') === (input.headRepo ?? '')
       && (row.headRef ?? '') === (input.headRef ?? '')
       && (row.quiet === true) === (input.quiet === true))

@@ -93,10 +93,10 @@ describe('thread normalization across webhook and poll', () => {
     },
   ])('normalizes $name consistently without changing transport identity', ({ name, payload, poll, pollId, expected }) => {
     const hook = normalizeGithub(delivery(name, { repository, sender, ...payload }))!
-    expect(hook).toMatchObject({ ...expected, subject: 'Acme/Widgets#12', title: 'Ship feature', actor: 'alice' })
+    expect(hook).toMatchObject({ ...expected, subject: 'acme/widgets#12', title: 'Ship feature', actor: 'alice' })
     const { receivedAt, deliveryId, originSource, pullRequestState, ...view } = hook
     const { receivedAt: pollAt, deliveryId: pollDeliveryId, originSource: pollOrigin, pullRequestState: pollState, ...pollView } = poll!
-    expect(pollView).toEqual({ ...view, subject: 'acme/widgets#12' })
+    expect(pollView).toEqual(view)
     expect(pullRequestState).toEqual(pollState && { ...pollState, at: receivedAt })
     if (pollState) expect(pollState.at).toBe(now)
     expect({ receivedAt, deliveryId, originSource }).toEqual({ receivedAt: 1700, deliveryId: 'd-1', originSource: 'inbox-github' })
@@ -127,6 +127,7 @@ describe('thread normalization across webhook and poll', () => {
     const update = originSource === 'inbox-github'
       ? normalizeGithub(delivery('issues', { repository: { full_name: repo }, sender, action: 'reopened', issue }))!
       : buildIssueInboxInput({ repo, sourceId, now, issue, action: 'reopened' })
+    expect(update.subject).toBe('owner/repo#12')
     expect(await ledger.submit(update, 2)).toMatchObject({ result: 'merged' })
     expect(ledger.list()).toMatchObject([{ subject, deliveryIds: ['before-upgrade', update.deliveryId], count: 2 }])
   })
@@ -346,7 +347,7 @@ describe('normalizeGithub', () => {
     const sender = { login: 'alice' }
     const release = { tag_name: 'v2@beta', name: 'Beta\n release', body: 'New\n features', html_url: 'https://gh/release/2' }
     expect(normalizeGithub(delivery('release', { action: 'published', repository, sender, release }))).toMatchObject({
-      type: 'release.published', subject: 'Owner/Repo:release:v2@beta', actor: 'alice',
+      type: 'release.published', subject: 'owner/repo:release:v2@beta', actor: 'alice',
       title: 'Beta release', summary: 'New features', url: release.html_url,
       deliveryId: 'd-1', receivedAt: 1700, originSource: 'inbox-github',
     })
@@ -354,7 +355,7 @@ describe('normalizeGithub', () => {
     const discussion = { number: 2, title: 'A\n question' }
     const comment = { user: { login: 'bob' }, author_association: ' member ', body: 'My\n answer', html_url: 'https://gh/discussion/2#comment' }
     expect(normalizeGithub(delivery('discussion_comment', { action: 'created', repository, sender, discussion, comment }))).toMatchObject({
-      type: 'discussion_comment.created', subject: 'Owner/Repo:discussion#2', actor: 'bob', actorRole: 'MEMBER',
+      type: 'discussion_comment.created', subject: 'owner/repo:discussion#2', actor: 'bob', actorRole: 'MEMBER',
       title: 'A question', summary: 'My answer', url: comment.html_url,
     })
     expect(normalizeGithub(delivery('discussion_comment', { action: 'edited', repository, sender, discussion, comment }))).toBeUndefined()

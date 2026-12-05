@@ -1029,6 +1029,20 @@ export function readSnapshotNode(root: string, rel: string, node: SnapshotNode):
   return actual && 'node' in actual && actual.node === node ? actual.body : undefined
 }
 
+export function gitlinkOverBaselineFiles(manifest: SnapshotManifest): string | undefined {
+  if (!manifest.root || !manifest.saved.some(entry => !entry.node && entry.path.includes('/'))) return undefined
+  const index = readSnapshotGitIndex(manifest.root, process.platform)
+  if (!index?.gitlinks.size) return undefined
+  for (const entry of manifest.saved) {
+    if (entry.node) continue
+    for (let slash = entry.path.lastIndexOf('/'); slash > 0; slash = entry.path.lastIndexOf('/', slash - 1)) {
+      const parent = entry.path.slice(0, slash)
+      if (index.gitlinks.has(foldRel(parent))) return parent
+    }
+  }
+  return undefined
+}
+
 export function omittedBaselineGitlink(manifest: SnapshotManifest, scope: WriteScope, scopeRoot: string): string | undefined {
   const baseline = manifest.gitBaseline
   if (!baseline || !manifest.root || manifest.recordsGitlinks) return undefined

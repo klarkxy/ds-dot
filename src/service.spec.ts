@@ -6783,6 +6783,37 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('requires a fresh baseline when a restored gitlink hides ordinary baseline files', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-baseline-restored-gitlink-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const oid = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['clone', '--quiet', '--no-checkout', repo, 'module'], repo)
+      await runGit(['checkout', '--detach', oid], join(repo, 'module'))
+      const addGitlink = () => runGit(['update-index', '--add', '--cacheinfo', `160000,${oid},module`], repo)
+      await addGitlink()
+      await runGit(['commit', '-m', 'Track the gitlink'], repo)
+      await runGit(['rm', '--cached', '--', 'module'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit the file', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: id, instruction: 'edit', access: 'write' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      const ref = h.store.work.run(runId)!.baselineRefs[0]!.artifactRef
+      expect(readSnapshot(join(home, 'artifacts', ref)).manifest.saved).toContainEqual(expect.objectContaining({ path: 'module/a.ts' }))
+      const original = readFileSync(join(repo, 'module', 'a.ts'), 'utf8')
+      await addGitlink()
+      writeFileSync(join(repo, 'a.ts'), 'task edit')
+      await h.service.manageTask({ action: 'finish', task_id: id, run_id: runId })
+      const change = h.store.work.change(id)!
+      await expect(h.service.manageTask({
+        action: 'closeout', task_id: id, expected_input_ref: change.currentInputRef, expected_input_revision: change.currentRevision,
+        checks: [{ requirementRef: 'goal', applicability: 'applicable', verdict: 'pass', evidenceRefs: [`run:${runId}`] }],
+      })).rejects.toThrow(/gitlink module.*re-run from a fresh baseline/)
+      expect(readFileSync(join(repo, 'module', 'a.ts'), 'utf8')).toBe(original)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('requires a fresh baseline when a legacy snapshot saved checkout files but omitted the gitlink', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-module-children-')
     const h = setup(undefined, undefined, home, { git: runGit })

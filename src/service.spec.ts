@@ -6287,6 +6287,33 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('accepts a symlink captured by a workspace-exclusive writer after a file-scoped run', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-approved-exclusive-link-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      await runGit(['config', 'core.symlinks', 'false'], repo)
+      writeFileSync(join(repo, 'alias.ts'), 'base')
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      const first = await h.service.manageTask({
+        action: 'dispatch', task_id: id, instruction: 'edit', access: 'write',
+        paths: [{ path: 'alias.ts', type: 'file' }],
+      })
+      await h.service.manageTask({ action: 'finish', task_id: id, run_id: /started (run-\d+)/.exec(first)![1]! })
+      const reserved = await h.service.reserveWorkRun({ changeId: id, root: { workspaceRoot: repo }, writeScope: { kind: 'workspace-exclusive' } })
+      if (!reserved.ok) throw new Error(reserved.message)
+      await finishIsolated(h, id, cwd => {
+        writeFileSync(join(cwd, 'alias.ts'), 'a.ts')
+        const blob = execFileSync('git', ['hash-object', '-w', 'alias.ts'], { cwd }).toString().trim()
+        execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blob},alias.ts`], { cwd })
+      })
+      const verified = h.store.work.verification(h.store.work.change(id)!.closeout!.verificationId)!
+      const manifest = readSnapshot(join(home, 'artifacts', verified.subject!.artifactRef)).manifest
+      expect(manifest.saved).toContainEqual(expect.objectContaining({ path: 'alias.ts', node: 'symlink' }))
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('surfaces index repair guidance when accepting an approved workspace-exclusive delivery', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-approved-index-')
     const h = setup(undefined, undefined, home, { git: runGit })

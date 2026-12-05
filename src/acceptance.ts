@@ -473,7 +473,7 @@ export function subjectMaterial(
       if (gap) return gap
     }
   }
-  const scopeLinkGap = look.writeScopeLinkGap?.(subject.workspaceRoot, deliveryScope(runs.filter(run => run.writeScope.kind === 'paths')))
+  const scopeLinkGap = look.writeScopeLinkGap?.(subject.workspaceRoot, deliveryScope(runs))
   if (scopeLinkGap) return scopeLinkGap
   const scoped = scopePathMatcher(subject.writeScope, subject.workspaceRoot, platform)
   if (manifest.saved.some(entry => !scoped(entry.path)) || manifest.deleted.some(name => !scoped(name))) return 'snapshot contains a path outside the delivery scope'

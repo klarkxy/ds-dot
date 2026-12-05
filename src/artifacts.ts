@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { execFile, execFileSync } from 'node:child_process'
 import { constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { link, lstat as lstatAsync, mkdir, open, readdir as readdirAsync, readlink as readlinkAsync, realpath as realpathAsync, rm, stat as statAsync, writeFile, type FileHandle } from 'node:fs/promises'
-import path, { dirname, join, relative, resolve } from 'node:path'
+import path, { basename, dirname, join, relative, resolve } from 'node:path'
 import { absoluteScopePath, canonicalPath, scopeWrites, type WriteScope } from './work.ts'
 
 /** Maximum single-file size admitted into a snapshot (64 MiB). */
@@ -206,10 +206,14 @@ async function publishFile(temporary: string, target: string): Promise<boolean> 
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'EEXIST') return false
     if (!unsupportedLink(code)) throw error
-    // Both paths are in the same directory. Keep the existence check and
-    // atomic rename synchronous so another fallback cannot overwrite ours.
+    // No await between the check and the atomic rename in the fallback.
     if (lstatSync(target, { throwIfNoEntry: false })) return false
-    renameSync(temporary, target)
+    try { renameSync(temporary, target) } catch (error) {
+      const renameCode = (error as NodeJS.ErrnoException).code
+      if (renameCode && ['EPERM', 'EACCES', 'EEXIST'].includes(renameCode) &&
+          lstatSync(target, { throwIfNoEntry: false })) return false
+      throw error
+    }
     return true
   }
 }
@@ -345,7 +349,9 @@ function pruneSharedBlobs(cas: string): void {
 }
 
 function sharedBlobDir(dir: string): string {
-  return join(dirname(dirname(resolve(dir))), 'cas-blobs')
+  const artifacts = dirname(resolve(dir))
+  if (basename(artifacts) !== 'artifacts') throw new SnapshotError(`snapshot ${dir} is not inside an artifacts directory`)
+  return join(dirname(artifacts), 'cas-blobs')
 }
 
 function resolveBlobPath(dir: string, hash: string): string {

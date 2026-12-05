@@ -34,14 +34,16 @@ import { apply } from './tools.ts'
 import { forceReleasePayload } from './work-board.ts'
 import { WorkBook } from './work.ts'
 
-const { linkMock, removeMock } = vi.hoisted(() => ({
+const { linkMock, removeMock, renameMock } = vi.hoisted(() => ({
   linkMock: vi.fn<typeof import('node:fs/promises').link>(),
   removeMock: vi.fn<typeof import('node:fs').rmSync>(),
+  renameMock: vi.fn<typeof import('node:fs').renameSync>(),
 }))
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>()
   removeMock.mockImplementation(fs.rmSync)
-  return { ...fs, rmSync: removeMock }
+  renameMock.mockImplementation(fs.renameSync)
+  return { ...fs, rmSync: removeMock, renameSync: renameMock }
 })
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>()
@@ -380,7 +382,13 @@ describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan
         expect(readdirSync(first).sort()).toEqual(['blobs', 'manifest.json'])
         expect(readManifest(empty)).toMatchObject({ empty: true, saved: [] })
         const body = join(home, 'artifacts', 'base-2')
-        await saveSnapshot(body, files, undefined, { root })
+        const originalRename = renameMock.getMockImplementation()!
+        await renameMock.withImplementation((from, to) => {
+          originalRename(from, to)
+          if (typeof to === 'string' && to.startsWith(join(body, 'blobs'))) {
+            throw Object.assign(new Error('another writer published the blob'), { code: 'EACCES' })
+          }
+        }, () => saveSnapshot(body, files, undefined, { root }))
         expect(readSnapshotEntry(body, 'body.txt')).toEqual(new TextEncoder().encode('body'))
         expect(readdirSync(join(body, 'blobs'))).toEqual([readManifest(body).saved[0]!.sha256])
         expect(readdirSync(join(home, 'cas-blobs'))).toEqual(['linked'])
@@ -390,6 +398,16 @@ describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan
         expect(existsSync(body)).toBe(false)
         expect(readdirSync(join(home, 'cas-blobs', 'linked'))).toEqual([])
       })
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects saving outside the snapshot artifacts directory', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-dir-shape-'))
+    try {
+      await expect(saveSnapshot(join(home, 'other', 'base-1'), [])).rejects.toThrow(/not inside an artifacts directory/)
+      expect(readdirSync(home)).toEqual([])
     } finally {
       rmSync(home, { recursive: true, force: true })
     }

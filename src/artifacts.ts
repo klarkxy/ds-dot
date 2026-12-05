@@ -304,7 +304,9 @@ function pruneSharedBlobs(root: string, cas: string): void {
       const manifestPath = join(dir, 'manifest.json')
       if (!existsSync(manifestPath)) continue
       const manifest = parseManifest(JSON.parse(readFileSync(manifestPath, 'utf8')))
-      for (const file of manifest.saved) live.add(file.sha256)
+      for (const file of manifest.saved) {
+        if (!existsSync(join(dir, 'blobs', file.sha256))) live.add(file.sha256)
+      }
     }
     for (const entry of readdirSync(cas, { withFileTypes: true })) {
       if (entry.isFile() && /^(?:[a-f0-9]{64}|\.tmp-[a-f0-9-]{36})$/.test(entry.name) && !live.has(entry.name)) {

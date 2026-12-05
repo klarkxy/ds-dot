@@ -17,7 +17,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { assessApprovalRisk } from './approval-risk.ts'
 import {
   captureScope, captureScopeAsync, ignoredDirName, pruneSnapshots,
-  readManifest, readSnapshotEntry, saveSnapshot, scanScope, scanScopeAsync,
+  readManifest, readSnapshotEntry, saveLocalSnapshot, saveSnapshot, scanScope, scanScopeAsync,
 } from './artifacts.ts'
 import { DotCards, cardAnswerText } from './card-state.ts'
 import { DEFAULT_SETTINGS, TOOL } from './contracts.ts'
@@ -231,6 +231,32 @@ describe('2. Runtime tools/pre-execute WriteScope enforcement on child sessions'
 })
 
 describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan snapshot GC', () => {
+  it('prunes shared copies not used by retained local-blob snapshots', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-legacy-prune-'))
+    const root = join(home, 'project')
+    const artifacts = join(home, 'artifacts')
+    const legacy = join(artifacts, 'base-local')
+    const casOnly = join(artifacts, 'base-cas')
+    const current = join(artifacts, 'base-current')
+    try {
+      mkdirSync(root)
+      writeFileSync(join(root, 'local.txt'), 'local')
+      writeFileSync(join(root, 'shared.txt'), 'shared')
+      saveLocalSnapshot(legacy, captureScope(root, join(root, 'local.txt'), 'file').files)
+      const { files } = await captureScopeAsync(root, root, 'directory')
+      const captured = await saveSnapshot(current, files)
+      const shared = captured.saved.find(entry => entry.path === 'shared.txt')!
+      mkdirSync(casOnly)
+      writeFileSync(join(casOnly, 'manifest.json'), JSON.stringify({ saved: [shared], deleted: [] }))
+      expect(pruneSnapshots(home, new Set(['base-local', 'base-cas']))).toBe(1)
+      expect(readdirSync(join(home, 'cas-blobs'))).toEqual([shared.sha256])
+      expect(readSnapshotEntry(legacy, 'local.txt')).toEqual(new TextEncoder().encode('local'))
+      expect(readSnapshotEntry(casOnly, 'shared.txt')).toEqual(new TextEncoder().encode('shared'))
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it.each(['EPERM', 'ENOTSUP', 'EXDEV'])('publishes complete snapshots when hard links fail with %s', async code => {
     const home = mkdtempSync(join(tmpdir(), 'dot-art-no-links-'))
     const root = join(home, 'project')

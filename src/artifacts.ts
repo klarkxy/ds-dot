@@ -214,7 +214,7 @@ function unsupportedLink(code: string | undefined): boolean {
   return code !== undefined && ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS', 'EMLINK'].includes(code)
 }
 
-async function pinBlob(source: string, local: string, entry: SnapshotEntry, verify = true): Promise<boolean> {
+async function pinBlob(source: string, local: string, entry: SnapshotEntry): Promise<boolean> {
   try { await link(source, local) } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || unsupportedLink(code)) return false
@@ -222,7 +222,7 @@ async function pinBlob(source: string, local: string, entry: SnapshotEntry, veri
     throw error
   }
   try {
-    if (verify && !(await verifyBlob(local, entry))) throw new SnapshotError(`missing blob ${entry.path}`)
+    if (!(await verifyBlob(local, entry))) throw new SnapshotError(`missing blob ${entry.path}`)
   } catch (error) {
     await rm(local, { force: true })
     throw error
@@ -239,14 +239,10 @@ async function saveBlob(cas: string, blobs: string, file: SnapshotFile, verified
   const digest = await sourceDigest()
   const entry = { path: file.path, ...digest }
   if (verified.has(entry.sha256)) return entry
-  // Legacy and no-hard-link snapshots can rely on this path directly; only
-  // the separate cache whose blobs are pinned by snapshots may be swept.
-  const fallback = join(cas, entry.sha256)
   const linked = join(cas, 'linked', entry.sha256)
   const local = join(blobs, entry.sha256)
-  if (!(await verifyBlob(local, entry)) && !(await verifyBlob(fallback, entry)) &&
-      !(await pinBlob(linked, local, entry))) {
-    const temporary = join(cas, `.tmp-${randomUUID()}`)
+  if (!(await verifyBlob(local, entry)) && !(await pinBlob(linked, local, entry))) {
+    const temporary = join(blobs, `.tmp-${randomUUID()}`)
     const copy = await open(temporary, 'wx')
     try {
       let written: typeof digest
@@ -256,8 +252,8 @@ async function saveBlob(cas: string, blobs: string, file: SnapshotFile, verified
         const code = (error as NodeJS.ErrnoException).code
         if (code !== 'EEXIST' && !unsupportedLink(code)) throw error
       }
-      if (!(await pinBlob(linked, local, entry)) && !(await pinBlob(temporary, local, entry, false)) &&
-          !(await publishFile(temporary, fallback)) && !(await verifyBlob(fallback, entry))) {
+      if (!(await pinBlob(linked, local, entry)) &&
+          !(await publishFile(temporary, local)) && !(await verifyBlob(local, entry))) {
         throw new SnapshotError(`missing blob ${entry.path}`)
       }
     } finally {

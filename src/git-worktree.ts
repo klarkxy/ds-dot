@@ -292,7 +292,7 @@ export async function commitDelivery(input: {
   }
   // -uall lists each new file inside an untracked directory instead of just the
   // dir name, so a delivered newdir/a.txt is not read as an extra path.
-  const status = await git(['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none'], worktree, { raw: true })
+  const status = await git(['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=dirty'], worktree, { raw: true })
   const extra = porcelainPaths(status, name => {
     const parts = name.split('/')
     const file = parts.pop()!
@@ -425,7 +425,10 @@ export async function mergeInto(input: { readonly repoRoot: string; readonly bra
   const dirty = porcelainPaths(status)
   const blocking = (input.deliveredPaths ?? []).filter(path => dirty.some(row => row === path || row.startsWith(`${path}/`)))
   if (blocking.length > 0) {
-    return { ok: false, message: `uncommitted changes in the checkout overlap the delivery: ${blocking.join(', ')}` }
+    const entries = await git(['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...blocking], input.repoRoot, { raw: true })
+    const submodules = nulPaths(entries).filter(row => row.startsWith('160000 ')).map(row => row.slice(row.indexOf('\t') + 1))
+    const hint = submodules.length ? `; preserve local submodule changes and sync the checkout before retrying: ${submodules.join(', ')}` : ''
+    return { ok: false, message: `uncommitted changes in the checkout overlap the delivery: ${blocking.join(', ')}${hint}` }
   }
   // An added delivery path landing on an existing ignored file is an overwrite
   // git performs quietly (untracked files are already dirty-blocked above); a
@@ -441,7 +444,7 @@ export async function mergeInto(input: { readonly repoRoot: string; readonly bra
     }
   }
   try {
-    await git(['merge', '--no-ff', '--no-edit', target], input.repoRoot)
+    await git(['-c', 'submodule.recurse=false', 'merge', '--no-ff', '--no-edit', target], input.repoRoot)
   } catch (failure) {
     const conflicts = await git(['diff', '--name-only', '--diff-filter=U'], input.repoRoot).catch(() => '')
     // Abort only when the failed merge is this one — MERGE_HEAD pinned to the

@@ -211,6 +211,50 @@ describe.skipIf(!gitAvailable)('git worktrees (real git)', { timeout: 30_000 }, 
     } finally { cleanup() }
   })
 
+  it('commits a delivery without staging dirt inside an initialized submodule', async () => {
+    const { repo, home, cleanup } = makeRepo()
+    try {
+      const oid = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `160000,${oid},module`], repo)
+      await runGit(['commit', '-m', 'Track module'], repo)
+      const { worktree } = await createTaskWorktree({ dir: repo, homeDir: home })
+      await runGit(['clone', '--no-checkout', repo, 'module'], worktree)
+      const module = join(worktree, 'module')
+      await runGit(['checkout', '--detach', oid], module)
+      writeFileSync(join(module, 'a.txt'), 'dirty')
+      writeFileSync(join(module, 'output'), 'untracked')
+      writeFileSync(join(worktree, 'a.txt'), 'delivery')
+      await expect(commitDelivery({
+        worktree, files: [{ path: 'a.txt', kind: 'modified' }], message: 'deliver',
+      })).resolves.toMatchObject({ ok: true })
+      expect(await runGit(['ls-tree', 'HEAD', 'module'], worktree)).toBe(`160000 commit ${oid}\tmodule`)
+      expect(readFileSync(join(module, 'a.txt'), 'utf8')).toBe('dirty')
+    } finally { cleanup() }
+  })
+
+  it('merges unrelated deliveries without syncing a lagging submodule, but gives a sync hint on overlap', async () => {
+    const { repo, home, cleanup } = makeRepo()
+    try {
+      const old = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['commit', '--allow-empty', '-m', 'New module revision'], repo)
+      const current = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `160000,${current},module`], repo)
+      await runGit(['commit', '-m', 'Record the new revision'], repo)
+      await runGit(['clone', '--no-checkout', repo, 'module'], repo)
+      const module = join(repo, 'module')
+      await runGit(['checkout', '--detach', old], module)
+      await runGit(['config', 'submodule.recurse', 'true'], repo)
+      const { worktree, branch } = await createTaskWorktree({ dir: repo, homeDir: home })
+      writeFileSync(join(worktree, 'a.txt'), 'delivery')
+      await commitAll(worktree, 'deliver')
+      await expect(mergeInto({ repoRoot: repo, branch, deliveredPaths: ['module'] })).resolves.toMatchObject({
+        ok: false, message: expect.stringMatching(/sync.*module|module.*sync/i),
+      })
+      await expect(mergeInto({ repoRoot: repo, branch, deliveredPaths: ['a.txt'] })).resolves.toMatchObject({ ok: true })
+      expect(await runGit(['rev-parse', 'HEAD'], module)).toBe(old)
+    } finally { cleanup() }
+  })
+
   it('commitDelivery refuses edits, missing delivered files and anything extra', async () => {
     const { repo, home, cleanup } = makeRepo()
     try {

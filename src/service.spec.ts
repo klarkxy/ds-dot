@@ -6157,6 +6157,34 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('classifies subdirectory worktree changes against the writer baseline at closeout', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-subdir-delivery-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    const dir = join(repo, 'src')
+    try {
+      mkdirSync(dir)
+      for (const file of ['edit.ts', 'remove.ts', 'keep.ts']) writeFileSync(join(dir, file), 'original')
+      await runGit(['add', 'src'], repo)
+      await runGit(['commit', '-m', 'nested files'], repo)
+      const created = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Ship', goal: 'land', dir, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, created.id, cwd => {
+        writeFileSync(join(cwd, 'edit.ts'), 'edited')
+        rmSync(join(cwd, 'remove.ts'))
+        writeFileSync(join(cwd, 'new.ts'), 'new')
+      })
+      const change = h.store.work.change(created.id)!
+      const subject = h.store.work.verification(change.closeout!.verificationId)?.subject
+      expect(subject?.changes).toEqual([
+        { path: 'edit.ts', kind: 'modified', sha256: expect.any(String) },
+        { path: 'new.ts', kind: 'added', sha256: expect.any(String) },
+        { path: 'remove.ts', kind: 'deleted' },
+      ])
+      expect(subject?.protectedDirty).toEqual(['keep.ts'])
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.each(['existing', 'quick'])('dispatches a %s writer to a new worktree when the human is running in the checkout', async mode => {
     const { repo, home, cleanup } = makeSpecRepo('dot-human-iso-')
     const h = setup(undefined, undefined, home, { git: runGit })

@@ -35,6 +35,8 @@ In Git workspaces, workspace and directory snapshots record relative symlinks th
 
 Resolve any Git conflict involving a symlink or submodule inside the write scope before taking or confirming a baseline. In a Git workspace, closeout refuses a pre-upgrade baseline if its write scope contains a recorded symlink exclusion or a symlink or submodule in the current Git index. It also refuses if a workspace becomes Git during a task whose non-Git baseline recorded a symlink exclusion in scope, or if the delivery snapshot records a submodule pointer over ordinary files from the baseline. Rerunning the same task does not replace its original baseline; finish or discard it manually, then dispatch a new task.
 
+Do not scope paths inside an initialized submodule; scope the gitlink directory itself to deliver its pointer. If a scope crosses a gitlink that has no `.git` entry and no visible ordinary content, finish or discard the task manually, then dispatch a new task.
+
 When a human session is running in the target directory, a fresh writer dispatch uses a separate Git worktree and Dorothy reports where it ran. The worktree starts from committed files; it does not bring over the human's local edits. An existing task with run history is not moved: Dorothy can use a separate isolated task for remaining work. If the repository cannot create a worktree, she asks rather than writing into the shared checkout.
 
 A revision can have at most three failed rounds before further work and rework dispatches on it are refused. Dorothy tries a new approach on a new revision without a question. If a second revision of the same work order and goal also reaches three failures, she asks with a recommended next step. Read-only review remains available.

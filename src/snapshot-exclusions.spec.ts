@@ -144,8 +144,8 @@ it.skipIf(!gitAvailable)('retains the indexed gitlink when an uninitialized dire
       expect(scan.nodes?.get('module')).toEqual({ node: 'gitlink', body: Buffer.from(oid) })
     }
     const child = join(root, 'module', 'nested', 'noise.log')
-    expect(() => scanScope(root, child, 'file')).toThrow(/refusing to cross a link or gitlink/)
-    await expect(scanScopeAsync(root, child, 'file')).rejects.toThrow(/refusing to cross a link or gitlink/)
+    expect(() => scanScope(root, child, 'file')).toThrow(/refusing to cross a link or gitlink.*finish or discard/)
+    await expect(scanScopeAsync(root, child, 'file')).rejects.toThrow(/refusing to cross a link or gitlink.*finish or discard/)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
@@ -180,6 +180,9 @@ it.skipIf(!gitAvailable)('reads the initialized gitlink HEAD asynchronously duri
     const scan = await scanScopeAsync(root, root, 'directory')
     expect(scan.nodes?.get('module')?.body.toString()).toBe(head)
     expect(syncGit).not.toHaveBeenCalled()
+    const child = join(root, 'module', 'file.ts')
+    expect(() => scanScope(root, child, 'file')).toThrow(/refusing to cross a link or gitlink.*scope the gitlink directory itself/)
+    await expect(scanScopeAsync(root, child, 'file')).rejects.toThrow(/refusing to cross a link or gitlink.*scope the gitlink directory itself/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

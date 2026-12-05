@@ -982,8 +982,10 @@ function scopeParentGap(root: string, target: string, index: SnapshotGitIndex | 
     const stat = lstatSync(current, { throwIfNoEntry: false })
     if (stat && (!stat.isDirectory() || linkAt(current, platform))) return refusal
     if (stat && index?.gitlinks.has(key)) {
-      if (lstatSync(join(current, '.git'), { throwIfNoEntry: false })
-        || !plainGitlinkDirectory(root, current, platform, activeSnapshotFilter(filter ?? snapshotFilter({ ignored: gitIgnoredPaths(root) }), platform))) {
+      if (lstatSync(join(current, '.git'), { throwIfNoEntry: false })) {
+        return `${refusal}; scope the gitlink directory itself at ${current}`
+      }
+      if (!plainGitlinkDirectory(root, current, platform, activeSnapshotFilter(filter ?? snapshotFilter({ ignored: gitIgnoredPaths(root) }), platform))) {
         return `${refusal}; finish or discard it manually, then dispatch a new task`
       }
     }

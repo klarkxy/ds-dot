@@ -6132,6 +6132,28 @@ async function finishIsolated(h: ReturnType<typeof setup>, changeId: string, wri
 }
 
 describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_000 }, () => {
+  it('cleans up a settled cancelled worktree left behind across restart', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-startup-')
+    const { domain } = memoryDomain({})
+    const original = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
+    let restarted: ReturnType<typeof setup> | undefined
+    try {
+      const { id } = JSON.parse(await original.service.manageTask({
+        action: 'create', title: 'Cancelled task', goal: 'land', dir: repo, isolation: 'worktree',
+      })) as { id: string }
+      const { worktree } = original.store.work.change(id)!.isolation!
+      // Interrupt cancellation after persisting the terminal state, before Git cleanup.
+      expect(await original.store.work.prepareCancel(id)).toMatchObject({ ok: true, runs: [] })
+      await original.service.dispose()
+      expect(existsSync(worktree)).toBe(true)
+
+      restarted = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
+      expect(restarted.store.work.change(id)?.control).toBe('cancelled')
+      expect(restarted.service.startReminders()).toBeUndefined()
+      await vi.waitFor(() => expect(existsSync(worktree)).toBe(false))
+    } finally { await restarted?.service.dispose(); await original.service.dispose(); cleanup() }
+  })
+
   it('captures relative write paths under the isolated task subdirectory, not the worktree root', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-human-subdir-')
     const h = setup(undefined, undefined, home, { git: runGit })

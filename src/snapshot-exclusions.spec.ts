@@ -110,6 +110,33 @@ it.skipIf(!gitAvailable)('preserves the raw bytes Git stages for a Windows symli
   }
 })
 
+it.skipIf(!gitAvailable)('does not capture unresolved gitlinks or symlink placeholders as ordinary files', async () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const head = git('rev-parse', 'HEAD')
+    git('config', 'core.symlinks', 'false')
+    mkdirSync(join(root, 'module'))
+    writeFileSync(join(root, 'module', 'body'), 'checkout contents')
+    writeFileSync(join(root, 'alias'), 'target')
+    const blob = git('hash-object', '-w', 'alias')
+    execFileSync('git', ['update-index', '--index-info'], {
+      cwd: root, input: `160000 ${head} 2\tmodule\n120000 ${blob} 3\talias\n`,
+    })
+    for (const scan of [scanScope(root, root, 'directory'), await scanScopeAsync(root, root, 'directory')]) {
+      expect(scan.files).toEqual([])
+      expect(scan.nodes?.size ?? 0).toBe(0)
+      expect(scan.exclusions).toEqual(expect.arrayContaining([
+        { path: 'module', reason: 'unmerged gitlink' },
+        { path: 'alias', reason: 'unmerged symlink' },
+      ]))
+    }
+    expect(() => scanScope(root, join(root, 'module', 'body'), 'file')).toThrow(/refusing to cross/)
+    await expect(scanScopeAsync(root, join(root, 'module', 'body'), 'file')).rejects.toThrow(/refusing to cross/)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
 it.skipIf(!gitAvailable || process.platform !== 'win32')('normalizes a native Windows file symlink with a backslash target', ({ skip }) => {
   const root = initGitRepo()
   try {

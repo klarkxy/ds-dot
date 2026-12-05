@@ -859,19 +859,23 @@ interface SnapshotGitIndex {
   readonly root: string
   readonly gitlinks: ReadonlyMap<string, string>
   readonly placeholders: ReadonlySet<string>
+  readonly conflicts: ReadonlyMap<string, 'gitlink' | 'symlink'>
 }
 
 function snapshotGitIndex(root: Buffer, index: Buffer, symlinks: boolean, platform: NodeJS.Platform): SnapshotGitIndex {
   const gitlinks = new Map<string, string>()
   const placeholders = new Set<string>()
+  const conflicts = new Map<string, 'gitlink' | 'symlink'>()
   for (const record of index.toString().split('\0')) {
-    const row = /^(160000|120000) ([a-f0-9]+) 0\t([\s\S]+)$/.exec(record)
+    const row = /^(160000|120000) ([a-f0-9]+) ([0-3])\t([\s\S]+)$/.exec(record)
     if (!row || !GIT_OID.test(row[2]!)) continue
-    const name = foldRel(row[3]!, platform)
-    if (row[1] === '160000') gitlinks.set(name, row[2]!)
+    const name = foldRel(row[4]!, platform)
+    if (row[3] !== '0') {
+      if (row[1] === '160000' || !conflicts.has(name)) conflicts.set(name, row[1] === '160000' ? 'gitlink' : 'symlink')
+    } else if (row[1] === '160000') gitlinks.set(name, row[2]!)
     else if (!symlinks) placeholders.add(name)
   }
-  return { root: root.toString().replace(/\r?\n$/, ''), gitlinks, placeholders }
+  return { root: root.toString().replace(/\r?\n$/, ''), gitlinks, placeholders, conflicts }
 }
 
 function readSnapshotGitIndex(root: string, platform: NodeJS.Platform): SnapshotGitIndex | undefined {
@@ -920,7 +924,8 @@ function scopeParentClear(root: string, target: string, index: SnapshotGitIndex 
   let current = root
   for (const component of rel.split('/').slice(0, -1)) {
     current = join(current, component)
-    if (index?.gitlinks.has(foldRel(relativePath(root, current), platform))) return false
+    const key = foldRel(relativePath(root, current), platform)
+    if (index?.gitlinks.has(key) || index?.conflicts.has(key)) return false
     const stat = lstatSync(current, { throwIfNoEntry: false })
     if (stat && (!stat.isDirectory() || linkAt(current, platform))) return false
   }
@@ -949,6 +954,8 @@ async function gitlinkBodyAsync(target: string, indexOid: string): Promise<Buffe
 function scanNode(root: string, target: string, index: SnapshotGitIndex | undefined, linked: boolean, platform: NodeJS.Platform): SnapshotNodeBody | SnapshotExclusion | undefined {
   const rel = relativePath(root, target)
   const key = foldRel(rel, platform)
+  const conflict = index?.conflicts.get(key)
+  if (conflict) return { path: rel, reason: `unmerged ${conflict}` }
   const oid = index?.gitlinks.get(key)
   if (oid) {
     const stat = lstatSync(target, { throwIfNoEntry: false })
@@ -964,6 +971,8 @@ function scanNode(root: string, target: string, index: SnapshotGitIndex | undefi
 async function scanNodeAsync(root: string, target: string, index: SnapshotGitIndex | undefined, linked: boolean, directory: boolean | undefined, platform: NodeJS.Platform): Promise<SnapshotNodeBody | SnapshotExclusion | undefined> {
   const rel = relativePath(root, target)
   const key = foldRel(rel, platform)
+  const conflict = index?.conflicts.get(key)
+  if (conflict) return { path: rel, reason: `unmerged ${conflict}` }
   const oid = index?.gitlinks.get(key)
   if (oid && !linked && directory !== false) {
     const body = directory ? await gitlinkBodyAsync(target, oid) : Buffer.from(oid)

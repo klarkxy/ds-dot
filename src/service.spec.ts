@@ -7155,6 +7155,23 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.skipIf(process.platform === 'win32').each(['relative', 'absolute'])('auto-isolates a %s scope whose untracked symlink exists only in the shared checkout', async mode => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-human-iso-symlink-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const { id } = JSON.parse(await h.service.manageTask({ action: 'create', title: 'Ship', goal: 'add a file', dir: repo })) as { id: string }
+      h.host.listSessions = async () => [{ sessionId: 'human', cwd: repo, running: true, updatedAt: 1, blank: false, subagent: false, archived: false }]
+      symlinkSync('a.ts', join(repo, 'alias.ts'))
+      await expect(h.service.manageTask({
+        action: 'dispatch', task_id: id, access: 'write', message: 'go',
+        paths: [{ path: mode === 'absolute' ? join(repo, 'alias.ts') : 'alias.ts', type: 'file' }],
+      })).resolves.toMatch(/started run-.*\nA human session.*Using isolated worktree/)
+      const run = h.store.work.listRuns().find(item => item.changeId === id)!
+      expect(run.writeScope).toEqual({ kind: 'paths', paths: [{ path: join(run.cwd, 'alias.ts'), type: 'file' }] })
+      expect(existsSync(join(run.cwd, 'alias.ts'))).toBe(false)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('creates an isolated change inside a managed worktree', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-iso-')
     const h = setup(undefined, undefined, home, { git: runGit })

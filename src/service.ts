@@ -5630,19 +5630,20 @@ export class DotService {
   }
 
   /** Map in-checkout absolute write paths onto the worktree; keep paths already in the worktree and relative paths; reject anything outside both. */
-  private remapSelfScopePaths(fromRoot: string, toRoot: string, paths: string): string {
+  private remapSelfScopePaths(fromRoot: string, toRoot: string, paths: string, preserveSpelling = false): string {
     const listed = pathScope(paths)
     if (!listed) return paths
     const from = realpathOrResolve(fromRoot)
     const to = realpathOrResolve(toRoot)
     return JSON.stringify(listed.map(entry => {
       if (!isAbsolute(entry.path)) return entry
-      const absolute = realpathOrResolve(entry.path)
+      const lexicalRoot = preserveSpelling && insideOrEqual(fromRoot, entry.path) ? fromRoot : from
+      const absolute = preserveSpelling && insideOrEqual(lexicalRoot, entry.path) ? entry.path : realpathOrResolve(entry.path)
       if (insideOrEqual(to, absolute)) return entry
-      if (!insideOrEqual(from, absolute)) {
+      if (!insideOrEqual(lexicalRoot, absolute)) {
         throw new DotError('dot/invalid', `scope ${entry.path} is outside ${fromRoot}`)
       }
-      const rel = relative(from, absolute)
+      const rel = relative(lexicalRoot, absolute)
       return { path: rel && rel !== '.' ? join(toRoot, rel) : toRoot, type: entry.type }
     }))
   }
@@ -6387,7 +6388,6 @@ export class DotService {
         ? `${change.id} targets dot's own live checkout in its write scope, so no write run starts on it.`
         : `${change.id} targets dot's own live checkout without isolation, so no write run starts on it. Create a new task for this work; it runs in a git worktree.`)
     }
-    if (role !== 'review') this.checkWriteScopeLinks(change.cwd, scope)
     let report = await this.scopeReport(change.cwd, change.id, selected ? occupantOf(selected) : plannedOccupant(change.cwd, scope, this.rootHint(change.cwd)))
     let isolationNote = ''
     if (role !== 'review' && scopeWrites(scope) && report.humanRunning && !change.isolation) {
@@ -6399,7 +6399,9 @@ export class DotService {
         throw new DotError('dot/locked', `${report.text}\n${messageOf(error)}. Ask the human for one recommended next step; do not dispatch in the shared directory.`)
       })
       try {
-        if (paths) paths = this.worktreeScopePaths(worktree.cwd, this.remapSelfScopePaths(original.cwd, worktree.cwd, paths))
+        if (paths) paths = this.worktreeScopePaths(worktree.cwd, this.remapSelfScopePaths(original.cwd, worktree.cwd, paths, true))
+        scope = plannedScope(role, input.access, paths, worktree.cwd)
+        this.checkWriteScopeLinks(worktree.cwd, scope)
         this.assertOpen()
         const moved = await this.store.work.isolateUnstartedChange(original, worktree.cwd, {
           kind: 'worktree', repoRoot: worktree.repoRoot, worktree: worktree.worktree,
@@ -6411,11 +6413,9 @@ export class DotService {
         await removeTaskWorktree(worktree, this.git()).catch(() => undefined)
         throw error
       }
-      scope = plannedScope(role, input.access, paths, change.cwd)
-      this.checkWriteScopeLinks(change.cwd, scope)
       report = await this.scopeReport(change.cwd, change.id, plannedOccupant(change.cwd, scope, this.rootHint(change.cwd)))
       isolationNote = `\nA human session is running in the original checkout. Using isolated worktree ${worktree.worktree} on ${worktree.branch}; it starts from committed files only. Tell the human which worktree you used.`
-    }
+    } else if (role !== 'review') this.checkWriteScopeLinks(change.cwd, scope)
     if (scopeWrites(scope) && report.blocked) throw new DotError('dot/locked', report.text)
     const note = isolationNote + (report.text === 'Directory lock is available.' ? '' : `\n${report.text}`)
     let createdHere = false

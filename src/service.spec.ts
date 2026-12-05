@@ -6618,7 +6618,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each(['excluded', 'placeholder', 'native-index-mode', 'gitlink', 'out-of-scope', 'no-links'])('handles a legacy Git baseline (%s)', async kind => {
+  it.each(['excluded', 'placeholder', 'native-index-mode', 'gitlink', 'full-format', 'out-of-scope', 'no-links'])('handles a legacy Git baseline (%s)', async kind => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-symlink-cut-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6636,12 +6636,13 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         const run = h.store.work.listRuns().find(item => item.changeId === id)!
         const dir = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
         const legacy = readSnapshot(dir).manifest
-        expect(legacy.gitBaseline).toBeDefined()
+        if (kind === 'full-format') expect(legacy.gitBaseline).toBeUndefined()
+        else expect(legacy.gitBaseline).toBeDefined()
         if (kind === 'placeholder' || kind === 'native-index-mode') {
           writeFileSync(join(cwd, 'alias.ts'), 'a.ts')
           execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blob},alias.ts`], { cwd })
         }
-        if (kind === 'gitlink') execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${head},module`], { cwd })
+        if (kind === 'gitlink' || kind === 'full-format') execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${head},module`], { cwd })
         writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
           ...legacy,
           recordsGitlinks: undefined,
@@ -6649,10 +6650,15 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         }))
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       }
+      if (kind === 'full-format') await runGit(['config', 'remote.origin.promisor', 'true'], repo)
       const result = finishIsolated(h, id, write, kind === 'out-of-scope' ? JSON.stringify([{ path: 'a.ts', type: 'file' }]) : undefined)
-      const refusal = /cannot be closed on its pre-upgrade Git baseline.*finish or discard it manually, then dispatch a new task/
+      if (kind === 'out-of-scope' || kind === 'no-links') {
+        await expect(result).resolves.toMatch(/^run-/)
+        return
+      }
+      const refusal = /cannot be closed on its pre-upgrade baseline.*finish or discard it manually, then dispatch a new task/
       await expect(result).rejects.toThrow(refusal)
-      if (kind === 'no-links') {
+      if (kind === 'excluded') {
         await expect(finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'a.ts'), 'rerun edit'))).rejects.toThrow(refusal)
         const { id: nextId } = JSON.parse(await h.service.manageTask({
           action: 'create', title: 'New task', goal: 'edit', dir: repo, isolation: 'worktree', human_review: true,
@@ -6661,7 +6667,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       }
     } finally { await h.service.dispose(); cleanup() }
   })
-  it('closes a legacy directory baseline after Git is initialized', async () => {
+  it.each([false, true])('checks a pre-upgrade directory baseline after Git is initialized (indexed link: %s)', async link => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-directory-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6672,15 +6678,21 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const { id } = JSON.parse(await h.service.manageTask({
         action: 'create', title: 'Initialize Git', goal: 'edit', dir, isolation: 'none', human_review: true,
       })) as { id: string }
-      await expect(finishIsolated(h, id, cwd => {
+      const closeout = finishIsolated(h, id, cwd => {
         const run = h.store.work.listRuns().find(item => item.changeId === id)!
         const artifact = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
         const manifest = readSnapshot(artifact).manifest
         expect(manifest.gitBaseline).toBeUndefined()
         writeFileSync(join(artifact, 'manifest.json'), JSON.stringify({ ...manifest, recordsGitlinks: undefined }))
         execFileSync('git', ['init', '-q'], { cwd })
+        if (link) {
+          const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd, input: 'a.ts' }).toString().trim()
+          execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blob},alias.ts`], { cwd })
+        }
         writeFileSync(join(cwd, 'a.ts'), 'edited')
-      })).resolves.toMatch(/^run-/)
+      })
+      if (link) await expect(closeout).rejects.toThrow(/pre-upgrade baseline.*dispatch a new task/)
+      else await expect(closeout).resolves.toMatch(/^run-/)
     } finally { await h.service.dispose(); cleanup() }
   })
 
@@ -6910,10 +6922,13 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         } else if (kind === 'placeholder') {
           writeFileSync(join(cwd, 'src', 'alias.ts'), 'target.ts')
           execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blob},src/alias.ts`], { cwd })
-        } else symlinkSync('target.ts', join(cwd, 'src', 'alias.ts'))
+        } else {
+          symlinkSync('target.ts', join(cwd, 'src', 'alias.ts'))
+          if (kind === 'legacy-native') execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blob},src/alias.ts`], { cwd })
+        }
       }, JSON.stringify([{ path: gitlink ? 'src/nested' : 'src', type: 'directory' }]))
       if (kind === 'native' || kind === 'ignored-native' || kind === 'legacy-native') {
-        await expect(closeout).rejects.toThrow(kind === 'legacy-native' ? /pre-upgrade Git baseline.*dispatch a new task/ : /scope the link's parent directory instead/)
+        await expect(closeout).rejects.toThrow(kind === 'legacy-native' ? /pre-upgrade baseline.*dispatch a new task/ : /scope the link's parent directory instead/)
         return
       }
       await closeout
@@ -6996,11 +7011,11 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
           ...manifest, recordsGitlinks: undefined, saved: [...manifest.saved.filter(file => file.path !== 'module'), { ...before, path: 'module/a.ts' }],
         }))
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
-      })).rejects.toThrow(/pre-upgrade Git baseline.*dispatch a new task/)
+      })).rejects.toThrow(/pre-upgrade baseline.*dispatch a new task/)
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each(['present', 'removed', 'sparse'])('refuses a pending legacy Git delivery (gitlink: %s)', async state => {
+  it.each(['present', 'removed', 'sparse'])('checks a pending legacy Git delivery (gitlink: %s)', async state => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-pending-gitlink-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -7034,7 +7049,8 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const closeout = finishIsolated(h, id, cwd => {
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       })
-      await expect(closeout).rejects.toThrow(/pre-upgrade Git baseline.*dispatch a new task/)
+      if (state === 'removed') await expect(closeout).resolves.toMatch(/^run-/)
+      else await expect(closeout).rejects.toThrow(/pre-upgrade baseline.*dispatch a new task/)
     } finally { await h.service.dispose(); cleanup() }
   })
 

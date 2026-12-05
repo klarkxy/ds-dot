@@ -15,7 +15,7 @@ import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCom
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, gitlinkOverBaselineFiles, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, deliveryWriter, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, isLegacyGitBaseline, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotScopeTarget, baselineCaptures, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
+import { captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotIndexedLinkPaths, snapshotScopeTarget, baselineCaptures, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -5063,7 +5063,7 @@ export class DotService {
     for (const run of runs) {
       if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
       for (const ref of run.baselineRefs) {
-        const gap = look.baselineLinkGap?.(ref)
+        const gap = look.baselineLinkGap?.(ref, run)
         if (gap) throw new DotError('dot/invalid', gap)
       }
     }
@@ -5433,13 +5433,19 @@ export class DotService {
       writeScopeLinkGap: run => {
         try { this.checkWriteScopeLinks(run.workspaceRoot, run.writeScope) } catch (error) { return messageOf(error) }
       },
-      baselineLinkGap: ref => {
+      baselineLinkGap: (ref, run) => {
         if (artifactName(ref.artifactRef) !== ref.artifactRef) return `baseline ${ref.artifactRef} is not a single relative id`
+        let manifest
         try {
-          const manifest = readManifest(join(root, ref.artifactRef))
-          if (isLegacyGitBaseline(manifest)) return `this task cannot be closed on its pre-upgrade Git baseline ${ref.artifactRef}; finish or discard it manually, then dispatch a new task`
+          manifest = readManifest(join(root, ref.artifactRef))
         } catch {
           return `baseline ${ref.artifactRef} is missing or incomplete`
+        }
+        if (manifest.recordsGitlinks) return
+        const scoped = scopePathMatcher(run.writeScope, ref.workspaceRoot, process.platform, item => absoluteScopePath(ref.workspaceRoot, item.path))
+        if (manifest.exclusions?.some(item => isLinkReason(item.reason) && scoped(item.path))
+          || snapshotIndexedLinkPaths(ref.workspaceRoot).some(scoped)) {
+          return `this task cannot be closed on its pre-upgrade baseline ${ref.artifactRef}; finish or discard it manually, then dispatch a new task`
         }
       },
       body: (workspaceRoot, path, node) => {

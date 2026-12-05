@@ -893,12 +893,13 @@ interface SnapshotGitIndex {
   readonly root: string
   readonly gitlinks: ReadonlyMap<string, { readonly path: string; readonly oid: string }>
   readonly placeholders: ReadonlySet<string>
+  readonly symlinks: ReadonlySet<string>
   readonly conflicts: ReadonlyMap<string, 'gitlink' | 'symlink'>
 }
 
 function snapshotGitIndex(root: Buffer, index: Buffer, symlinks: boolean, platform: NodeJS.Platform): SnapshotGitIndex {
   const gitlinks = new Map<string, { readonly path: string; readonly oid: string }>()
-  const placeholders = new Set<string>()
+  const links = new Set<string>()
   const conflicts = new Map<string, 'gitlink' | 'symlink'>()
   for (const record of index.toString().split('\0')) {
     const row = /^(160000|120000) ([a-f0-9]+) ([0-3])\t([\s\S]+)$/.exec(record)
@@ -908,9 +909,9 @@ function snapshotGitIndex(root: Buffer, index: Buffer, symlinks: boolean, platfo
     if (row[3] !== '0') {
       if (row[1] === '160000' || !conflicts.has(name)) conflicts.set(name, row[1] === '160000' ? 'gitlink' : 'symlink')
     } else if (row[1] === '160000') gitlinks.set(name, { path, oid: row[2]! })
-    else if (!symlinks) placeholders.add(name)
+    else links.add(name)
   }
-  return { root: root.toString().replace(/\r?\n$/, ''), gitlinks, placeholders, conflicts }
+  return { root: root.toString().replace(/\r?\n$/, ''), gitlinks, placeholders: symlinks ? new Set() : links, symlinks: links, conflicts }
 }
 
 function readSnapshotGitIndex(root: string, platform: NodeJS.Platform, fullName = false): SnapshotGitIndex | undefined {
@@ -938,6 +939,11 @@ export function isSnapshotSymlinkPlaceholder(root: string, target: string): bool
 
 export function snapshotGitlinkPaths(root: string): ReadonlySet<string> {
   return new Set(readSnapshotGitIndex(root, process.platform)?.gitlinks.keys())
+}
+
+export function snapshotIndexedLinkPaths(root: string): readonly string[] {
+  const index = readSnapshotGitIndex(root, process.platform)
+  return index ? [...index.gitlinks.keys(), ...index.symlinks, ...index.conflicts.keys()] : []
 }
 
 function linkBody(root: string, target: string, body: Buffer, platform: NodeJS.Platform): Buffer | undefined {
@@ -1129,10 +1135,6 @@ export function readSnapshotNode(root: string, rel: string, node: SnapshotNode):
   if (!scopeParentClear(root, target, index, process.platform)) return undefined
   const actual = scanNode(root, target, index, linkAt(target), process.platform)
   return actual && 'node' in actual && actual.node === node ? actual.body : undefined
-}
-
-export function isLegacyGitBaseline(manifest: SnapshotManifest): boolean {
-  return !manifest.recordsGitlinks && manifest.gitBaseline !== undefined
 }
 
 export function readSnapshotRegular(root: string, rel: string): Buffer | undefined {

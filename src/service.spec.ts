@@ -6766,14 +6766,15 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each(process.platform === 'win32' ? ['placeholder', 'file-replacement'] : ['placeholder', 'native', 'ignored-native', 'file-replacement'])('checks %s from a directory-scoped writer after an earlier file-scoped run', async kind => {
+  it.each(['placeholder', 'file-replacement', 'absent-gitlink', ...(process.platform === 'win32' ? [] : ['native', 'ignored-native'])])('checks %s from a directory-scoped writer after an earlier file-scoped run', async kind => {
     const { repo, home, cleanup } = makeSpecRepo('dot-directory-scope-later-change')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
       mkdirSync(join(repo, 'src'))
       writeFileSync(join(repo, 'src', 'target.ts'), 'target')
       const replacement = kind === 'file-replacement'
-      const scopedFile = replacement ? 'src/nested/child.ts' : 'src/alias.ts'
+      const gitlink = kind === 'absent-gitlink'
+      const scopedFile = replacement ? 'src/nested/child.ts' : gitlink ? 'src/nested/module' : 'src/alias.ts'
       if (replacement) {
         mkdirSync(join(repo, 'src', 'nested'))
         writeFileSync(join(repo, scopedFile), 'child')
@@ -6781,6 +6782,11 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       if (kind === 'ignored-native') writeFileSync(join(repo, '.gitignore'), 'src/alias.ts\n')
       await runGit(['add', 'src'], repo)
       await runGit(['commit', '-m', 'Add source files'], repo)
+      const head = await runGit(['rev-parse', 'HEAD'], repo)
+      if (gitlink) {
+        const prior = await runGit(['rev-parse', 'HEAD^'], repo)
+        await runGit(['update-index', '--add', '--cacheinfo', `160000,${prior},${scopedFile}`], repo)
+      }
       await runGit(['config', 'core.symlinks', 'false'], repo)
       const blob = await runGit(['hash-object', '-w', '--stdin'], repo, { input: Buffer.from('target.ts') })
       const { id } = JSON.parse(await h.service.manageTask({
@@ -6793,14 +6799,16 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const runId = /started (run-\d+)/.exec(dispatched)![1]!
       await h.service.manageTask({ action: 'finish', task_id: id, run_id: runId })
       const closeout = finishIsolated(h, id, cwd => {
-        if (replacement) {
+        if (gitlink) {
+          execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${head},${scopedFile}`], { cwd })
+        } else if (replacement) {
           rmSync(join(cwd, 'src', 'nested'), { recursive: true })
           writeFileSync(join(cwd, 'src', 'nested'), 'replacement')
         } else if (kind === 'placeholder') {
           writeFileSync(join(cwd, 'src', 'alias.ts'), 'target.ts')
           execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blob},src/alias.ts`], { cwd })
         } else symlinkSync('target.ts', join(cwd, 'src', 'alias.ts'))
-      }, JSON.stringify([{ path: 'src', type: 'directory' }]))
+      }, JSON.stringify([{ path: gitlink ? 'src/nested' : 'src', type: 'directory' }]))
       if (kind === 'native' || kind === 'ignored-native') {
         await expect(closeout).rejects.toThrow(/scope the link's parent directory instead/)
         return
@@ -6810,7 +6818,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       expect(verification?.subject?.changes).toEqual(replacement ? [
         expect.objectContaining({ path: 'src/nested', kind: 'added' }),
         expect.objectContaining({ path: scopedFile, kind: 'deleted' }),
-      ] : [expect.objectContaining({ path: 'src/alias.ts', kind: 'added' })])
+      ] : [expect.objectContaining({ path: scopedFile, kind: gitlink ? 'modified' : 'added' })])
     } finally { await h.service.dispose(); cleanup() }
   })
 

@@ -905,6 +905,10 @@ export function isSnapshotSymlinkPlaceholder(root: string, target: string): bool
   return readSnapshotGitIndex(root, process.platform)?.placeholders.has(foldRel(relativePath(root, target))) ?? false
 }
 
+export function snapshotGitlinkPaths(root: string): ReadonlySet<string> {
+  return new Set(readSnapshotGitIndex(root, process.platform)?.gitlinks.keys())
+}
+
 function linkBody(root: string, target: string, body: Buffer, platform: NodeJS.Platform): Buffer | undefined {
   try {
     const boundary = unwrap(realpathSync.native(root))
@@ -1151,20 +1155,16 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
   const stat = lstatSync(scope, { throwIfNoEntry: false })
   const linked = !!stat && isLink(scope, platform)
   const node = scanNode(root, scope, index, linked, platform)
-  const scopeRel = relativePath(root, scope)
+  const rel = relativePath(root, scope)
+  const scopeRel = stat ? rel : index?.gitlinks.get(foldRel(rel, platform))?.path ?? rel
   if (node && 'reason' in node) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   const legacy = legacyLink(filter, scopeRel, node, platform)
   if (legacy) return { files: [], exclusions: [legacy] }
   if (node) return { files: [scopeRel], nodes: new Map([[scopeRel, node]]), exclusions: [] }
-  if (!stat) {
-    const exclusions: SnapshotExclusion[] = []
-    if (type === 'directory') appendUnmergedLinks(root, scope, index, platform, exclusions)
-    return { files: [], exclusions }
-  }
   if (linked) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   if (type === 'file') {
-    if (!lstatSync(scope).isFile()) throw new SnapshotError(`${scope} is not a file`)
-    return { files: [relativePath(root, scope)], exclusions: [] }
+    if (stat && !stat.isFile()) throw new SnapshotError(`${scope} is not a file`)
+    return { files: stat ? [scopeRel] : [], exclusions: [] }
   }
   const source = filter ?? snapshotFilter({ ignored: gitIgnoredPaths(root) })
   const active = activeSnapshotFilter(source, platform)
@@ -1224,7 +1224,7 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
       }
     }
   }
-  walk(scope)
+  if (stat) walk(scope)
   appendAbsentGitlinks(root, scope, index, platform, active, files, nodes)
   appendUnmergedLinks(root, scope, index, platform, exclusions)
   return { files, ...(nodes.size ? { nodes } : {}), exclusions, gitIgnored: source.ignored, gitProtected: source.protected, gitOpenDirs: source.openDirs }
@@ -1269,20 +1269,16 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   }
   const linked = !!scopeStat && await isLinkAsync(scope, platform)
   const node = await scanNodeAsync(root, scope, index, linked, scopeStat?.isDirectory(), platform)
-  const scopeRel = relativePath(root, scope)
+  const rel = relativePath(root, scope)
+  const scopeRel = scopeStat ? rel : index?.gitlinks.get(foldRel(rel, platform))?.path ?? rel
   if (node && 'reason' in node) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   const legacy = legacyLink(filter, scopeRel, node, platform)
   if (legacy) return { files: [], exclusions: [legacy] }
   if (node) return { files: [scopeRel], nodes: new Map([[scopeRel, node]]), exclusions: [] }
-  if (!scopeStat) {
-    const exclusions: SnapshotExclusion[] = []
-    if (type === 'directory') appendUnmergedLinks(root, scope, index, platform, exclusions)
-    return { files: [], exclusions }
-  }
   if (linked) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   if (type === 'file') {
-    if (!scopeStat.isFile()) throw new SnapshotError(`${scope} is not a file`)
-    return { files: [relativePath(root, scope)], exclusions: [] }
+    if (scopeStat && !scopeStat.isFile()) throw new SnapshotError(`${scope} is not a file`)
+    return { files: scopeStat ? [scopeRel] : [], exclusions: [] }
   }
   const source = filter ?? snapshotFilter({ ignored: await gitIgnoredPathsAsync(root) })
   const active = activeSnapshotFilter(source, platform)
@@ -1343,7 +1339,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
       }
     }
   }
-  await walk(scope)
+  if (scopeStat) await walk(scope)
   appendAbsentGitlinks(root, scope, index, platform, active, files, nodes)
   appendUnmergedLinks(root, scope, index, platform, exclusions)
   return { files, ...(nodes.size ? { nodes } : {}), exclusions, gitIgnored: source.ignored, gitProtected: source.protected, gitOpenDirs: source.openDirs }

@@ -406,6 +406,8 @@ export async function mergeInto(input: { readonly repoRoot: string; readonly bra
 export async function removeCleanDeliveryWorktree(repoRoot: string, worktree: string, branch: string, commitSha: string, git: GitRunner): Promise<boolean> {
   try {
     if (await git(['branch', '--show-current'], worktree) !== branch || await refAt(worktree, 'HEAD', git) !== commitSha) return false
+    const tracked = await git(['ls-files', '-v', '-z'], worktree, { raw: true })
+    if (nulPaths(tracked).some(row => /^[a-zS] /.test(row))) return false
     if (await git(['status', '--porcelain', '--untracked-files=all', '--ignored'], worktree) !== '') return false
     await git(['worktree', 'remove', worktree], repoRoot)
     return true

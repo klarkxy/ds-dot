@@ -6643,6 +6643,24 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.each(['merge', 'keep'] as const)('preserves later edits hidden from Git status on %s', async mode => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-hidden-dirt-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Frozen delivery', goal: 'land', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const { worktree } = h.store.work.change(id)!.isolation!
+      await finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'made.ts'), 'accepted'))
+      await runGit(['update-index', '--assume-unchanged', 'made.ts'], worktree)
+      writeFileSync(join(worktree, 'made.ts'), 'later edit')
+      expect(await runGit(['status', '--porcelain'], worktree)).toBe('')
+      expect(await h.service.integrateWork(id, mode)).toMatchObject({ ok: true })
+      expect(readFileSync(join(worktree, 'made.ts'), 'utf-8')).toBe('later edit')
+      if (mode === 'merge') expect(readFileSync(join(repo, 'made.ts'), 'utf-8')).toBe('accepted')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('integrate verifies a legacy accepted delivery without a stored commit', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-iso-verify-')
     const h = setup(undefined, undefined, home, { git: runGit })

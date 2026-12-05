@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { createHash, randomBytes } from 'node:crypto'
 import path, { isAbsolute, join, relative, resolve } from 'node:path'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
+import { ignoredDirName, ignoredFileName } from './artifacts.ts'
 import { canonicalPath } from './work.ts'
 
 export const TASK_WORKTREES_DIR = 'worktrees'
@@ -175,12 +176,13 @@ export interface DeliveredFile {
 }
 
 /** Paths a `git status --porcelain -z` stream reports, including both sides of a rename. */
-const porcelainPaths = (status: string): string[] => {
+const porcelainPaths = (status: string, skipUntracked?: (path: string) => boolean): string[] => {
   const fields = status.split('\0').filter(field => field !== '')
   const paths: string[] = []
   for (let index = 0; index < fields.length; index += 1) {
     const field = fields[index]
     const name = field.slice(3)
+    if (field.startsWith('?? ') && skipUntracked?.(name)) continue
     if (name) paths.push(name)
     if (field[0] === 'R' || field[0] === 'C' || field[1] === 'R' || field[1] === 'C') {
       index += 1
@@ -212,7 +214,7 @@ const treeEntries = async (worktree: string, commit: string, paths: readonly str
  * added afterwards, and no unaccepted commits already landed on the branch.
  * Delivered files must match the acceptance snapshot byte for byte, delivered
  * deletions must be absent, git must report no other modified or untracked
- * path, and when `baseSha` is given `baseSha..HEAD` must contain only delivered
+ * path (apart from untracked snapshot exclusions), and when `baseSha` is given `baseSha..HEAD` must contain only delivered
  * paths whose committed blobs match acceptance. Anything else refuses with
  * `worktree changed since acceptance`, leaving the tree untouched for retry.
  */
@@ -248,7 +250,11 @@ export async function commitDelivery(input: {
   // -uall lists each new file inside an untracked directory instead of just the
   // dir name, so a delivered newdir/a.txt is not read as an extra path.
   const status = await git(['status', '--porcelain', '-z', '--untracked-files=all'], worktree, { raw: true })
-  const extra = porcelainPaths(status).filter(name => !touched.has(name))
+  const extra = porcelainPaths(status, name => {
+    const parts = name.split('/')
+    const file = parts.pop()!
+    return ignoredFileName(file) || parts.some(part => ignoredDirName(part))
+  }).filter(name => !touched.has(name))
   if (extra.length > 0) {
     return { ok: false, message: `worktree changed since acceptance: unexpected changes outside the delivery (${extra.join(', ')})` }
   }

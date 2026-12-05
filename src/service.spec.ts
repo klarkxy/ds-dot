@@ -6661,6 +6661,28 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('accepts a delivery alongside untracked snapshot-excluded dependencies and caches', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-cache-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Frozen delivery', goal: 'land', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const { worktree } = h.store.work.change(id)!.isolation!
+      await finishIsolated(h, id, cwd => {
+        for (const dir of ['node_modules/pkg', '__pycache__']) {
+          mkdirSync(join(cwd, dir), { recursive: true })
+          writeFileSync(join(cwd, dir, 'generated'), 'cache contents')
+        }
+        writeFileSync(join(cwd, '.DS_Store'), 'local metadata')
+        writeFileSync(join(cwd, 'made.ts'), 'accepted')
+      })
+      const sha = h.store.work.change(id)!.isolation!.commitSha!
+      expect(await runGit(['diff', '--name-only', 'HEAD^', sha], worktree)).toBe('made.ts')
+      expect(await runGit(['status', '--porcelain', '-uall'], worktree)).toContain('?? node_modules/pkg/generated')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('integrate verifies a legacy accepted delivery without a stored commit', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-iso-verify-')
     const h = setup(undefined, undefined, home, { git: runGit })

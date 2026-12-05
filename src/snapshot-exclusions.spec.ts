@@ -148,6 +148,22 @@ it.skipIf(!gitAvailable)('scans a nonempty plain directory replacing an indexed 
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
+it.skipIf(!gitAvailable).each(['unborn', 'outer prefix'])('keeps the index gitlink when checkout rev-parse reports %s', async mode => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const oid = git('rev-parse', 'HEAD')
+    git('update-index', '--add', '--cacheinfo', `160000,${oid},module`)
+    mkdirSync(join(root, 'module'))
+    if (mode === 'unborn') git('-C', 'module', 'init', '-q')
+    else mkdirSync(join(root, 'module', '.git'))
+    for (const scan of [scanScope(root, root, 'directory'), await scanScopeAsync(root, root, 'directory')]) {
+      expect(scan.nodes?.get('module')).toEqual({ node: 'gitlink', body: Buffer.from(oid) })
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
 it.skipIf(!gitAvailable)('reads the initialized gitlink HEAD asynchronously during snapshot scans', async () => {
   const root = initGitRepo()
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()

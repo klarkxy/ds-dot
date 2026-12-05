@@ -957,9 +957,13 @@ function scopeParentClear(root: string, target: string, index: SnapshotGitIndex 
 function gitlinkBody(target: string, indexOid: string): Buffer | undefined {
   if (!existsSync(join(target, '.git'))) return readdirSync(target).length === 0 ? Buffer.from(indexOid) : undefined
   const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', ...args], { ...gitOptions, cwd: target, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()
-  if (git('rev-parse', '--show-prefix') !== '') return undefined
-  const head = git('rev-parse', '--verify', 'HEAD^{commit}')
-  return GIT_OID.test(head) ? Buffer.from(head) : undefined
+  try {
+    if (git('rev-parse', '--show-prefix') === '') {
+      const head = git('rev-parse', '--verify', 'HEAD^{commit}')
+      if (GIT_OID.test(head)) return Buffer.from(head)
+    }
+  } catch { /* unreadable checkout */ }
+  return Buffer.from(indexOid)
 }
 
 async function gitlinkBodyAsync(target: string, indexOid: string): Promise<Buffer | undefined> {
@@ -968,9 +972,13 @@ async function gitlinkBodyAsync(target: string, indexOid: string): Promise<Buffe
     throw error
   }
   const git = async (...args: string[]) => (await gitExec('git', ['--no-replace-objects', ...args], { ...gitOptions, cwd: target })).stdout.toString().trim()
-  if (await git('rev-parse', '--show-prefix') !== '') return undefined
-  const head = await git('rev-parse', '--verify', 'HEAD^{commit}')
-  return GIT_OID.test(head) ? Buffer.from(head) : undefined
+  try {
+    if (await git('rev-parse', '--show-prefix') === '') {
+      const head = await git('rev-parse', '--verify', 'HEAD^{commit}')
+      if (GIT_OID.test(head)) return Buffer.from(head)
+    }
+  } catch { /* unreadable checkout */ }
+  return Buffer.from(indexOid)
 }
 
 function scanNode(root: string, target: string, index: SnapshotGitIndex | undefined, linked: boolean, platform: NodeJS.Platform): SnapshotNodeBody | SnapshotExclusion | undefined {

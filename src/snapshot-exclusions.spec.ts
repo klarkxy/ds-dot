@@ -137,6 +137,21 @@ it.skipIf(!gitAvailable)('does not capture unresolved gitlinks or symlink placeh
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
+it.skipIf(!gitAvailable)('keeps an ignored symlink from masking a directory at that path', async () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('config', 'core.symlinks', 'false')
+    writeFileSync(join(root, 'alias'), 'target')
+    const oid = git('hash-object', '-w', 'alias')
+    git('update-index', '--add', '--cacheinfo', `120000,${oid},alias`)
+    const filter = snapshotFilter({ ignored: ['alias'] })
+    for (const scan of [scanScope(root, root, 'directory', process.platform, filter), await scanScopeAsync(root, root, 'directory', process.platform, filter)]) {
+      expect(scan.exclusions).toContainEqual({ path: 'alias', reason: 'symlink:target' })
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
 it.skipIf(!gitAvailable || process.platform !== 'win32')('normalizes a native Windows file symlink with a backslash target', ({ skip }) => {
   const root = initGitRepo()
   try {

@@ -6296,9 +6296,9 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       if (!('id' in legacy)) throw new Error(legacy.message)
       const bound = { verificationId: legacy.id, inputRef: legacy.inputRef, inputRevision: legacy.inputRevision }
       expect(h.service.readWorkSource(id, 'change', 'src/src/remove.ts', bound, { view: 'diff' }))
-        .toMatchObject({ ok: true, body: expect.stringContaining('-inner original\n') })
+        .toMatchObject({ ok: true, body: expect.stringMatching(/^-inner original\r?$/m) })
       expect(h.service.readWorkSource(id, 'change', 'src/remove.ts', bound, { view: 'diff' }))
-        .toMatchObject({ ok: true, body: expect.stringContaining('-outer original\n') })
+        .toMatchObject({ ok: true, body: expect.stringMatching(/^-outer original\r?$/m) })
     } finally { await h.service.dispose(); cleanup() }
   })
 

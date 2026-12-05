@@ -934,7 +934,7 @@ function linkBody(root: string, target: string, body: Buffer, platform: NodeJS.P
       for (const part of raw.split(platform === 'win32' ? /[/\\]/ : '/')) {
         if (part === '' || part === '.') continue
         current = part === '..' ? dirname(current) : join(current, part)
-        if (!pathIsInside(boundary, current, platform) || credentialLikePath(current) || foldRel(api.basename(current), platform) === '.git') return undefined
+        if (!pathIsInside(boundary, current, platform) || credentialLikePath(relativePath(boundary, current)) || foldRel(api.basename(current), platform) === '.git') return undefined
         const stat = lstatSync(current, { throwIfNoEntry: false })
         if (stat?.isSymbolicLink()) {
           const next = resolveTarget(dirname(current), readlinkSync(current, { encoding: 'buffer' }))
@@ -1024,7 +1024,7 @@ function scanLink(root: string, target: string, index: SnapshotGitIndex | undefi
     const placeholder = !linked && index.placeholders.has(key)
     const raw = placeholder ? readSnapshotRegular(root, rel) : linked ? readLinkBytes(target) : undefined
     if (raw) {
-      const body = credentialLikePath(target) ? undefined : linkBody(index.root, target, raw, platform)
+      const body = credentialLikePath(relativePath(index.root, target)) ? undefined : linkBody(index.root, target, raw, platform)
       if (body) return { node: 'symlink', body: linked && platform === 'win32' ? Buffer.from(body.toString().replaceAll('\\', '/')) : body }
       if (placeholder) return { path: rel, reason: `symlink:blocked:${sha256(raw)}` }
     }

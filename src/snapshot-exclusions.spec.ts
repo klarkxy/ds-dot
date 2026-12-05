@@ -264,6 +264,26 @@ it.skipIf(!gitAvailable)('does not capture unresolved gitlinks or symlink placeh
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
+it.skipIf(!gitAvailable)('checks link credentials relative to the repository, not its ancestors', async () => {
+  const home = tmp('dot-link-credential-root-')
+  const root = join(home, '.aws', 'repo')
+  try {
+    mkdirSync(root, { recursive: true })
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+    git('init', '-q')
+    git('config', 'core.symlinks', 'false')
+    mkdirSync(join(root, 'src'))
+    writeFileSync(join(root, 'src', 'safe.ts'), 'safe')
+    writeFileSync(join(root, 'alias'), 'src/safe.ts')
+    writeFileSync(join(root, 'blocked'), '.ssh')
+    for (const name of ['alias', 'blocked']) git('update-index', '--add', '--cacheinfo', `120000,${git('hash-object', '-w', name)},${name}`)
+    for (const scan of [scanScope(root, root, 'directory'), await scanScopeAsync(root, root, 'directory')]) {
+      expect(scan.nodes?.get('alias')?.body.toString()).toBe('src/safe.ts')
+      expect(scan.exclusions).toContainEqual({ path: 'blocked', reason: expect.stringMatching(/^symlink:blocked:/) })
+    }
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
 it.skipIf(!gitAvailable)('keeps an ignored symlink from masking a directory at that path', async () => {
   const root = initGitRepo()
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()

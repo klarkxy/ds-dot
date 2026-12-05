@@ -689,9 +689,16 @@ function scopePaths(scope: WriteScope, cwd: string, platform: NodeJS.Platform): 
 
 function expandShortScopeNames(scope: WriteScope, root: string, platform: NodeJS.Platform): WriteScope {
   if (scope.kind !== 'paths' || platform !== 'win32' || process.platform !== 'win32') return scope
+  const api = path.win32
+  const diskRoot = onDiskPath(root, platform)
   return { kind: 'paths', paths: scope.paths.map(item => {
-    const absolute = path.win32.normalize(absoluteScopePath(root, item.path, platform))
+    const absolute = api.normalize(absoluteScopePath(root, item.path, platform))
     const spelling = onDiskPath(absolute, platform)
+    if (isSameOrChildPath(root, absolute, platform)) {
+      const relative = api.relative(diskRoot, spelling)
+      if (relative.toLowerCase() === api.relative(root, absolute).toLowerCase()) return item
+      return { ...item, path: api.isAbsolute(item.path) ? spelling : relative }
+    }
     return spelling.toLowerCase() === absolute.toLowerCase() ? item : { ...item, path: spelling }
   }) }
 }

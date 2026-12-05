@@ -3862,7 +3862,11 @@ describe('DotService work dispatch', () => {
         writeScope: { kind: 'paths', paths: [{ path: alias, type: 'file' }] },
       })
       if (!reserved.ok) throw new Error(reserved.message)
-      expect(await h.service.captureWorkBaseline(reserved.run.id)).toMatchObject({ applied: true })
+      await h.service.manageTask({
+        action: 'dispatch', task_id: change.id, run_id: reserved.run.id, instruction: 'delete',
+        paths: JSON.stringify([{ path: alias, type: 'file' }]),
+      })
+      expect(h.store.work.run(reserved.run.id)?.phase).toBe('active')
       rmSync(full)
       const subject = await h.service.captureWorkSubject(change.id)
       expect(subject.changes).toEqual([{ path: name, kind: 'deleted' }])

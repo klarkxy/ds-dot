@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
   baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync, snapshotScopeTarget,
-  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SnapshotError, SNAPSHOT_MAX_FILE_BYTES,
+  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SnapshotError, SnapshotGitIndexError, SNAPSHOT_MAX_FILE_BYTES,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
 import { DotService } from './service.ts'
@@ -1090,10 +1090,27 @@ describe('snapshot capture without git support', () => {
         return realExec(file, args as readonly string[], options)
       }, () => {
         expect(() => scanScope(root, root, 'directory')).toThrow(/warning: unable to access .*unreadable-config.*Permission denied/)
+        expect(() => scanScope(root, root, 'directory')).toThrow(SnapshotGitIndexError)
       })
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  it.skipIf(!gitAvailable)('preserves the Git configuration failure from an async scan', async () => {
+    const root = initGitRepo()
+    try {
+      const config = join(root, 'invalid.config')
+      writeFileSync(config, '[core]\n\tsymlinks = not-a-boolean\n')
+      vi.stubEnv('GIT_CONFIG', config)
+      const scan = scanScopeAsync(root, root, 'directory')
+      await expect(scan).rejects.toBeInstanceOf(SnapshotGitIndexError)
+      await expect(scan).rejects.toMatchObject({
+        code: 128,
+        stderr: expect.any(Buffer),
+        message: expect.stringMatching(/bad boolean config value .* for 'core.symlinks'$/),
+      })
+    } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) }
   })
 
   it.skipIf(!gitAvailable).each([false, true])('captures with Git tracing enabled (work tree: %s)', async inWorkTree => {

@@ -1002,7 +1002,7 @@ function readSnapshotGitIndex(root: string, platform: NodeJS.Platform): Snapshot
   try { stage = git('ls-files', '--stage', '-z') } catch (error) { throwSnapshotGitIndexError(root, error) }
   let symlinks = true
   try { symlinks = git('config', '--bool', 'core.symlinks').toString().trim() !== 'false' } catch (error) {
-    if (!gitConfigUnset(error as GitIndexCommandFailure)) throw error
+    if (!gitConfigUnset(error as GitIndexCommandFailure)) throwSnapshotGitIndexError(root, error)
   }
   return snapshotGitIndex(top, stage, symlinks, platform)
 }
@@ -1410,7 +1410,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   if (top) {
     const stage = await git('ls-files', '--stage', '-z').catch(error => throwSnapshotGitIndexError(root, error))
     const symlinks = await git('config', '--bool', 'core.symlinks').then(value => value.toString().trim() !== 'false', (error: GitIndexCommandFailure) => {
-      if (!gitConfigUnset(error)) throw error
+      if (!gitConfigUnset(error)) throwSnapshotGitIndexError(root, error)
       return true
     })
     index = snapshotGitIndex(top, stage, symlinks, platform)

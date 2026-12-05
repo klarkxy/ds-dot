@@ -914,27 +914,18 @@ function snapshotGitIndex(root: Buffer, index: Buffer, symlinks: boolean, platfo
   return { root: root.toString().replace(/\r?\n$/, ''), gitlinks, placeholders: symlinks ? new Set() : links, symlinks: links, conflicts }
 }
 
-function readSnapshotGitIndex(root: string, platform: NodeJS.Platform, fullName = false): SnapshotGitIndex | undefined {
+function readSnapshotGitIndex(root: string, platform: NodeJS.Platform): SnapshotGitIndex | undefined {
   try {
     const git = (...args: string[]) => execFileSync('git', args, { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] })
     const top = git('rev-parse', '--show-toplevel')
     let symlinks = true
     try { symlinks = git('config', '--bool', 'core.symlinks').toString().trim() !== 'false' } catch { /* unset */ }
-    return snapshotGitIndex(top, git('ls-files', '--stage', '-z', ...(fullName ? ['--full-name'] : [])), symlinks, platform)
-  } catch { return undefined }
-}
-
-function snapshotRepoPrefix(root: string): string | undefined {
-  try {
-    return execFileSync('git', ['rev-parse', '--show-prefix'], { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\r?\n$/, '')
+    return snapshotGitIndex(top, git('ls-files', '--stage', '-z'), symlinks, platform)
   } catch { return undefined }
 }
 
 export function isSnapshotSymlinkPlaceholder(root: string, target: string): boolean {
-  const prefix = snapshotRepoPrefix(root)
-  if (prefix === undefined) return false
-  const rel = relativePath(physicalPath(root), target)
-  return readSnapshotGitIndex(root, process.platform, true)?.placeholders.has(foldRel(prefix + rel)) ?? false
+  return readSnapshotGitIndex(root, process.platform)?.placeholders.has(foldRel(relativePath(root, target))) ?? false
 }
 
 export function snapshotGitlinkPaths(root: string): ReadonlySet<string> {

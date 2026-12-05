@@ -5,13 +5,13 @@
  * delivery from the panel; nothing here touches a checkout dot did not create.
  */
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { lstat, realpath } from 'node:fs/promises'
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import path, { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
-import { ignoredDirName, ignoredFileName } from './artifacts.ts'
+import { ignoredDirName, ignoredFileName, readSnapshotNode, readSnapshotRegular, snapshotDigest, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
 import { physicalPath, relativePhysicalPath } from './work.ts'
 
 export const TASK_WORKTREES_DIR = 'worktrees'
@@ -190,8 +190,10 @@ export async function commitAll(worktree: string, message: string, git: GitRunne
 /** One file the accepted delivery recorded: present content (added/modified) or an expected absence (deleted). */
 export interface DeliveredFile {
   readonly path: string
+  readonly snapshotPath?: string
   readonly kind: 'added' | 'modified' | 'deleted'
   readonly sha256?: string
+  readonly node?: SnapshotNode
 }
 
 /** Paths a `git status --porcelain -z` stream reports, including both sides of a rename. */
@@ -214,8 +216,26 @@ const porcelainPaths = (status: string, skipUntracked?: (path: string) => boolea
 
 const nulPaths = (raw: string): string[] => raw.split('\0').filter(name => name !== '')
 
-const treeEntries = async (worktree: string, commit: string, paths: readonly string[], git: GitRunner): Promise<Map<string, { readonly type: string; readonly oid: string }>> => {
-  const entries = new Map<string, { readonly type: string; readonly oid: string }>()
+function checkoutEntry(target: string) {
+  try { return lstatSync(target, { throwIfNoEntry: false }) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error
+    return undefined
+  }
+}
+
+function deliveryEntry(root: string, rel: string) {
+  const parts = rel.split('/')
+  let dir = root
+  for (const part of parts.slice(0, -1)) {
+    dir = join(dir, part)
+    const parent = checkoutEntry(dir)
+    if (!parent?.isDirectory() || parent.isSymbolicLink()) return undefined
+  }
+  return checkoutEntry(join(dir, parts.at(-1)!))
+}
+
+const treeEntries = async (worktree: string, commit: string, paths: readonly string[], git: GitRunner): Promise<Map<string, { readonly mode: string; readonly type: string; readonly oid: string }>> => {
+  const entries = new Map<string, { readonly mode: string; readonly type: string; readonly oid: string }>()
   if (paths.length === 0) return entries
   const output = await git(['--literal-pathspecs', 'ls-tree', '-z', commit, '--', ...paths], worktree, { raw: true })
   for (const record of nulPaths(output)) {
@@ -223,7 +243,7 @@ const treeEntries = async (worktree: string, commit: string, paths: readonly str
     if (tab === -1) continue
     const meta = record.slice(0, tab).split(' ')
     const name = record.slice(tab + 1)
-    if (meta[1] && meta[2]) entries.set(name, { type: meta[1], oid: meta[2] })
+    if (meta[0] && meta[1] && meta[2]) entries.set(name, { mode: meta[0], type: meta[1], oid: meta[2] })
   }
   return entries
 }
@@ -243,6 +263,7 @@ export async function commitDelivery(input: {
   readonly message: string
   readonly baseSha?: string
   readonly branch?: string
+  readonly snapshot?: { readonly root: string; readonly filter: SnapshotFilter }
 }, git: GitRunner = runGit): Promise<{ readonly ok: true; readonly commitSha: string } | { readonly ok: false; readonly message: string }> {
   const worktree = input.worktree
   if (input.branch !== undefined) {
@@ -254,23 +275,27 @@ export async function commitDelivery(input: {
   const touched = new Set(input.files.map(file => file.path))
   const expectedOids = new Map<string, string>()
   for (const file of input.files) {
-    const target = join(worktree, file.path)
     if (file.kind === 'deleted') {
-      if (existsSync(target) && !lstatSync(target).isDirectory()) {
+      const existing = deliveryEntry(worktree, file.path)
+      if (existing && !existing.isDirectory()) {
         return { ok: false, message: `worktree changed since acceptance: ${file.path} was restored` }
       }
       continue
     }
-    if (!existsSync(target)) return { ok: false, message: `worktree changed since acceptance: ${file.path} is missing` }
-    const bytes = readFileSync(target)
-    if (file.sha256 !== undefined && createHash('sha256').update(bytes).digest('hex') !== file.sha256) {
+    const root = input.snapshot?.root ?? worktree
+    const rel = file.snapshotPath ?? file.path
+    const bytes = file.node ? readSnapshotNode(root, rel, file.node, input.snapshot?.filter) : readSnapshotRegular(root, rel)
+    if (!bytes) return { ok: false, message: `worktree changed since acceptance: ${file.path} is missing` }
+    if (file.sha256 !== undefined && snapshotDigest(bytes, file.node) !== file.sha256) {
       return { ok: false, message: `worktree changed since acceptance: ${file.path} was edited` }
     }
-    expectedOids.set(file.path, await git(['hash-object', '--path', file.path, '--stdin'], worktree, { input: bytes }))
+    const oid = file.node === 'gitlink' ? Buffer.from(bytes).toString()
+      : await git(file.node === 'symlink' ? ['hash-object', '-w', '--stdin'] : ['hash-object', '--path', file.path, '--stdin'], worktree, { input: Buffer.from(bytes) })
+    expectedOids.set(file.path, oid)
   }
   // -uall lists each new file inside an untracked directory instead of just the
   // dir name, so a delivered newdir/a.txt is not read as an extra path.
-  const status = await git(['status', '--porcelain', '-z', '--untracked-files=all'], worktree, { raw: true })
+  const status = await git(['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=dirty'], worktree, { raw: true })
   const extra = porcelainPaths(status, name => {
     const parts = name.split('/')
     const file = parts.pop()!
@@ -285,14 +310,15 @@ export async function commitDelivery(input: {
   }
   const unexpectedCommitted = async (commit: string): Promise<string[]> => {
     if (!input.baseSha) return []
-    const diff = await git(['diff', '--name-only', '-z', '--no-renames', input.baseSha, commit], worktree, { raw: true })
+    const diff = await git(['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', input.baseSha, commit], worktree, { raw: true })
     return nulPaths(diff).filter(name => !touched.has(name))
   }
   const extraCommittedBefore = await unexpectedCommitted(before)
   if (extraCommittedBefore.length > 0) {
     return { ok: false, message: `worktree changed since acceptance: unexpected committed changes outside the delivery (${extraCommittedBefore.join(', ')})` }
   }
-  const present = input.files.filter(file => file.kind !== 'deleted').map(file => file.path)
+  const present = input.files.filter(file => file.kind !== 'deleted' && !file.node).map(file => file.path)
+  const nodes = input.files.filter(file => file.kind !== 'deleted' && file.node)
   const deleted = input.files.filter(file => file.kind === 'deleted').map(file => file.path)
   if (deleted.length > 0) {
     const sparse = await git(['--literal-pathspecs', 'ls-files', '-t', '--', ...deleted], worktree, { stdoutLineMatch: row => row.startsWith('S ') })
@@ -301,38 +327,59 @@ export async function commitDelivery(input: {
   // Remove exact index entries before adding files that may replace them
   // with directories. -f so an ignored-but-delivered file is staged.
   // --literal-pathspecs keeps names like app/[id]/page.tsx exact, never globs.
-  if (deleted.length > 0) await git(['update-index', '--force-remove', '--', ...deleted], worktree)
-  if (present.length > 0) await git(['--literal-pathspecs', 'add', '-f', '--', ...present], worktree)
-  const clean = await git(['diff', '--cached', '--quiet'], worktree).then(() => true, () => false)
-  if (!clean) {
-    await git(['commit', '-m', input.message], worktree)
+  const indexPath = await git(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktree)
+  const indexBefore = existsSync(indexPath) ? readFileSync(indexPath) : undefined
+  const restoreIndex = () => {
+    if (indexBefore) writeFileSync(indexPath, indexBefore)
+    else rmSync(indexPath, { force: true })
+  }
+  const verifyTree = async (tree: string): Promise<string | undefined> => {
+    const extraPaths = await unexpectedCommitted(tree)
+    if (extraPaths.length > 0) return `unexpected committed changes outside the delivery (${extraPaths.join(', ')})`
+    const entries = await treeEntries(worktree, tree, input.files.map(file => file.path), git)
+    for (const file of input.files) {
+      const entry = entries.get(file.path)
+      if (file.kind === 'deleted') {
+        if (entry && entry.type !== 'tree') return `${file.path} is still present in the delivery tree`
+        continue
+      }
+      if (!entry || (file.node === 'gitlink' ? entry.mode !== '160000'
+        : file.node === 'symlink' ? entry.mode !== '120000' : !/^100(?:644|755)$/.test(entry.mode))) {
+        return `${file.path} is missing from the delivery tree or has the wrong mode`
+      }
+      if (entry.oid !== expectedOids.get(file.path)) {
+        return `${file.path} committed content differs from acceptance`
+      }
+    }
+  }
+  try {
+    if (deleted.length > 0) await git(['update-index', '--force-remove', '--', ...deleted], worktree)
+    if (present.length > 0) await git(['--literal-pathspecs', 'add', '-f', '--', ...present], worktree)
+    for (const file of nodes) {
+      const mode = file.node === 'symlink' ? '120000' : '160000'
+      await git(['update-index', '--add', '--cacheinfo', `${mode},${expectedOids.get(file.path)},${file.path}`], worktree)
+    }
+    const tree = await git(['write-tree'], worktree)
+    const mismatch = await verifyTree(tree)
+    if (mismatch) {
+      restoreIndex()
+      return { ok: false, message: `worktree changed since acceptance: ${mismatch}` }
+    }
+    const clean = tree === await git(['rev-parse', 'HEAD^{tree}'], worktree)
+    if (!clean) await git(['commit', '-m', input.message], worktree)
+  } catch (error) {
+    restoreIndex()
+    throw error
   }
   const commitSha = await git(['rev-parse', 'HEAD'], worktree)
-  const extraCommittedAfter = await unexpectedCommitted(commitSha)
-  if (extraCommittedAfter.length > 0) {
-    return { ok: false, message: `worktree changed since acceptance: unexpected committed changes outside the delivery (${extraCommittedAfter.join(', ')})` }
-  }
-  const headEntries = await treeEntries(worktree, commitSha, input.files.map(file => file.path), git)
-  for (const file of input.files) {
-    const entry = headEntries.get(file.path)
-    if (file.kind === 'deleted') {
-      if (entry && entry.type !== 'tree') return { ok: false, message: `worktree changed since acceptance: ${file.path} is still committed at HEAD` }
-      continue
-    }
-    if (!entry || entry.type !== 'blob') {
-      return { ok: false, message: `worktree changed since acceptance: ${file.path} is missing from HEAD` }
-    }
-    if (entry.oid !== expectedOids.get(file.path)) {
-      return { ok: false, message: `worktree changed since acceptance: ${file.path} committed content differs from acceptance` }
-    }
-  }
-  return { ok: true, commitSha }
+  const mismatch = await verifyTree(commitSha)
+  return mismatch ? { ok: false, message: `worktree changed since acceptance: ${mismatch}` } : { ok: true, commitSha }
 }
 
 export const deliveryRef = (branch: string): string => `refs/dot/deliveries/${branch}`
 
 export async function committedDeliveryPaths(repoRoot: string, baseSha: string, commitSha: string, git: GitRunner): Promise<{ deliveredPaths: string[]; addedPaths: string[] }> {
-  const fields = nulPaths(await git(['diff', '--name-status', '-z', '--no-renames', baseSha, commitSha], repoRoot, { raw: true }))
+  const fields = nulPaths(await git(['diff', '--name-status', '-z', '--no-renames', '--ignore-submodules=none', baseSha, commitSha], repoRoot, { raw: true }))
   const deliveredPaths: string[] = []
   const addedPaths: string[] = []
   for (let index = 0; index < fields.length; index += 2) {
@@ -394,19 +441,22 @@ export async function mergeInto(input: { readonly repoRoot: string; readonly bra
   if (input.commitSha && await git(['merge-base', '--is-ancestor', target, 'HEAD'], input.repoRoot).then(() => true, () => false)) {
     return { ok: true, mergedInto: current }
   }
-  const status = await git(['status', '--porcelain', '-z', '--untracked-files=all'], input.repoRoot, { raw: true })
+  const status = await git(['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none'], input.repoRoot, { raw: true })
   // -z keeps paths verbatim (spaces stay unquoted); a rename/copy entry is
   // `XY <new>` followed by a bare `<old>` field, which also counts as dirty.
   const dirty = porcelainPaths(status)
   const blocking = (input.deliveredPaths ?? []).filter(path => dirty.some(row => row === path || row.startsWith(`${path}/`)))
   if (blocking.length > 0) {
-    return { ok: false, message: `uncommitted changes in the checkout overlap the delivery: ${blocking.join(', ')}` }
+    const entries = await git(['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...blocking], input.repoRoot, { raw: true })
+    const submodules = nulPaths(entries).filter(row => row.startsWith('160000 ')).map(row => row.slice(row.indexOf('\t') + 1))
+    const hint = submodules.length ? `; preserve local submodule changes and sync the checkout before retrying: ${submodules.join(', ')}` : ''
+    return { ok: false, message: `uncommitted changes in the checkout overlap the delivery: ${blocking.join(', ')}${hint}` }
   }
   // An added delivery path landing on an existing ignored file is an overwrite
   // git performs quietly (untracked files are already dirty-blocked above); a
   // tracked file merges or conflicts and is handled below.
   const addedPaths = input.addedPaths ?? []
-  const present = addedPaths.filter(path => existsSync(join(input.repoRoot, path)))
+  const present = addedPaths.filter(path => checkoutEntry(join(input.repoRoot, path)))
   if (present.length > 0) {
     const listed = await git(['--literal-pathspecs', 'ls-files', '-z', '--', ...present], input.repoRoot, { raw: true })
     const tracked = new Set(listed.split('\0').filter(name => name !== ''))
@@ -416,7 +466,7 @@ export async function mergeInto(input: { readonly repoRoot: string; readonly bra
     }
   }
   try {
-    await git(['merge', '--no-ff', '--no-edit', target], input.repoRoot)
+    await git(['-c', 'submodule.recurse=false', 'merge', '--no-ff', '--no-edit', target], input.repoRoot)
   } catch (failure) {
     const conflicts = await git(['diff', '--name-only', '--diff-filter=U'], input.repoRoot).catch(() => '')
     // Abort only when the failed merge is this one — MERGE_HEAD pinned to the
@@ -439,7 +489,7 @@ export async function removeCleanDeliveryWorktree(repoRoot: string, worktree: st
     if (await git(['branch', '--show-current'], worktree) !== branch || await refAt(worktree, 'HEAD', git) !== commitSha) return false
     const hidden = await git(['ls-files', '-v'], worktree, { stdoutLineMatch: row => /^[a-zS] /.test(row) })
     if (hidden !== '') return false
-    if (await git(['status', '--porcelain', '--untracked-files=all', '--ignored'], worktree) !== '') return false
+    if (await git(['status', '--porcelain', '--untracked-files=all', '--ignored', '--ignore-submodules=none'], worktree) !== '') return false
     if (!canRemove()) return false
     await git(['worktree', 'remove', worktree], repoRoot)
     return true

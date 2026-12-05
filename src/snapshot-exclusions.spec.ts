@@ -3,19 +3,22 @@
  * tree matching. Does not change worktree exclusive locks.
  */
 import { execFileSync } from 'node:child_process'
+import * as childProcess from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
-  baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync, snapshotScopeTarget,
-  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES,
+  baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync, snapshotScopeTarget,
+  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SnapshotError, SNAPSHOT_MAX_FILE_BYTES,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
 import { DotService } from './service.ts'
 import { DotStore } from './store.ts'
 import type { BaselineRef, RunRecord } from './work.ts'
+
+vi.mock('node:child_process', { spy: true })
 
 function tmp(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix))
@@ -83,6 +86,263 @@ function initGitRepo(): string {
   execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' })
   return root
 }
+
+it.skipIf(!gitAvailable)('reconfirms snapshot leaves against the same workspace through a workspace alias', async () => {
+  const root = initGitRepo()
+  const home = tmp('dot-excl-reconfirm-')
+  const workspaceAlias = join(home, 'workspace')
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const head = git('rev-parse', 'HEAD')
+    git('config', 'core.symlinks', 'false')
+    writeFileSync(join(root, 'alias'), 'target')
+    const blob = git('hash-object', '-w', 'alias')
+    git('update-index', '--add', '--cacheinfo', `120000,${blob},alias`)
+    git('update-index', '--add', '--cacheinfo', `160000,${head},module`)
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Track leaves')
+    mkdirSync(join(root, 'module'))
+    symlinkSync(root, workspaceAlias, process.platform === 'win32' ? 'junction' : 'dir')
+    const manifest = await saveStreamingSnapshot(join(home, 'artifacts', 'base-1'), [
+      { path: 'module', body: Buffer.from(head), node: 'gitlink' },
+      { path: 'alias', body: Buffer.from('target'), node: 'symlink' },
+    ], undefined, {
+      root: workspaceAlias,
+    }, true)
+    const run = { cwd: root, workspaceRoot: root, writeScope: { kind: 'workspace-exclusive' as const } }
+    expect(baselineCaptures(run, manifest)).toEqual({ ok: true })
+  } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
+})
+
+it.skipIf(!gitAvailable)('fails both scans when Git reports a corrupt index', async () => {
+  const root = initGitRepo()
+  try {
+    writeFileSync(join(root, '.git', 'index'), 'corrupt index')
+    for (const scan of [scanScope, scanScopeAsync]) {
+      const result = Promise.resolve().then(() => scan(root, root, 'directory'))
+      await expect(result).rejects.toBeInstanceOf(SnapshotError)
+      await expect(result).rejects.toMatchObject({
+        code: 128,
+        stderr: expect.any(Buffer),
+        message: expect.stringMatching(/index file smaller than expected; repair the repository$/),
+      })
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it.skipIf(!gitAvailable)('scans a nonempty plain directory replacing an indexed gitlink', async () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    git('update-index', '--add', '--cacheinfo', `160000,${git('rev-parse', 'HEAD')},module`)
+    mkdirSync(join(root, 'module'))
+    writeFileSync(join(root, 'module', 'file.ts'), 'replacement')
+    for (const scan of [scanScope(root, root, 'directory'), await scanScopeAsync(root, root, 'directory')]) {
+      expect(scan.files).toEqual(['module/file.ts'])
+      expect(scan.nodes?.size ?? 0).toBe(0)
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it.skipIf(!gitAvailable)('retains the indexed gitlink when an uninitialized directory contains only ignored files', async () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const oid = git('rev-parse', 'HEAD')
+    git('update-index', '--add', '--cacheinfo', `160000,${oid},module`)
+    writeFileSync(join(root, '.git', 'info', 'exclude'), '*.log\n')
+    mkdirSync(join(root, 'module', 'nested'), { recursive: true })
+    writeFileSync(join(root, 'module', 'nested', 'noise.log'), 'ignored')
+    for (const scan of [scanScope(root, root, 'directory'), await scanScopeAsync(root, root, 'directory')]) {
+      expect(scan.files).toEqual(['module'])
+      expect(scan.nodes?.get('module')).toEqual({ node: 'gitlink', body: Buffer.from(oid) })
+    }
+    const child = join(root, 'module', 'nested', 'noise.log')
+    expect(() => scanScope(root, child, 'file')).toThrow(/refusing to cross a link or gitlink.*finish or discard/)
+    await expect(scanScopeAsync(root, child, 'file')).rejects.toThrow(/refusing to cross a link or gitlink.*finish or discard/)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it.skipIf(!gitAvailable).each(['unborn', 'outer prefix'])('keeps the index gitlink when checkout rev-parse reports %s', async mode => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const oid = git('rev-parse', 'HEAD')
+    git('update-index', '--add', '--cacheinfo', `160000,${oid},module`)
+    mkdirSync(join(root, 'module'))
+    if (mode === 'unborn') git('-C', 'module', 'init', '-q')
+    else mkdirSync(join(root, 'module', '.git'))
+    for (const scan of [scanScope(root, root, 'directory'), await scanScopeAsync(root, root, 'directory')]) {
+      expect(scan.nodes?.get('module')).toEqual({ node: 'gitlink', body: Buffer.from(oid) })
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it.skipIf(!gitAvailable)('reads the initialized gitlink HEAD asynchronously during snapshot scans', async () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const initial = git('rev-parse', 'HEAD')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'New HEAD')
+    const head = git('rev-parse', 'HEAD')
+    git('clone', '-q', root, 'module')
+    git('update-index', '--add', '--cacheinfo', `160000,${initial},module`)
+    const syncGit = vi.mocked(childProcess.execFileSync)
+    syncGit.mockClear()
+    const scan = await scanScopeAsync(root, root, 'directory')
+    expect(scan.nodes?.get('module')?.body.toString()).toBe(head)
+    expect(syncGit).not.toHaveBeenCalled()
+    const child = join(root, 'module', 'file.ts')
+    expect(() => scanScope(root, child, 'file')).toThrow(/refusing to cross a link or gitlink.*scope the gitlink directory itself/)
+    await expect(scanScopeAsync(root, child, 'file')).rejects.toThrow(/refusing to cross a link or gitlink.*scope the gitlink directory itself/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(!gitAvailable)('preserves the index spelling of an absent gitlink on Windows', async () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const oid = git('rev-parse', 'HEAD')
+    const path = 'Vendor/MixedCase'
+    git('update-index', '--add', '--cacheinfo', `160000,${oid},${path}`)
+    for (const scan of [scanScope(root, root, 'directory', 'win32'), await scanScopeAsync(root, root, 'directory', 'win32')]) {
+      expect(scan.files).toEqual([path])
+      expect(scan.nodes?.get(path)).toEqual({ node: 'gitlink', body: Buffer.from(oid) })
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(!gitAvailable)('preserves the raw bytes Git stages for a Windows symlink placeholder', async () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('config', 'core.symlinks', 'false')
+    writeFileSync(join(root, 'alias'), 'src\\target')
+    const oid = git('hash-object', '-w', 'alias')
+    git('update-index', '--add', '--cacheinfo', `120000,${oid},alias`)
+    writeFileSync(join(root, 'alias'), 'src\\other')
+    git('add', 'alias')
+    const body = git('show', ':alias')
+    expect(body).toBe('src\\other')
+    for (const scan of [scanScope(root, root, 'directory', 'win32'), await scanScopeAsync(root, root, 'directory', 'win32')]) {
+      expect(scan.nodes?.get('alias')?.body.toString()).toBe(body)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(!gitAvailable)('does not capture unresolved gitlinks or symlink placeholders as ordinary files', async () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const head = git('rev-parse', 'HEAD')
+    git('config', 'core.symlinks', 'false')
+    mkdirSync(join(root, 'module'))
+    writeFileSync(join(root, 'module', 'body'), 'checkout contents')
+    writeFileSync(join(root, 'alias'), 'target')
+    const blob = git('hash-object', '-w', 'alias')
+    execFileSync('git', ['update-index', '--index-info'], {
+      cwd: root, input: `160000 ${head} 2\tmodule\n120000 ${blob} 3\talias\n`,
+    })
+    for (const scan of [scanScope(root, root, 'directory'), await scanScopeAsync(root, root, 'directory')]) {
+      expect(scan.files).toEqual([])
+      expect(scan.nodes?.size ?? 0).toBe(0)
+      expect(scan.exclusions).toEqual(expect.arrayContaining([
+        { path: 'module', reason: 'unmerged gitlink' },
+        { path: 'alias', reason: 'unmerged symlink' },
+      ]))
+    }
+    expect(() => scanScope(root, join(root, 'module', 'body'), 'file')).toThrow(/refusing to cross/)
+    await expect(scanScopeAsync(root, join(root, 'module', 'body'), 'file')).rejects.toThrow(/refusing to cross/)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it.skipIf(!gitAvailable)('checks link credentials relative to the repository, not its ancestors', async () => {
+  const home = tmp('dot-link-credential-root-')
+  const root = join(home, '.aws', 'repo')
+  try {
+    mkdirSync(root, { recursive: true })
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+    git('init', '-q')
+    git('config', 'core.symlinks', 'false')
+    mkdirSync(join(root, 'src'))
+    writeFileSync(join(root, 'src', 'safe.ts'), 'safe')
+    writeFileSync(join(root, 'alias'), 'src/safe.ts')
+    writeFileSync(join(root, 'blocked'), '.ssh')
+    for (const name of ['alias', 'blocked']) git('update-index', '--add', '--cacheinfo', `120000,${git('hash-object', '-w', name)},${name}`)
+    for (const scan of [scanScope(root, root, 'directory'), await scanScopeAsync(root, root, 'directory')]) {
+      expect(scan.nodes?.get('alias')?.body.toString()).toBe('src/safe.ts')
+      expect(scan.exclusions).toContainEqual({ path: 'blocked', reason: expect.stringMatching(/^symlink:blocked:/) })
+    }
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
+it.skipIf(!gitAvailable)('keeps an ignored symlink from masking a directory at that path', async () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('config', 'core.symlinks', 'false')
+    writeFileSync(join(root, 'alias'), 'target')
+    const oid = git('hash-object', '-w', 'alias')
+    git('update-index', '--add', '--cacheinfo', `120000,${oid},alias`)
+    const filter = snapshotFilter({ ignored: ['alias'] })
+    for (const scan of [scanScope(root, root, 'directory', process.platform, filter), await scanScopeAsync(root, root, 'directory', process.platform, filter)]) {
+      expect(scan.exclusions).toContainEqual({ path: 'alias', reason: 'ignored file' })
+    }
+    rmSync(join(root, 'alias'))
+    mkdirSync(join(root, 'alias'))
+    writeFileSync(join(root, 'alias', 'file.txt'), 'replacement')
+    const baseline = new Set(filter.ignored)
+    const carried = snapshotFilter({ ignored: deliveryIgnoredPaths(root, [], baseline, new Set(['alias'])) })
+    for (const scan of [scanScope(root, root, 'directory', process.platform, carried), await scanScopeAsync(root, root, 'directory', process.platform, carried)]) {
+      expect(scan.files).toContain('alias/file.txt')
+      expect(scan.exclusions).not.toContainEqual({ path: 'alias', reason: 'ignored directory' })
+    }
+    expect(deliveryIgnoredPaths(root, ['alias'], baseline, new Set(['alias']))).toEqual(['alias'])
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it.skipIf(!gitAvailable || process.platform !== 'win32')('normalizes a native Windows file symlink with a backslash target', ({ skip }) => {
+  const root = initGitRepo()
+  try {
+    mkdirSync(join(root, 'src'))
+    writeFileSync(join(root, 'src', 'target'), 'body')
+    try { symlinkSync('src\\target', join(root, 'alias'), 'file') } catch (error) {
+      if (['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return skip()
+      throw error
+    }
+    expect(scanScope(root, root, 'directory').nodes?.get('alias')?.body.toString()).toBe('src/target')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(!gitAvailable)('excludes absolute directory junctions without walking their targets', async () => {
+  const root = initGitRepo()
+  try {
+    const target = join(root, 'target')
+    mkdirSync(target)
+    writeFileSync(join(target, 'file'), 'body')
+    symlinkSync(target, join(root, 'junction'), process.platform === 'win32' ? 'junction' : 'dir')
+    for (const scan of [scanScope(root, root, 'directory'), await scanScopeAsync(root, root, 'directory')]) {
+      expect(scan.files).toEqual(['target/file'])
+      expect(scan.exclusions).toContainEqual(expect.objectContaining({ path: 'junction' }))
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 it.skipIf(!gitAvailable)('keeps scoped Git baseline bytes through edits, checkout removal and Git GC', async () => {
   const h = workHarness()
@@ -815,7 +1075,7 @@ describe('snapshot capture without git support', () => {
     }
   })
 
-  it.skipIf(!gitAvailable)('silently falls back when git cannot be executed', () => {
+  it.skipIf(!gitAvailable)('does not fall back when git cannot be executed', async () => {
     const root = initGitRepo()
     const empty = tmp('dot-excl-nopath-')
     const saved = new Map<string, string | undefined>()
@@ -829,9 +1089,9 @@ describe('snapshot capture without git support', () => {
       writeFileSync(join(root, 'dist', 'keep.txt'), 'keep')
       // An unset PATH falls back to the system default on POSIX; an empty directory hides git everywhere.
       for (const key of saved.keys()) process.env[key] = empty
-      const captured = captureScope(root, root, 'directory')
-      expect(captured.files.map(file => file.path).sort()).toEqual(['.gitignore', 'dist/keep.txt'])
-      expect(captured.gitIgnored).toEqual([])
+      const refusal = 'Git is required for this workspace (git not found on PATH)'
+      expect(() => captureScope(root, root, 'directory')).toThrow(refusal)
+      await expect(captureScopeAsync(root, root, 'directory')).rejects.toThrow(refusal)
     } finally {
       for (const key of saved.keys()) delete process.env[key]
       for (const [key, value] of saved) if (value !== undefined) process.env[key] = value

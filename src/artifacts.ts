@@ -616,6 +616,7 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
   const scopes = run.writeScope.kind === 'workspace-exclusive'
     ? [{ path: run.workspaceRoot, type: 'directory' as const }]
     : run.writeScope.paths
+  let legacySymlinks: ReadonlySet<string> | undefined
   for (const scope of scopes) {
     let absolute: string
     let liveRoot: string
@@ -643,6 +644,7 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
       const node = live.nodes?.get(rel)
       if (!saved) return { ok: false, reason: `omitted ${rel}` }
       const legacyPlaceholder = !manifest.recordsGitlinks && !saved.node && node?.node === 'symlink'
+        && (legacySymlinks ??= legacyBaselineSymlinks(manifest, platform)).has(foldRel(saved.path, platform))
         && snapshotPlaceholderHash(liveRoot, rel, snapshotDigest(node.body, 'symlink')) === saved.sha256
       if (node?.node !== saved.node && !legacyPlaceholder) return { ok: false, reason: `content mismatch ${rel}` }
       const body = node?.body ?? readSnapshotRegular(liveRoot, rel)
@@ -937,6 +939,23 @@ export function snapshotPlaceholderHash(root: string, rel: string, symlinkHash: 
     const body = readSnapshotRegular(root, rel)
     if (body && snapshotDigest(body, 'symlink') === symlinkHash && isSnapshotSymlinkPlaceholder(root, join(root, rel))) return sha256(body)
   } catch { /* placeholder is no longer readable */ }
+}
+
+export function legacyBaselineSymlinks(manifest: SnapshotManifest, platform: NodeJS.Platform = process.platform): ReadonlySet<string> {
+  const baseline = manifest.gitBaseline
+  if (!baseline || !manifest.root || manifest.recordsGitlinks || !manifest.saved.some(entry => !entry.node)) return new Set()
+  try {
+    const prefix = execFileSync('git', ['rev-parse', '--show-prefix'], { ...gitOptions, cwd: manifest.root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\r?\n$/, '')
+    const dirty = new Set(baseline.status.split('\0').filter(Boolean).map(row => foldRel(row.slice(3), platform)))
+    const tree = execFileSync('git', [...gitObjectArgs(baseline.commonDir), 'ls-tree', '-r', '-z', '--full-tree', baseline.head], { ...gitOptions, stdio: ['ignore', 'pipe', 'ignore'] })
+    const symlinks = new Set<string>()
+    for (const row of tree.toString().split('\0')) {
+      if (!row.startsWith('120000 blob ')) continue
+      const name = foldRel(row.slice(row.indexOf('\t') + 1), platform)
+      if (name.startsWith(foldRel(prefix, platform)) && !dirty.has(name)) symlinks.add(name.slice(prefix.length))
+    }
+    return symlinks
+  } catch { return new Set() }
 }
 
 export function snapshotGitlinkPaths(root: string): ReadonlySet<string> {

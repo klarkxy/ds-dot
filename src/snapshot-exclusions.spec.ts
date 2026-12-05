@@ -133,17 +133,21 @@ it.skipIf(!gitAvailable)('reconfirms legacy snapshot leaves against the same wor
   } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
 })
 
-it.skipIf(!gitAvailable)('reconfirms a legacy baseline that hashed a symlink placeholder as a file', async () => {
+it.skipIf(!gitAvailable).each([true, false])('reconfirms a legacy placeholder only with a symlink baseline mode (%s)', async symlink => {
   const root = initGitRepo()
   const home = tmp('dot-legacy-placeholder-baseline-')
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
   try {
     git('config', 'core.symlinks', 'false')
     writeFileSync(join(root, 'alias'), 'target')
-    git('update-index', '--add', '--cacheinfo', `120000,${git('hash-object', '-w', 'alias')},alias`)
-    const { recordsGitlinks: _, ...legacy } = saveSnapshot(join(home, 'artifacts', 'baseline'), [{ path: 'alias', body: Buffer.from('target') }], undefined, { root })
+    const blob = git('hash-object', '-w', 'alias')
+    git('update-index', '--add', '--cacheinfo', `${symlink ? '120000' : '100644'},${blob},alias`)
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Initial')
+    const { recordsGitlinks: _, ...legacy } = await saveStreamingSnapshot(join(home, 'artifacts', 'base-1'), [{ path: 'alias', source: join(root, 'alias') }], undefined, { root }, true)
+    expect(legacy.gitBaseline).toBeDefined()
+    if (!symlink) git('update-index', '--cacheinfo', `120000,${blob},alias`)
     const run = { cwd: root, workspaceRoot: root, writeScope: { kind: 'workspace-exclusive' as const } }
-    expect(baselineCaptures(run, legacy)).toEqual({ ok: true })
+    expect(baselineCaptures(run, legacy)).toEqual(symlink ? { ok: true } : { ok: false, reason: 'content mismatch alias' })
     writeFileSync(join(root, 'alias'), 'other')
     expect(baselineCaptures(run, legacy)).toEqual({ ok: false, reason: 'content mismatch alias' })
   } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }

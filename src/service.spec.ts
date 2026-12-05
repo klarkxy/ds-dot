@@ -6684,13 +6684,13 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it('keeps an unchanged legacy symlink placeholder out of delivery changes', async () => {
+  it.each([true, false])('compares a legacy placeholder using its baseline mode (symlink: %s)', async symlink => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-placeholder-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
       await runGit(['config', 'core.symlinks', 'false'], repo)
       const blob = await runGit(['hash-object', '-w', '--stdin'], repo, { input: Buffer.from('a.ts') })
-      await runGit(['update-index', '--add', '--cacheinfo', `120000,${blob},alias.ts`], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `${symlink ? '120000' : '100644'},${blob},alias.ts`], repo)
       await runGit(['commit', '-m', 'Track the link'], repo)
       const { id } = JSON.parse(await h.service.manageTask({
         action: 'create', title: 'Upgrade', goal: 'edit the target', dir: repo, isolation: 'worktree', human_review: true,
@@ -6708,12 +6708,14 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
             ? { ...file, node: undefined, sha256: rawHash }
             : file),
         }))
+        if (!symlink) execFileSync('git', ['update-index', '--cacheinfo', `120000,${blob},alias.ts`], { cwd })
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       })
       const change = h.store.work.change(id)!
       const subject = h.store.work.verification(change.closeout!.verificationId)?.subject
-      expect(subject?.changes.map(file => file.path)).toEqual(['a.ts'])
-      expect(subject?.protectedDirty).toContain('alias.ts')
+      expect(subject?.changes.map(file => file.path)).toEqual(symlink ? ['a.ts'] : ['a.ts', 'alias.ts'])
+      if (symlink) expect(subject?.protectedDirty).toContain('alias.ts')
+      else expect(subject?.changes).toContainEqual(expect.objectContaining({ path: 'alias.ts', kind: 'modified' }))
     } finally { await h.service.dispose(); cleanup() }
   })
 

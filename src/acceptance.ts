@@ -84,7 +84,7 @@ export function subjectGap(subject: DeliverySubject, baselines: readonly Baselin
 /** A snapshot the book has already loaded. Comparison uses these bytes, not the caller's id. */
 export interface SubjectSnapshot {
   readonly root: string
-  readonly recordsGitlinks?: true
+  readonly legacySymlinks?: ReadonlySet<string>
   readonly saved: readonly { readonly path: string; readonly sha256: string; readonly node?: SnapshotNode }[]
   readonly deleted: readonly string[]
   /** Present when the on-disk manifest declared exclusions, including an empty list. */
@@ -324,17 +324,17 @@ interface PriorFile {
   readonly artifactRef: string
   readonly artifactPath: string
   readonly legacySymlinkBody?: Uint8Array
-  readonly legacyRegular?: boolean
+  readonly legacyPlaceholder?: boolean
 }
 
 type PlaceholderHash = (path: string, symlinkHash: string) => string | undefined
 
 export function matchesPriorSnapshot(
-  before: Pick<PriorFile, 'sha256' | 'legacyRegular'>,
+  before: Pick<PriorFile, 'sha256' | 'legacyPlaceholder'>,
   entry: SubjectSnapshot['saved'][number],
   placeholderHash?: PlaceholderHash,
 ): boolean {
-  return before.sha256 === entry.sha256 || (before.legacyRegular === true && entry.node === 'symlink'
+  return before.sha256 === entry.sha256 || (before.legacyPlaceholder === true && entry.node === 'symlink'
     && placeholderHash?.(entry.path, entry.sha256) === before.sha256)
 }
 
@@ -366,7 +366,7 @@ export function writerPrior(
       const key = pathKey(rel, platform)
       if (seen.has(key)) continue
       seen.add(key)
-      files.push({ path: rel, sha256: entry.sha256, artifactRef: ref.artifactRef, artifactPath: entry.path, legacyRegular: !snapshot.recordsGitlinks && !entry.node })
+      files.push({ path: rel, sha256: entry.sha256, artifactRef: ref.artifactRef, artifactPath: entry.path, legacyPlaceholder: !entry.node && snapshot.legacySymlinks?.has(pathKey(entry.path, platform)) })
     }
     for (const entry of snapshot.exclusions ?? []) {
       const rel = root === undefined ? entry.path : rebaseSnapshotPath(entry.path, ref.workspaceRoot, root, platform)
@@ -385,7 +385,7 @@ export function writerPrior(
 /** The caller's added, modified, deleted and protectedDirty labels have to match the writer baseline. */
 export function contributionGap(
   subject: DeliverySubject,
-  prior: readonly Pick<PriorFile, 'path' | 'sha256' | 'legacyRegular'>[],
+  prior: readonly Pick<PriorFile, 'path' | 'sha256' | 'legacyPlaceholder'>[],
   manifest: SubjectSnapshot,
   platform: NodeJS.Platform = process.platform,
   placeholderHash?: PlaceholderHash,

@@ -6537,72 +6537,6 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.skipIf(process.platform === 'win32').each([false, true])('accepts a delivery with a legacy excluded symlink (retargeted: %s)', async retarget => {
-    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-symlink-')
-    const h = setup(undefined, undefined, home, { git: runGit })
-    try {
-      symlinkSync('a.ts', join(repo, 'alias.ts'))
-      await runGit(['add', 'alias.ts'], repo)
-      await runGit(['commit', '-m', 'Track the link'], repo)
-      const { id } = JSON.parse(await h.service.manageTask({
-        action: 'create', title: 'Upgrade', goal: 'edit the file', dir: repo, isolation: 'worktree', human_review: true,
-      })) as { id: string }
-      await finishIsolated(h, id, cwd => {
-        const run = h.store.work.listRuns().find(item => item.changeId === id)!
-        const dir = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
-        const manifest = readSnapshot(dir).manifest
-        writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
-          ...manifest, saved: manifest.saved.filter(file => file.path !== 'alias.ts'),
-          exclusions: [...(manifest.exclusions ?? []), { path: 'alias.ts', reason: 'symlink:a.ts' }],
-        }))
-        writeFileSync(join(cwd, 'a.ts'), 'task edit')
-        if (retarget) {
-          rmSync(join(cwd, 'alias.ts'))
-          symlinkSync('other.ts', join(cwd, 'alias.ts'))
-        }
-      })
-      const change = h.store.work.change(id)!
-      const changes = h.store.work.verification(change.closeout!.verificationId)?.subject?.changes
-      if (!retarget) {
-        expect(changes?.map(file => file.path)).toEqual(['a.ts'])
-      } else {
-        expect(changes).toContainEqual(expect.objectContaining({ path: 'alias.ts', kind: 'modified' }))
-        const diff = h.service.readWorkSource(id, 'change', 'alias.ts', {
-          verificationId: change.closeout!.verificationId, inputRef: change.currentInputRef, inputRevision: change.currentRevision,
-        }, { view: 'diff' })
-        expect(diff).toMatchObject({ ok: true, body: expect.stringContaining('-a.ts') })
-        expect(diff).toMatchObject({ ok: true, body: expect.stringContaining('+other.ts') })
-      }
-    } finally { await h.service.dispose(); cleanup() }
-  })
-
-  it.skipIf(process.platform === 'win32').each(['deleted', 'modified'] as const)('reports a legacy excluded symlink as %s when it stops being a link', async kind => {
-    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-symlink-replaced-')
-    const h = setup(undefined, undefined, home, { git: runGit })
-    try {
-      symlinkSync('a.ts', join(repo, 'alias.ts'))
-      await runGit(['add', 'alias.ts'], repo)
-      await runGit(['commit', '-m', 'Track the link'], repo)
-      const { id } = JSON.parse(await h.service.manageTask({
-        action: 'create', title: 'Upgrade', goal: 'replace the link', dir: repo, isolation: 'worktree', human_review: true,
-      })) as { id: string }
-      await finishIsolated(h, id, cwd => {
-        const run = h.store.work.listRuns().find(item => item.changeId === id)!
-        const dir = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
-        const manifest = readSnapshot(dir).manifest
-        writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
-          ...manifest, saved: manifest.saved.filter(file => file.path !== 'alias.ts'),
-          exclusions: [...(manifest.exclusions ?? []), { path: 'alias.ts', reason: 'symlink:a.ts' }],
-        }))
-        rmSync(join(cwd, 'alias.ts'))
-        if (kind === 'modified') writeFileSync(join(cwd, 'alias.ts'), 'regular file')
-      })
-      const change = h.store.work.change(id)!
-      expect(h.store.work.verification(change.closeout!.verificationId)?.subject?.changes)
-        .toEqual([expect.objectContaining({ path: 'alias.ts', kind })])
-    } finally { await h.service.dispose(); cleanup() }
-  })
-
   it.each([false, true])('reviews and merges a modified gitlink without treating the submodule as files (initialized: %s)', async initialized => {
     const { repo, home, cleanup } = makeSpecRepo('dot-gitlink-delivery-')
     const h = setup(undefined, undefined, home, { git: runGit })
@@ -6684,69 +6618,38 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each([true, false])('compares a legacy placeholder using its baseline mode (symlink: %s)', async symlink => {
-    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-placeholder-')
+  it.each(['excluded', 'placeholder', 'out-of-scope'])('handles a legacy symlink baseline (%s)', async kind => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-symlink-cut-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
       await runGit(['config', 'core.symlinks', 'false'], repo)
       const blob = await runGit(['hash-object', '-w', '--stdin'], repo, { input: Buffer.from('a.ts') })
-      await runGit(['update-index', '--add', '--cacheinfo', `${symlink ? '120000' : '100644'},${blob},alias.ts`], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `120000,${blob},alias.ts`], repo)
       await runGit(['commit', '-m', 'Track the link'], repo)
       const { id } = JSON.parse(await h.service.manageTask({
-        action: 'create', title: 'Upgrade', goal: 'edit the target', dir: repo, isolation: 'worktree', human_review: true,
+        action: 'create', title: 'Upgrade', goal: 'edit', dir: repo, isolation: 'worktree', human_review: true,
       })) as { id: string }
-      await finishIsolated(h, id, cwd => {
+      const write = (cwd: string) => {
         const run = h.store.work.listRuns().find(item => item.changeId === id)!
         const dir = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
-        const { manifest } = readSnapshot(dir)
-        const { recordsGitlinks: _, ...legacy } = manifest
-        const rawHash = createHash('sha256').update('a.ts').digest('hex')
-        mkdirSync(join(dir, 'blobs'), { recursive: true })
-        writeFileSync(join(dir, 'blobs', rawHash), 'a.ts')
+        const { recordsGitlinks: _, ...legacy } = readSnapshot(dir).manifest
+        const { saved } = saveSnapshot(join(home, 'artifacts', 'fixture'), [{ path: 'alias.ts', body: Buffer.from('a.ts') }])
+        if (kind === 'placeholder') {
+          mkdirSync(join(dir, 'blobs'), { recursive: true })
+          writeFileSync(join(dir, 'blobs', saved[0]!.sha256), 'a.ts')
+        }
         writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
-          ...legacy, saved: manifest.saved.map(file => file.path === 'alias.ts'
-            ? { ...file, node: undefined, sha256: rawHash }
-            : file),
+          ...legacy,
+          saved: [...legacy.saved.filter(file => file.path !== 'alias.ts'), ...(kind === 'placeholder' ? saved : [])],
+          exclusions: [...(legacy.exclusions ?? []), ...(kind === 'placeholder' ? [] : [{ path: 'alias.ts', reason: 'symlink:a.ts' }])],
         }))
-        if (!symlink) execFileSync('git', ['update-index', '--cacheinfo', `120000,${blob},alias.ts`], { cwd })
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
-      })
-      const change = h.store.work.change(id)!
-      const subject = h.store.work.verification(change.closeout!.verificationId)?.subject
-      expect(subject?.changes.map(file => file.path)).toEqual(symlink ? ['a.ts'] : ['a.ts', 'alias.ts'])
-      if (symlink) expect(subject?.protectedDirty).toContain('alias.ts')
-      else expect(subject?.changes).toContainEqual(expect.objectContaining({ path: 'alias.ts', kind: 'modified' }))
+      }
+      const result = finishIsolated(h, id, write, kind === 'out-of-scope' ? JSON.stringify([{ path: 'a.ts', type: 'file' }]) : undefined)
+      if (kind === 'out-of-scope') await expect(result).resolves.toMatch(/^run-/)
+      else await expect(result).rejects.toThrow(/symlink alias.ts.*re-run from a fresh baseline/)
     } finally { await h.service.dispose(); cleanup() }
   })
-
-  it.skipIf(process.platform === 'win32')('recognizes a legacy excluded link from a subdirectory to the repo root', async () => {
-    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-link-subdir-')
-    const h = setup(undefined, undefined, home, { git: runGit })
-    try {
-      mkdirSync(join(repo, 'sub'))
-      symlinkSync('../a.ts', join(repo, 'sub', 'alias.ts'))
-      await runGit(['add', 'sub/alias.ts'], repo)
-      await runGit(['commit', '-m', 'Track the link'], repo)
-      const { id } = JSON.parse(await h.service.manageTask({
-        action: 'create', title: 'Upgrade', goal: 'remove the link', dir: join(repo, 'sub'), isolation: 'none', human_review: true,
-      })) as { id: string }
-      await finishIsolated(h, id, cwd => {
-        const run = h.store.work.listRuns().find(item => item.changeId === id)!
-        const dir = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
-        const { recordsGitlinks: _, ...manifest } = readSnapshot(dir).manifest
-        expect(manifest.root).toBe(artifacts.snapshotScopeTarget(repo, 'sub'))
-        writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
-          ...manifest, saved: manifest.saved.filter(file => file.path !== 'alias.ts'),
-          exclusions: [...(manifest.exclusions ?? []), { path: 'alias.ts', reason: 'symlink:../a.ts' }],
-        }))
-        rmSync(join(cwd, 'alias.ts'))
-      })
-      const change = h.store.work.change(id)!
-      expect(h.store.work.verification(change.closeout!.verificationId)?.subject?.changes)
-        .toEqual([{ path: 'alias.ts', kind: 'deleted' }])
-    } finally { await h.service.dispose(); cleanup() }
-  })
-
   it('excludes unsafe symlink placeholders without aborting baseline capture or delivery', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-unsafe-placeholder-')
     const h = setup(undefined, undefined, home, { git: runGit })

@@ -4,8 +4,7 @@
  */
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import { credentialLikePath } from './approval-risk.ts'
-import { isUnmergedLinkReason, snapshotDigest, snapshotRepoPrefix, snapshotScopeTarget, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
+import { isUnmergedLinkReason, snapshotDigest, snapshotScopeTarget, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
 import { absoluteScopePath, canonicalPath, pathsOverlap, relativePhysicalPath, samePhysicalPath, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WritePath, type WriteScope } from './work.ts'
 
 export interface DeliveryChange {
@@ -84,7 +83,6 @@ export function subjectGap(subject: DeliverySubject, baselines: readonly Baselin
 /** A snapshot the book has already loaded. Comparison uses these bytes, not the caller's id. */
 export interface SubjectSnapshot {
   readonly root: string
-  readonly legacySymlinks?: ReadonlySet<string>
   readonly saved: readonly { readonly path: string; readonly sha256: string; readonly node?: SnapshotNode }[]
   readonly deleted: readonly string[]
   /** Present when the on-disk manifest declared exclusions, including an empty list. */
@@ -101,9 +99,8 @@ export interface SubjectLook {
   /** Relative paths in the workspace now. Undefined means the tree could not be read. */
   live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | undefined
   body(workspaceRoot: string, path: string, node?: SnapshotNode): Uint8Array | undefined
-  placeholderHash?(workspaceRoot: string, path: string, symlinkHash: string): string | undefined
   writeScopeLinkGap?(run: RunRecord): string | undefined
-  baselineGitlinkGap?(baseline: BaselineRef, run: RunRecord): string | undefined
+  baselineLinkGap?(baseline: BaselineRef, run: RunRecord): string | undefined
   /** Scan-time exclusions currently in the workspace. Undefined means the tree could not be read. */
   boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | undefined
 }
@@ -309,36 +306,11 @@ export function rebaseSnapshotPath(value: string, fromRoot: string, toRoot: stri
   return rel.split(api.sep).join('/')
 }
 
-function legacySymlinkBody(reason: string, rel: string): Buffer | undefined {
-  if (!reason.startsWith('symlink:')) return undefined
-  const target = reason.slice('symlink:'.length)
-  if (!target || target.startsWith('blocked:') || target.includes('\0') || path.posix.isAbsolute(target) || path.win32.isAbsolute(target) || /^[a-z]:/i.test(target)) return undefined
-  let resolved = path.posix.dirname(rel)
-  for (const part of target.replaceAll('\\', '/').split('/')) {
-    resolved = path.posix.join(resolved, part)
-    if (resolved === '..' || resolved.startsWith('../') || credentialLikePath(resolved) || resolved.toLowerCase().split('/').includes('.git')) return undefined
-  }
-  return Buffer.from(target)
-}
-
 interface PriorFile {
   readonly path: string
   readonly sha256: string
   readonly artifactRef: string
   readonly artifactPath: string
-  readonly legacySymlinkBody?: Uint8Array
-  readonly legacyPlaceholder?: boolean
-}
-
-type PlaceholderHash = (path: string, symlinkHash: string) => string | undefined
-
-export function matchesPriorSnapshot(
-  before: Pick<PriorFile, 'sha256' | 'legacyPlaceholder'>,
-  entry: SubjectSnapshot['saved'][number],
-  placeholderHash?: PlaceholderHash,
-): boolean {
-  return before.sha256 === entry.sha256 || (before.legacyPlaceholder === true && entry.node === 'symlink'
-    && placeholderHash?.(entry.path, entry.sha256) === before.sha256)
 }
 
 /**
@@ -352,38 +324,22 @@ export function writerPrior(
   read: (ref: string) => SubjectSnapshot | undefined,
   root: string | undefined,
   platform: NodeJS.Platform = process.platform,
-  deliveryExclusions: readonly SubjectExclusion[] = [],
 ): { readonly files: readonly PriorFile[]; readonly missing?: string } {
   const writers = new Set(runs.filter(run => run.kind !== 'review').flatMap(run => run.baselineRefs.map(ref => ref.artifactRef)))
   const reviewOnly = new Set(runs.filter(run => run.kind === 'review').flatMap(run => run.baselineRefs.map(ref => ref.artifactRef)).filter(id => !writers.has(id)))
   const files: PriorFile[] = []
   const seen = new Set<string>()
-  const excludedLinks = new Set(deliveryExclusions.filter(item => isLinkReason(item.reason)).map(item => pathKey(item.path, platform)))
   for (const ref of baselines) {
     const snapshot = read(ref.artifactRef)
     if (!snapshot) return { files, missing: ref.artifactRef }
     if (reviewOnly.has(ref.artifactRef)) continue
-    let repoPrefix: string | null | undefined
     for (const entry of snapshot.saved) {
       const rel = root === undefined ? entry.path : rebaseSnapshotPath(entry.path, ref.workspaceRoot, root, platform)
       if (rel === undefined) continue
       const key = pathKey(rel, platform)
       if (seen.has(key)) continue
       seen.add(key)
-      files.push({ path: rel, sha256: entry.sha256, artifactRef: ref.artifactRef, artifactPath: entry.path, legacyPlaceholder: !entry.node && snapshot.legacySymlinks?.has(pathKey(entry.path, platform)) })
-    }
-    for (const entry of snapshot.exclusions ?? []) {
-      const rel = root === undefined ? entry.path : rebaseSnapshotPath(entry.path, ref.workspaceRoot, root, platform)
-      if (rel === undefined) continue
-      const key = pathKey(rel, platform)
-      if (excludedLinks.has(key) || seen.has(key)) continue
-      if (!entry.reason.startsWith('symlink:')) continue
-      if (repoPrefix === undefined) repoPrefix = snapshotRepoPrefix(snapshot.root) ?? null
-      if (repoPrefix === null) continue
-      const body = legacySymlinkBody(entry.reason, repoPrefix + entry.path)
-      if (!body) continue
-      seen.add(key)
-      files.push({ path: rel, sha256: snapshotDigest(body, 'symlink'), artifactRef: ref.artifactRef, artifactPath: entry.path, legacySymlinkBody: body })
+      files.push({ path: rel, sha256: entry.sha256, artifactRef: ref.artifactRef, artifactPath: entry.path })
     }
   }
   return { files }
@@ -392,10 +348,9 @@ export function writerPrior(
 /** The caller's added, modified, deleted and protectedDirty labels have to match the writer baseline. */
 export function contributionGap(
   subject: DeliverySubject,
-  prior: readonly Pick<PriorFile, 'path' | 'sha256' | 'legacyPlaceholder'>[],
+  prior: readonly Pick<PriorFile, 'path' | 'sha256'>[],
   manifest: SubjectSnapshot,
   platform: NodeJS.Platform = process.platform,
-  placeholderHash?: PlaceholderHash,
 ): string | undefined {
   const exclusions = effectiveExclusions(manifest)
   const exclusionIndex = indexExclusions(exclusions, platform)
@@ -411,16 +366,11 @@ export function contributionGap(
   const deletedSet = new Set(manifest.deleted.map(rel => pathKey(rel, platform)))
   const changeOf = (rel: string) => changeByPath.get(pathKey(rel, platform))
   const dirty = (rel: string) => dirtySet.has(pathKey(rel, platform))
-  const comparisons = new Map<string, boolean>()
   const unchanged = (rel: string): boolean => {
     const key = pathKey(rel, platform)
-    const cached = comparisons.get(key)
-    if (cached !== undefined) return cached
     const before = earlier.get(key)
     const entry = saved.get(key)
-    const result = !!before && !!entry && matchesPriorSnapshot(before, entry, placeholderHash)
-    comparisons.set(key, result)
-    return result
+    return !!before && !!entry && before.sha256 === entry.sha256
   }
   for (const entry of manifest.saved) {
     if (excluded(entry.path)) continue
@@ -510,7 +460,7 @@ export function subjectMaterial(
   for (const run of runs) {
     if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
     for (const ref of run.baselineRefs) {
-      const gap = look.baselineGitlinkGap?.(ref, run)
+      const gap = look.baselineLinkGap?.(ref, run)
       if (gap) return gap
     }
   }
@@ -521,8 +471,7 @@ export function subjectMaterial(
   const deliveryLinks = snapshotExclusions.filter(item => isLinkReason(item.reason))
   const conflict = snapshotExclusions.find(item => isUnmergedLinkReason(item.reason) && scoped(item.path))
   if (conflict) return `${conflict.reason} at ${conflict.path}`
-  const excludedLinks = new Set(deliveryLinks.map(item => pathKey(item.path, platform)))
-  const filter = { ignored: manifest.gitIgnored ?? [], protected: manifest.gitProtected ?? [], openDirs: manifest.gitOpenDirs ?? [], legacyLinks: deliveryLinks }
+  const filter = { ignored: manifest.gitIgnored ?? [], protected: manifest.gitProtected ?? [], openDirs: manifest.gitOpenDirs ?? [] }
   const live = look.live(subject.workspaceRoot, subject.writeScope, filter)
   if (!live) return 'workspace could not be read'
   if (look.boundaries) {
@@ -540,14 +489,9 @@ export function subjectMaterial(
       const recorded = declaredExclusions(baseline)
       if (!baseline || recorded === undefined) continue
       const scopedDelivery = deliveryLinks.filter(item => linkCoveredByRun(run, item.path, subject.workspaceRoot, platform))
-      let repoPrefix: string | null | undefined
       const scopedBaseline = recorded.flatMap(item => {
         if (!isLinkReason(item.reason) || !linkCoveredByRun(run, item.path, ref.workspaceRoot, platform)) return []
         const rel = rebaseSnapshotPath(item.path, ref.workspaceRoot, subject.workspaceRoot, platform)
-        if (rel !== undefined && !excludedLinks.has(pathKey(rel, platform)) && item.reason.startsWith('symlink:')) {
-          if (repoPrefix === undefined) repoPrefix = snapshotRepoPrefix(baseline.root) ?? null
-          if (repoPrefix !== null && legacySymlinkBody(item.reason, repoPrefix + item.path)) return []
-        }
         return rel === undefined ? [] : [{ ...item, path: rel }]
       })
       if (!sameExclusionSet(scopedBaseline, scopedDelivery, platform)) return 'source link appeared or changed'
@@ -585,8 +529,7 @@ export function subjectMaterial(
     if (liveSet.has(foldRel(entry.path, platform))) continue
     return `snapshot file ${entry.path} is gone from the workspace`
   }
-  const prior = writerPrior(baselines, runs, ref => look.read(ref), subject.workspaceRoot, platform, deliveryLinks)
+  const prior = writerPrior(baselines, runs, ref => look.read(ref), subject.workspaceRoot, platform)
   if (prior.missing) return `baseline ${prior.missing} is missing or incomplete`
-  return contributionGap(subject, prior.files.filter(file => scoped(file.path)), manifest, platform,
-    (path, hash) => look.placeholderHash?.(subject.workspaceRoot, path, hash))
+  return contributionGap(subject, prior.files.filter(file => scoped(file.path)), manifest, platform)
 }

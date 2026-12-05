@@ -14,8 +14,8 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCommand, taskPushRemote, type TaskMerge } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
-import { writerPrior, contributionGap, matchesPriorSnapshot, parseEvidenceRef, reportBullet, deliveryScope, deliveryWriter, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, foldRel, gitIgnoredPathsAsync, gitlinkOverBaselineFiles, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, legacyBaselineSymlinks, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotPlaceholderHash, snapshotScopeTarget, baselineCaptures, omittedBaselineGitlink, wipeArtifacts, SnapshotScopeLinkError, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
+import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, deliveryWriter, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
+import { captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, foldRel, gitIgnoredPathsAsync, gitlinkOverBaselineFiles, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, legacyBaselineSymlink, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotScopeTarget, baselineCaptures, omittedBaselineGitlink, wipeArtifacts, SnapshotScopeLinkError, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -5063,7 +5063,7 @@ export class DotService {
     for (const run of runs) {
       if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
       for (const ref of run.baselineRefs) {
-        const gap = look.baselineGitlinkGap?.(ref, run)
+        const gap = look.baselineLinkGap?.(ref, run)
         if (gap) throw new DotError('dot/invalid', gap)
       }
     }
@@ -5077,7 +5077,6 @@ export class DotService {
     const baselineIgnoredFiles = new Set<string>()
     const baselineIgnoredDirs = new Set<string>()
     const baselineSaved: string[] = []
-    const baselineLinks: SnapshotExclusion[] = []
     for (const ref of change.baselineRefs) {
       try {
         const manifest = readManifest(join(this.options.homeDir, 'artifacts', ref.artifactRef))
@@ -5093,8 +5092,7 @@ export class DotService {
         for (const item of manifest.exclusions ?? []) {
           const rel = rebase(item.path)
           if (rel === undefined) continue
-          if (isLinkReason(item.reason)) baselineLinks.push({ path: rel, reason: item.reason })
-          else if (item.reason === 'ignored file') baselineIgnoredFiles.add(foldRel(rel))
+          if (item.reason === 'ignored file') baselineIgnoredFiles.add(foldRel(rel))
           else if (item.reason === 'ignored directory') baselineIgnoredDirs.add(foldRel(rel))
         }
       } catch { /* writerPrior below reports the missing or incomplete baseline */ }
@@ -5105,9 +5103,9 @@ export class DotService {
     const currentIgnored = await gitIgnoredPathsAsync(root)
     for (const dir of baselineIgnoredDirs) baselineIgnoredFiles.delete(dir)
     const ignored = deliveryIgnoredPaths(root, currentIgnored, baselineIgnored, baselineIgnoredFiles)
-    const gitProtected = [...new Set([...baselineSaved, ...baselineLinks.map(item => item.path), ...explicit.filter(item => item.type === 'file').map(item => item.rel)].filter(path => path !== ''))].sort()
+    const gitProtected = [...new Set([...baselineSaved, ...explicit.filter(item => item.type === 'file').map(item => item.rel)].filter(path => path !== ''))].sort()
     const gitOpenDirs = [...new Set(explicit.filter(item => item.type === 'directory' && item.rel !== '').map(item => item.rel))].sort()
-    const filter = snapshotFilter({ ignored, protected: gitProtected, openDirs: gitOpenDirs, legacyLinks: baselineLinks })
+    const filter = snapshotFilter({ ignored, protected: gitProtected, openDirs: gitOpenDirs })
     const files = new Map<string, SnapshotFile>()
     const exclusions = new Map<string, SnapshotExclusion>()
     try {
@@ -5142,7 +5140,7 @@ export class DotService {
       id = next
       attempt += 1
     }
-    const prior = writerPrior(change.baselineRefs, runs, look.read, root, process.platform, captured.exclusions)
+    const prior = writerPrior(change.baselineRefs, runs, look.read, root)
     if (prior.missing) throw new DotError('dot/invalid', `baseline ${prior.missing} is missing or incomplete`)
     const before = new Map(prior.files.filter(file => scoped(file.path)).map(file => [foldRel(file.path), file]))
     const deleted = [...before.values()]
@@ -5165,7 +5163,7 @@ export class DotService {
     for (const entry of manifest.saved) {
       const prior = before.get(foldRel(entry.path))
       if (!prior) changes.push({ path: entry.path, kind: 'added', sha256: entry.sha256 })
-      else if (!matchesPriorSnapshot(prior, entry, (path, hash) => snapshotPlaceholderHash(root, path, hash))) changes.push({ path: entry.path, kind: 'modified', sha256: entry.sha256 })
+      else if (prior.sha256 !== entry.sha256) changes.push({ path: entry.path, kind: 'modified', sha256: entry.sha256 })
       else protectedDirty.push(entry.path)
     }
     for (const entry of before.values()) {
@@ -5279,10 +5277,7 @@ export class DotService {
       const prior = this.diffPrior(change, verificationId, subject)
       if (prior.missing) return { ok: false, code: 'missing', message: `baseline ${prior.missing} is missing or incomplete` }
       const entry = prior.files.find(file => foldRel(file.path) === foldRel(named.path))
-      if (entry?.legacySymlinkBody) {
-        left = entry.legacySymlinkBody
-        leftNode = 'symlink'
-      } else if (entry) {
+      if (entry) {
         let before: ReturnType<typeof readSnapshotFile>
         try { before = readSnapshotFile(join(artifacts, entry.artifactRef), entry.artifactPath) } catch { before = undefined }
         if (!before) return { ok: false, code: 'missing', message: `baseline ${entry.artifactRef} does not contain ${entry.artifactPath}` }
@@ -5330,9 +5325,8 @@ export class DotService {
     if (cached) return cached
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
     const look = this.subjectLook()
-    const exclusions = look.read(subject.artifactRef)?.exclusions
     const prior = this.legacyDeliveryPrior(change, subject)
-      ?? writerPrior(subject.baselineRefs, runs, look.read, subject.workspaceRoot, process.platform, exclusions)
+      ?? writerPrior(subject.baselineRefs, runs, look.read, subject.workspaceRoot)
     if (this.diffPriors.size >= 8) this.diffPriors.delete(this.diffPriors.keys().next().value!)
     this.diffPriors.set(key, prior)
     return prior
@@ -5347,11 +5341,10 @@ export class DotService {
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
     const contains = scopePathMatcher(subject.writeScope, root)
     const scoped = (file: { path: string }) => contains(file.path)
-    const rebased = writerPrior(subject.baselineRefs, runs, look.read, root, process.platform, manifest.exclusions)
-    const placeholderHash = (path: string, hash: string) => snapshotPlaceholderHash(root, path, hash)
-    if (rebased.missing || !contributionGap(subject, rebased.files.filter(scoped), manifest, process.platform, placeholderHash)) return undefined
-    const legacy = writerPrior(subject.baselineRefs, runs, look.read, undefined, process.platform, manifest.exclusions)
-    if (!legacy.missing && !contributionGap(subject, legacy.files.filter(scoped), manifest, process.platform, placeholderHash)) return legacy
+    const rebased = writerPrior(subject.baselineRefs, runs, look.read, root)
+    if (rebased.missing || !contributionGap(subject, rebased.files.filter(scoped), manifest)) return undefined
+    const legacy = writerPrior(subject.baselineRefs, runs, look.read, undefined)
+    if (!legacy.missing && !contributionGap(subject, legacy.files.filter(scoped), manifest)) return legacy
     return undefined
   }
 
@@ -5424,8 +5417,7 @@ export class DotService {
       read: ref => {
         if (!artifactName(ref) || artifactName(ref) !== ref) return undefined
         try {
-          const manifest = readManifest(join(root, ref))
-          return { root: manifest.root, legacySymlinks: manifest.recordsGitlinks ? undefined : legacyBaselineSymlinks(manifest), saved: manifest.saved, deleted: manifest.deleted, exclusions: manifest.exclusions, gitIgnored: manifest.gitIgnored, gitProtected: manifest.gitProtected, gitOpenDirs: manifest.gitOpenDirs }
+          return readManifest(join(root, ref))
         } catch { return undefined }
       },
       live: (workspaceRoot, scope, filter) => {
@@ -5437,10 +5429,12 @@ export class DotService {
       writeScopeLinkGap: run => {
         try { this.checkWriteScopeLinks(run.workspaceRoot, run.writeScope) } catch (error) { return messageOf(error) }
       },
-      baselineGitlinkGap: (ref, run) => {
+      baselineLinkGap: (ref, run) => {
         if (artifactName(ref.artifactRef) !== ref.artifactRef) return `baseline ${ref.artifactRef} is not a single relative id`
         try {
           const manifest = readManifest(join(root, ref.artifactRef))
+          const symlink = legacyBaselineSymlink(manifest, run.writeScope, ref.workspaceRoot)
+          if (symlink) return `baseline ${ref.artifactRef} recorded symlink ${symlink} in the legacy format; re-run from a fresh baseline`
           const omitted = omittedBaselineGitlink(manifest, run.writeScope, ref.workspaceRoot)
           if (omitted) return `baseline ${ref.artifactRef} omitted gitlink ${omitted}; re-run from a fresh baseline`
           const restored = gitlinkOverBaselineFiles(manifest)
@@ -5454,7 +5448,6 @@ export class DotService {
           return node ? readSnapshotNode(workspaceRoot, path, node) : readSnapshotRegular(workspaceRoot, path)
         } catch { return undefined }
       },
-      placeholderHash: snapshotPlaceholderHash,
     }
   }
 

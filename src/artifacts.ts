@@ -616,7 +616,6 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
   const scopes = run.writeScope.kind === 'workspace-exclusive'
     ? [{ path: run.workspaceRoot, type: 'directory' as const }]
     : run.writeScope.paths
-  let legacySymlinks: ReadonlySet<string> | undefined
   for (const scope of scopes) {
     let absolute: string
     let liveRoot: string
@@ -630,7 +629,6 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
     try {
       live = scanScope(liveRoot, absolute, scope.type, platform, snapshotFilter({
         ignored: manifest.gitIgnored, protected: manifest.gitProtected, openDirs: manifest.gitOpenDirs,
-        legacyLinks: manifest.exclusions?.filter(item => isLinkReason(item.reason)),
       }))
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : 'scope could not be read' }
@@ -643,10 +641,7 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
       const saved = manifest.saved.find(item => sameRel(item.path, rel, platform))
       const node = live.nodes?.get(rel)
       if (!saved) return { ok: false, reason: `omitted ${rel}` }
-      const legacyPlaceholder = !manifest.recordsGitlinks && !saved.node && node?.node === 'symlink'
-        && (legacySymlinks ??= legacyBaselineSymlinks(manifest, platform)).has(foldRel(saved.path, platform))
-        && snapshotPlaceholderHash(liveRoot, rel, snapshotDigest(node.body, 'symlink')) === saved.sha256
-      if (node?.node !== saved.node && !legacyPlaceholder) return { ok: false, reason: `content mismatch ${rel}` }
+      if (node?.node !== saved.node) return { ok: false, reason: `content mismatch ${rel}` }
       const body = node?.body ?? readSnapshotRegular(liveRoot, rel)
       if (!body || snapshotDigest(body, saved.node) !== saved.sha256 || body.byteLength !== saved.bytes) return { ok: false, reason: `content mismatch ${rel}` }
     }
@@ -827,16 +822,14 @@ export interface SnapshotFilter {
   readonly ignored: readonly string[]
   readonly protected: readonly string[]
   readonly openDirs: readonly string[]
-  readonly legacyLinks?: readonly SnapshotExclusion[]
 }
 
 export function snapshotFilter(parts: {
   readonly ignored?: readonly string[]
   readonly protected?: readonly string[]
   readonly openDirs?: readonly string[]
-  readonly legacyLinks?: readonly SnapshotExclusion[]
 }): SnapshotFilter {
-  return { ignored: parts.ignored ?? [], protected: parts.protected ?? [], openDirs: parts.openDirs ?? [], legacyLinks: parts.legacyLinks }
+  return { ignored: parts.ignored ?? [], protected: parts.protected ?? [], openDirs: parts.openDirs ?? [] }
 }
 
 interface ActiveSnapshotFilter {
@@ -939,31 +932,6 @@ export function snapshotRepoPrefix(root: string): string | undefined {
 export function isSnapshotSymlinkPlaceholder(root: string, target: string): boolean {
   const index = readSnapshotGitIndex(root, process.platform)
   return index?.placeholders.has(foldRel(relativePath(index.root, target))) ?? false
-}
-
-export function snapshotPlaceholderHash(root: string, rel: string, symlinkHash: string): string | undefined {
-  try {
-    const body = readSnapshotRegular(root, rel)
-    if (body && snapshotDigest(body, 'symlink') === symlinkHash && isSnapshotSymlinkPlaceholder(root, join(root, rel))) return sha256(body)
-  } catch { /* placeholder is no longer readable */ }
-}
-
-export function legacyBaselineSymlinks(manifest: SnapshotManifest, platform: NodeJS.Platform = process.platform): ReadonlySet<string> {
-  const baseline = manifest.gitBaseline
-  if (!baseline || !manifest.root || manifest.recordsGitlinks || !manifest.saved.some(entry => !entry.node)) return new Set()
-  try {
-    const prefix = snapshotRepoPrefix(manifest.root)
-    if (prefix === undefined) return new Set()
-    const dirty = new Set(baseline.status.split('\0').filter(Boolean).map(row => foldRel(row.slice(3), platform)))
-    const tree = execFileSync('git', [...gitObjectArgs(baseline.commonDir), 'ls-tree', '-r', '-z', '--full-tree', baseline.head], { ...gitOptions, stdio: ['ignore', 'pipe', 'ignore'] })
-    const symlinks = new Set<string>()
-    for (const row of tree.toString().split('\0')) {
-      if (!row.startsWith('120000 blob ')) continue
-      const name = foldRel(row.slice(row.indexOf('\t') + 1), platform)
-      if (name.startsWith(foldRel(prefix, platform)) && !dirty.has(name)) symlinks.add(name.slice(prefix.length))
-    }
-    return symlinks
-  } catch { return new Set() }
 }
 
 export function snapshotGitlinkPaths(root: string): ReadonlySet<string> {
@@ -1153,12 +1121,6 @@ function readLinkBytes(target: string): Buffer | undefined {
   try { return readlinkSync(target, { encoding: 'buffer' }) } catch { return undefined }
 }
 
-function legacyLink(filter: SnapshotFilter | undefined, rel: string, node: SnapshotNodeBody | undefined, platform: NodeJS.Platform): SnapshotExclusion | undefined {
-  if (node?.node !== 'symlink') return undefined
-  const reason = `symlink:${Buffer.from(node.body).toString().replaceAll('\\', '/')}`
-  return filter?.legacyLinks?.some(item => sameRel(item.path, rel, platform) && item.reason === reason) ? { path: rel, reason } : undefined
-}
-
 export function readSnapshotNode(root: string, rel: string, node: SnapshotNode): Uint8Array | undefined {
   const target = join(root, ...rel.split('/'))
   const index = readSnapshotGitIndex(root, process.platform)
@@ -1213,6 +1175,35 @@ export function omittedBaselineGitlink(manifest: SnapshotManifest, scope: WriteS
     return rel
   }
   return undefined
+}
+
+export function legacyBaselineSymlink(manifest: SnapshotManifest, scope: WriteScope, scopeRoot: string): string | undefined {
+  if (manifest.recordsGitlinks || !manifest.root) return undefined
+  const root = physicalPath(manifest.root)
+  const inScope = (rel: string) => {
+    const target = join(root, rel)
+    return scope.kind === 'workspace-exclusive' || scope.paths.some(item => {
+      const absolute = absoluteScopePath(scopeRoot, item.path)
+      return sameRel(absolute, target, process.platform) || (item.type === 'directory' && pathIsInside(absolute, target, process.platform))
+    })
+  }
+  const exclusion = manifest.exclusions?.find(item => isLinkReason(item.reason) && inScope(item.path))
+  if (exclusion) return exclusion.path
+  const files = manifest.saved.filter(entry => !entry.node && inScope(entry.path))
+  if (!files.length) return undefined
+  const prefix = snapshotRepoPrefix(root)
+  if (prefix === undefined) return undefined
+  const key = (rel: string) => foldRel(prefix + rel)
+  const index = readSnapshotGitIndex(root, process.platform)
+  const baseline = manifest.gitBaseline
+  const modes = new Set<string>()
+  if (baseline) {
+    const tree = execFileSync('git', [...gitObjectArgs(baseline.commonDir), 'ls-tree', '-r', '-z', '--full-tree', baseline.head], { ...gitOptions, stdio: ['ignore', 'pipe', 'ignore'] })
+    for (const row of tree.toString().split('\0')) {
+      if (row.startsWith('120000 blob ')) modes.add(foldRel(row.slice(row.indexOf('\t') + 1)))
+    }
+  }
+  return files.find(entry => modes.has(key(entry.path)) || index?.placeholders.has(key(entry.path)))?.path
 }
 
 export function readSnapshotRegular(root: string, rel: string): Buffer | undefined {
@@ -1301,8 +1292,6 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
   const rel = relativePath(root, scope)
   const scopeRel = stat ? rel : index?.gitlinks.get(foldRel(rel, platform))?.path ?? rel
   if (node && 'reason' in node) throw new SnapshotError(`refusing to follow a link at ${scope}`)
-  const legacy = legacyLink(filter, scopeRel, node, platform)
-  if (legacy) return { files: [], exclusions: [legacy] }
   if (node) return { files: [scopeRel], nodes: new Map([[scopeRel, node]]), exclusions: [] }
   if (linked) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   if (type === 'file') {
@@ -1320,8 +1309,6 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
       const link = entry.isSymbolicLink() || linkAt(full, platform)
       const special = scanNode(root, full, index, link, platform, active)
       if (special && 'reason' in special) { exclusions.push(special); continue }
-      const legacy = legacyLink(filter, rel, special, platform)
-      if (legacy) { exclusions.push(legacy); continue }
       if (special && (active.protectedExact.has(foldRel(rel, platform)) || (!ignoredDirName(entry.name, platform) && !ignoredFileName(entry.name, platform) && !ignoredCovers(active, rel, platform)))) {
         files.push(rel)
         nodes.set(rel, special)
@@ -1415,8 +1402,6 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   const rel = relativePath(root, scope)
   const scopeRel = scopeStat ? rel : index?.gitlinks.get(foldRel(rel, platform))?.path ?? rel
   if (node && 'reason' in node) throw new SnapshotError(`refusing to follow a link at ${scope}`)
-  const legacy = legacyLink(filter, scopeRel, node, platform)
-  if (legacy) return { files: [], exclusions: [legacy] }
   if (node) return { files: [scopeRel], nodes: new Map([[scopeRel, node]]), exclusions: [] }
   if (linked) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   if (type === 'file') {
@@ -1435,8 +1420,6 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
       const link = entry.isSymbolicLink() || await linkAtAsync(full, platform)
       const special = await scanNodeAsync(root, full, index, link, entry.isDirectory(), platform, active)
       if (special && 'reason' in special) { exclusions.push(special); continue }
-      const legacy = legacyLink(filter, rel, special, platform)
-      if (legacy) { exclusions.push(legacy); continue }
       if (special && (active.protectedExact.has(foldRel(rel, platform)) || (!ignoredDirName(entry.name, platform) && !ignoredFileName(entry.name, platform) && !ignoredCovers(active, rel, platform)))) {
         files.push(rel)
         nodes.set(rel, special)

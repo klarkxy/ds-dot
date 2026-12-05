@@ -5060,6 +5060,7 @@ export class DotService {
     const look = this.subjectLook()
     for (const run of runs) {
       if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
+      this.checkWriteScopeLinks(run.workspaceRoot, run.writeScope)
       for (const ref of run.baselineRefs) {
         const gap = look.baselineGitlinkGap?.(ref, run)
         if (gap) throw new DotError('dot/invalid', gap)
@@ -5424,6 +5425,9 @@ export class DotService {
       },
       boundaries: (workspaceRoot, scope, filter) => {
         try { return [...scan(workspaceRoot, scope, filter).exclusions] } catch { return undefined }
+      },
+      writeScopeLinkGap: run => {
+        try { this.checkWriteScopeLinks(run.workspaceRoot, run.writeScope) } catch (error) { return messageOf(error) }
       },
       baselineGitlinkGap: (ref, run) => {
         if (artifactName(ref.artifactRef) !== ref.artifactRef) return `baseline ${ref.artifactRef} is not a single relative id`

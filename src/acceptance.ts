@@ -99,6 +99,7 @@ export interface SubjectLook {
   /** Relative paths in the workspace now. Undefined means the tree could not be read. */
   live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | undefined
   body(workspaceRoot: string, path: string, node?: SnapshotNode): Uint8Array | undefined
+  writeScopeLinkGap?(run: RunRecord): string | undefined
   baselineGitlinkGap?(baseline: BaselineRef, run: RunRecord): string | undefined
   /** Scan-time exclusions currently in the workspace. Undefined means the tree could not be read. */
   boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | undefined
@@ -433,6 +434,11 @@ export function subjectMaterial(
   const manifest = look.read(subject.artifactRef)
   if (!manifest) return `delivery snapshot ${subject.artifactRef} is missing or incomplete`
   if (!samePhysicalPath(manifest.root, subject.workspaceRoot, platform)) return `delivery snapshot root is not ${subject.workspaceRoot}`
+  for (const run of runs) {
+    if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
+    const gap = look.writeScopeLinkGap?.(run)
+    if (gap) return gap
+  }
   const scoped = scopePathMatcher(subject.writeScope, subject.workspaceRoot, platform)
   if (subject.writeScope && scopeKey(subject.writeScope, subject.workspaceRoot, platform) !== scopeKey(deliveryScope(runs), subject.workspaceRoot, platform)) return 'delivery scope does not match the writer runs'
   if (manifest.saved.some(entry => !scoped(entry.path)) || manifest.deleted.some(name => !scoped(name))) return 'snapshot contains a path outside the delivery scope'

@@ -6738,6 +6738,34 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.each(process.platform === 'win32' ? ['placeholder'] : ['native', 'placeholder'])('refuses closeout when a file-scoped path becomes a %s symlink', async kind => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-file-scope-becomes-symlink-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      await runGit(['config', 'core.symlinks', 'false'], repo)
+      const blob = await runGit(['hash-object', '-w', '--stdin'], repo, { input: Buffer.from('a.ts') })
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit the file', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      const dispatched = await h.service.manageTask({
+        action: 'dispatch', task_id: id, instruction: 'edit', access: 'write',
+        paths: JSON.stringify([{ path: 'alias.ts', type: 'file' }]),
+      })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      if (kind === 'native') symlinkSync('a.ts', join(repo, 'alias.ts'))
+      else {
+        writeFileSync(join(repo, 'alias.ts'), 'a.ts')
+        await runGit(['update-index', '--add', '--cacheinfo', `120000,${blob},alias.ts`], repo)
+      }
+      await h.service.manageTask({ action: 'finish', task_id: id, run_id: runId })
+      const change = h.store.work.change(id)!
+      await expect(h.service.manageTask({
+        action: 'closeout', task_id: id, expected_input_ref: change.currentInputRef, expected_input_revision: change.currentRevision,
+        checks: [{ requirementRef: 'goal', applicability: 'applicable', verdict: 'pass', evidenceRefs: [`run:${runId}`] }],
+      })).rejects.toThrow(/scope the link's parent directory instead/)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('finishes an unrelated edit when a gitlink removal was staged before the baseline', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-baseline-staged-gitlink-removal-')
     const h = setup(undefined, undefined, home, { git: runGit })

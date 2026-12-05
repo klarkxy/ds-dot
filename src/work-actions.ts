@@ -2,6 +2,7 @@
  * Pure argument parsers, workspace occupant helpers, and projection adapters
  * for WorkBook (`Change` / `Run` / `Verification`), extracted from `service.ts`.
  */
+import { normalize } from 'node:path'
 import { detectWorkspaceRoot } from './git-root.ts'
 import type { WorkIdleItem } from './idle-check.ts'
 import type { WorkLedgerItem } from './ledger.ts'
@@ -9,6 +10,7 @@ import { DotError } from './service.ts'
 import {
   absoluteScopePath,
   canonicalPath,
+  samePhysicalPath,
   workspaceIdentity,
   type Constraint,
   type Occupant,
@@ -184,14 +186,19 @@ export function plannedOccupant(cwd: string, scope: WriteScope, hint?: RootHint)
 }
 
 export function samePathList(run: RunRecord, paths: readonly { path: string; type: 'file' | 'directory' }[]): boolean {
-  if (run.writeScope.kind !== 'paths') return false
+  if (run.writeScope.kind !== 'paths' || run.writeScope.paths.length !== paths.length) return false
   const root = run.workspaceRoot || run.cwd
-  const fold = (item: { path: string; type: string }) => {
-    try { return `${item.type}:${canonicalPath(absoluteScopePath(root, item.path))}` } catch { return `${item.type}:${item.path}` }
+  const remaining = [...paths]
+  for (const item of run.writeScope.paths) {
+    const match = remaining.findIndex(candidate => {
+      if (item.type !== candidate.type) return false
+      try { return samePhysicalPath(normalize(absoluteScopePath(root, item.path)), normalize(absoluteScopePath(root, candidate.path))) }
+      catch { return item.path === candidate.path }
+    })
+    if (match === -1) return false
+    remaining.splice(match, 1)
   }
-  const left = run.writeScope.paths.map(fold).sort()
-  const right = paths.map(fold).sort()
-  return left.length === right.length && left.every((item, index) => item === right[index])
+  return true
 }
 
 export function pathScope(value: unknown): { path: string; type: 'file' | 'directory' }[] | undefined {

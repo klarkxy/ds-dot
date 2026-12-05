@@ -1,12 +1,25 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { captureScope, readSnapshot, saveLocalSnapshot as saveSnapshot, sha256 } from './artifacts.ts'
-import { subjectKey, type DeliverySubject, type SubjectLook } from './acceptance.ts'
+import { rebaseSnapshotPath, subjectKey, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import { WorkBook, type WorkPersist } from './work.ts'
 
 const evidence = { queueCleared: true, agentIdle: true, jobsSettled: true }
+
+it('rebases a missing baseline file from an aliased checkout to its physical subdirectory', () => {
+  const base = mkdtempSync(join(tmpdir(), 'dot-subject-rebase-'))
+  try {
+    const checkout = join(base, 'Checkout')
+    const subdir = join(checkout, 'Src')
+    const alias = join(base, 'Alias')
+    mkdirSync(subdir, { recursive: true })
+    symlinkSync(checkout, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(rebaseSnapshotPath('Src/removal.ts', alias, subdir)).toBe('removal.ts')
+    expect(rebaseSnapshotPath('SrcSibling/removal.ts', alias, subdir)).toBeUndefined()
+  } finally { rmSync(base, { recursive: true, force: true }) }
+})
 const pass = [{ requirementRef: 'r1', applicability: 'applicable' as const, verdict: 'pass' as const, evidenceRefs: ['run:run-1'] }]
 
 function bind(dir: string): SubjectLook {

@@ -8,11 +8,11 @@ import { execFile, spawn } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { lstat, realpath } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
-import path, { isAbsolute, join, relative, resolve } from 'node:path'
+import path, { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { ignoredDirName, ignoredFileName, readSnapshotNode, readSnapshotRegular, snapshotDigest, type SnapshotNode } from './artifacts.ts'
-import { canonicalPath } from './work.ts'
+import { physicalPath, relativePhysicalPath } from './work.ts'
 
 export const TASK_WORKTREES_DIR = 'worktrees'
 export const TASK_BRANCH_PREFIX = 'dot/task-'
@@ -158,10 +158,9 @@ export async function createTaskWorktree(input: { readonly dir: string; readonly
       throw failure
     }
     // git reports forward slashes, expanded 8.3 names and resolved symlinks,
-    // so compute the in-repo subdir with path.relative on real paths instead
-    // of slicing the repoRoot prefix off the raw string.
-    const inside = relative(realpathSync.native(repoRoot), dir)
-    if (inside === '..' || inside.startsWith(`..${path.sep}`) || isAbsolute(inside)) {
+    // so compute the in-repo subdir using physical path containment.
+    const inside = relativePhysicalPath(repoRoot, dir)
+    if (inside === undefined) {
       await removeTaskWorktree({ repoRoot, worktree, branch, baseSha }, git).catch(() => undefined)
       throw new GitWorktreeError(`${input.dir} resolves outside ${repoRoot}`)
     }
@@ -507,20 +506,21 @@ export async function removeSettledTaskWorktree(input: {
     const slug = branch.slice(TASK_BRANCH_PREFIX.length)
     if (!/^[\da-f]{6}$/.test(slug)) return false
     const expected = join(resolve(input.homeDir), TASK_WORKTREES_DIR, slug)
-    if (canonicalPath(input.worktree) !== canonicalPath(expected)) return false
-    if (!(await lstat(input.worktree)).isDirectory()) return false
-    const worktree = await realpath(input.worktree)
-    if (canonicalPath(worktree) !== canonicalPath(join(await realpath(input.homeDir), TASK_WORKTREES_DIR, slug))) return false
-    if (canonicalPath(worktree) === canonicalPath(await realpath(repoRoot))) return false
+    if (!(await lstat(expected)).isDirectory()) return false
+    const worktree = physicalPath(input.worktree)
+    if (worktree !== physicalPath(expected) || worktree !== join(physicalPath(input.homeDir), TASK_WORKTREES_DIR, slug)) return false
+    if (worktree === physicalPath(repoRoot)) return false
     const registered = (await git(['worktree', 'list', '--porcelain', '-z'], repoRoot, { raw: true })).split('\0\0')
     const ref = `refs/heads/${branch}`
     const matching = registered.map(row => row.split('\0')).filter(row =>
-      row[0]?.startsWith('worktree ') && canonicalPath(row[0].slice(9)) === canonicalPath(worktree))
+      row[0]?.startsWith('worktree ') && (() => {
+        try { return physicalPath(row[0].slice(9)) === worktree } catch { return false }
+      })())
     if (matching.length !== 1) return false
     const [entry] = matching
     if (!entry!.includes(`branch ${ref}`) || !entry!.includes(`HEAD ${commitSha}`) || entry!.some(field => /^(locked|prunable)( |$)/.test(field))) return false
     const commonDir = ['rev-parse', '--path-format=absolute', '--git-common-dir']
-    if (canonicalPath(await realpath(await git(commonDir, repoRoot))) !== canonicalPath(await realpath(await git(commonDir, worktree)))) return false
+    if (physicalPath(await git(commonDir, repoRoot)) !== physicalPath(await git(commonDir, worktree))) return false
     if (mergedInto !== undefined) {
       await git(['merge-base', '--is-ancestor', commitSha, `refs/heads/${mergedInto}`], repoRoot)
     } else if (await git(['for-each-ref', '--format=%(refname)', deliveryRef(branch)], repoRoot) !== '') return false
@@ -568,14 +568,10 @@ export async function removeTaskWorktree(input: { readonly repoRoot: string; rea
 
 /** The `<homeDir>/worktrees` row this cwd belongs to, or undefined. */
 export function taskWorktreeRoot(cwd: string, homeDir: string, platform: NodeJS.Platform = process.platform): string | undefined {
-  // Stored cwds are canonicalized like WorkBook paths (case-folded on win32
-  // only), so compare through canonicalPath — a `C:` vs `c:` mismatch must not
-  // silently miss rows, and Linux/macOS stay case-sensitive.
   const api = platform === 'win32' ? path.win32 : path.posix
   const root = api.join(api.resolve(homeDir), TASK_WORKTREES_DIR)
-  const inside = api.relative(canonicalPath(root, platform), canonicalPath(cwd, platform))
-  if (inside === '' || inside === '..' || inside.startsWith(`..${api.sep}`) || api.isAbsolute(inside)) return undefined
-  const first = inside.split(api.sep)[0]
+  const inside = relativePhysicalPath(root, cwd, platform)
+  const first = inside?.split('/')[0]
   return first ? api.join(root, first) : undefined
 }
 

@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { sha256 } from './artifacts.ts'
 import {
   TASK_BRANCH_PREFIX, TASK_WORKTREES_DIR, commitAll, commitDelivery, createTaskWorktree, GitWorktreeError, hasCommitsBeyond, listTaskWorktrees,
-  mergeInto, removeCleanDeliveryWorktree, removeTaskWorktree, runGit, sanitizeRemoteDisplay, taskWorktreeRoot, type GitRunner,
+  mergeInto, removeCleanDeliveryWorktree, removeSettledTaskWorktree, removeTaskWorktree, runGit, sanitizeRemoteDisplay, taskWorktreeRoot, type GitRunner,
 } from './git-worktree.ts'
 
 let gitAvailable = true
@@ -28,6 +28,23 @@ function makeRepo(): { repo: string; home: string; cleanup: () => void } {
 }
 
 describe.skipIf(!gitAvailable)('git worktrees (real git)', { timeout: 30_000 }, () => {
+  it('proves ownership of a settled worktree through a directory alias', async () => {
+    const { repo, home, cleanup } = makeRepo()
+    try {
+      const { branch, worktree, baseSha } = await createTaskWorktree({ dir: repo, homeDir: home })
+      const alias = join(home, 'Worktree Alias')
+      const type = process.platform === 'win32' ? 'junction' : 'dir'
+      symlinkSync(realpathSync.native(worktree), alias, type)
+      expect(taskWorktreeRoot(join(alias, 'sub'), home)).toBe(worktree)
+      const input = { repoRoot: repo, homeDir: home, branch, commitSha: baseSha, mergedInto: 'main' }
+      const other = join(home, branch.slice(TASK_BRANCH_PREFIX.length))
+      mkdirSync(other)
+      expect(await removeSettledTaskWorktree({ ...input, worktree: other }, runGit, () => true)).toBe(false)
+      expect(await removeSettledTaskWorktree({ ...input, worktree: alias }, runGit, () => true)).toBe(true)
+      expect(existsSync(worktree)).toBe(false)
+    } finally { cleanup() }
+  })
+
   it('checks for hidden files without buffering a large tracked-file listing', async () => {
     const { repo, cleanup } = makeRepo()
     try {

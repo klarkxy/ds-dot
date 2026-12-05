@@ -12,7 +12,7 @@ import { link, lstat as lstatAsync, mkdir, open, readdir as readdirAsync, readli
 import path, { basename, dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { credentialLikePath } from './approval-risk.ts'
-import { absoluteScopePath, canonicalPath, scopeWrites, type WriteScope } from './work.ts'
+import { absoluteScopePath, canonicalPath, isSameOrChildPath, onDiskPath, physicalPath, samePhysicalPath, scopeWrites, type WriteScope } from './work.ts'
 
 /** Maximum single-file size admitted into a snapshot (64 MiB). */
 export const SNAPSHOT_MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -609,22 +609,22 @@ export function readSnapshot(dir: string): { readonly manifest: SnapshotManifest
 export function baselineCaptures(run: { readonly cwd: string; readonly workspaceRoot: string; readonly writeScope: WriteScope }, manifest: SnapshotManifest, platform: NodeJS.Platform = process.platform): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
   if (!scopeWrites(run.writeScope)) return { ok: true }
   if (!manifest.root) return { ok: false, reason: 'snapshot has no captured root' }
-  const expected = canonicalPath(run.workspaceRoot, platform)
-  if (canonicalPath(manifest.root, platform) !== expected) return { ok: false, reason: `snapshot root ${manifest.root} is not ${run.workspaceRoot}` }
+  if (!samePhysicalPath(manifest.root, run.workspaceRoot, platform)) return { ok: false, reason: `snapshot root ${manifest.root} is not ${run.workspaceRoot}` }
   const scopes = run.writeScope.kind === 'workspace-exclusive'
     ? [{ path: run.workspaceRoot, type: 'directory' as const }]
     : run.writeScope.paths
   for (const scope of scopes) {
     let absolute: string
+    let liveRoot: string
     try {
-      absolute = absoluteScope(run.workspaceRoot, scope.path, platform)
+      liveRoot = platform === process.platform && existsSync(manifest.root) ? physicalPath(manifest.root) : manifest.root
+      absolute = snapshotScopeTarget(run.workspaceRoot, scope.path, platform, liveRoot, scope.type === 'file')
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : 'scope could not be resolved' }
     }
-    if (!pathIsInside(expected, canonicalPath(absolute, platform), platform)) return { ok: false, reason: `scope ${scope.path} is outside ${run.workspaceRoot}` }
     let live: ScopeScan
     try {
-      live = scanScope(manifest.root, absolute, scope.type, platform, snapshotFilter({
+      live = scanScope(liveRoot, absolute, scope.type, platform, snapshotFilter({
         ignored: manifest.gitIgnored, protected: manifest.gitProtected, openDirs: manifest.gitOpenDirs,
         legacyLinks: manifest.exclusions?.filter(item => isLinkReason(item.reason)),
       }))
@@ -635,10 +635,10 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
       if (manifest.deleted.some(item => sameRel(item, rel, platform))) return { ok: false, reason: `deleted path still exists: ${rel}` }
       const saved = manifest.saved.find(item => sameRel(item.path, rel, platform))
       const node = live.nodes?.get(rel)
-      if (!saved && platform === process.platform && node?.node === 'gitlink' && unchangedLegacyGitlink(manifest, manifest.root, rel)) continue
+      if (!saved && platform === process.platform && node?.node === 'gitlink' && unchangedLegacyGitlink(manifest, liveRoot, rel)) continue
       if (!saved) return { ok: false, reason: `omitted ${rel}` }
       if (node?.node !== saved.node) return { ok: false, reason: `content mismatch ${rel}` }
-      const body = node?.body ?? readSnapshotRegular(manifest.root, rel)
+      const body = node?.body ?? readSnapshotRegular(liveRoot, rel)
       if (!body || snapshotDigest(body, saved.node) !== saved.sha256 || body.byteLength !== saved.bytes) return { ok: false, reason: `content mismatch ${rel}` }
     }
     if (live.files.length === 0) {
@@ -646,7 +646,7 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
         ...manifest.saved.map(item => item.path),
         ...manifest.deleted,
         ...(manifest.exclusions ?? []).map(item => item.path),
-      ].some(item => scopeMentions(absolute, manifest.root, item, platform))
+      ].some(item => scopeMentions(absolute, liveRoot, item, platform))
       if (!noted && !manifest.empty) return { ok: false, reason: `empty scope ${scope.path} has no capture evidence` }
     }
   }
@@ -737,7 +737,7 @@ function isLink(target: string, platform: NodeJS.Platform = process.platform): b
   const stat = lstatSync(target)
   if (stat.isSymbolicLink()) return true
   try {
-    return leafDiffers(target, realpathSync.native(target), realpathSync.native(dirname(target)), platform)
+    return leafDiffers(target, physicalPath(target), physicalPath(dirname(target)), platform)
   } catch {
     return true
   }
@@ -1041,8 +1041,9 @@ export function unchangedLegacyGitlink(manifest: SnapshotManifest, root: string,
       { ...gitOptions, cwd: index.root, stdio: ['ignore', 'pipe', 'ignore'] }).toString()
     if (foldRel(flags) !== foldRel(`S ${indexPath}\0`)) return false
   }
-  const fromBaseline = relativePath(manifest.root, target)
-  if (!pathIsInside(manifest.root, target, process.platform) || manifest.saved.some(file => foldRel(file.path) === foldRel(fromBaseline))
+  const baselineRoot = physicalPath(manifest.root)
+  const fromBaseline = relativePath(baselineRoot, physicalTarget)
+  if (!pathIsInside(baselineRoot, physicalTarget, process.platform) || manifest.saved.some(file => foldRel(file.path) === foldRel(fromBaseline))
     || manifest.deleted.some(file => foldRel(file) === foldRel(fromBaseline))) return false
   const commonDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\r?\n$/, '')
   if (canonicalPath(realpathSync.native(commonDir)) !== canonicalPath(realpathSync.native(baseline.commonDir))) return false
@@ -1075,6 +1076,41 @@ function appendAbsentGitlinks(root: string, scope: string, index: SnapshotGitInd
   }
 }
 
+/** Rebase at an alias of the workspace root, not at a link below it. */
+export function snapshotScopeTarget(root: string, scope: string, platform: NodeJS.Platform = process.platform, outputRoot = root, allowSymlinkLeaf = false): string {
+  const absolute = absoluteScopePath(root, scope, platform)
+  const api = platform === 'win32' ? path.win32 : path.posix
+  if (platform !== process.platform) {
+    if (isSameOrChildPath(root, absolute, platform)) return absolute
+    throw new SnapshotError(`scope ${scope} is outside ${root}`)
+  }
+  let cursor = api.resolve(absolute)
+  let boundary: string | undefined
+  for (;;) {
+    if (samePhysicalPath(root, cursor, platform)) {
+      boundary = cursor
+      if (canonicalPath(root, platform) === canonicalPath(cursor, platform)) break
+    }
+    const parent = api.dirname(cursor)
+    if (cursor === parent) break
+    cursor = parent
+  }
+  if (boundary === undefined) throw new SnapshotError(`scope ${scope} is outside ${root}`)
+  cursor = api.resolve(absolute)
+  const leaf = cursor
+  const parts: string[] = []
+  while (cursor !== boundary) {
+    const parent = api.dirname(cursor)
+    const spelling = platform === 'win32' ? onDiskPath(cursor, platform) : cursor
+    if (lstatSync(spelling, { throwIfNoEntry: false }) && linkAt(spelling, platform)
+      && !(allowSymlinkLeaf && cursor === leaf && readSnapshotNode(api.dirname(spelling), api.basename(spelling), 'symlink'))) {
+      throw new SnapshotError(`refusing to follow a link at ${cursor}`)
+    }
+    parts.unshift(api.basename(spelling))
+    cursor = parent
+  }
+  return api.join(outputRoot, ...parts)
+}
 /**
  * Walk one explicit scope and name live files plus top-level exclusions.
  * Does not read file bodies. Child dependency/VCS trees and external links
@@ -1279,10 +1315,6 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   await walk(scope)
   appendAbsentGitlinks(root, scope, index, platform, active, files, nodes)
   return { files, ...(nodes.size ? { nodes } : {}), exclusions, gitIgnored: source.ignored, gitProtected: source.protected, gitOpenDirs: source.openDirs }
-}
-
-function absoluteScope(root: string, scope: string, platform: NodeJS.Platform): string {
-  return absoluteScopePath(root, scope, platform)
 }
 
 function pathIsInside(parent: string, child: string, platform: NodeJS.Platform): boolean {

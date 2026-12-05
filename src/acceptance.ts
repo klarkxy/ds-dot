@@ -99,7 +99,7 @@ export interface SubjectLook {
   /** Current workspace paths, an index read error, or undefined for other read failures. */
   live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | SnapshotGitIndexError | undefined
   body(workspaceRoot: string, path: string, node: SnapshotNode | undefined, filter: SnapshotFilter): Uint8Array | undefined
-  writeScopeLinkGap?(workspaceRoot: string, scope: WriteScope): string | undefined
+  writeScopeLinkGap?(workspaceRoot: string, scope: WriteScope, approvedSymlinks: ReadonlySet<string>): string | undefined
   baselineLinkGap?(baseline: BaselineRef, run: RunRecord): string | undefined
   /** Current scan exclusions, an index read error, or undefined for other read failures. */
   boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | SnapshotGitIndexError | undefined
@@ -473,7 +473,8 @@ export function subjectMaterial(
       if (gap) return gap
     }
   }
-  const scopeLinkGap = look.writeScopeLinkGap?.(subject.workspaceRoot, deliveryScope(runs))
+  const scopeLinkGap = look.writeScopeLinkGap?.(subject.workspaceRoot, deliveryScope(runs),
+    new Set(manifest.saved.filter(entry => entry.node === 'symlink').map(entry => foldRel(entry.path, platform))))
   if (scopeLinkGap) return scopeLinkGap
   const scoped = scopePathMatcher(subject.writeScope, subject.workspaceRoot, platform)
   if (manifest.saved.some(entry => !scoped(entry.path)) || manifest.deleted.some(name => !scoped(name))) return 'snapshot contains a path outside the delivery scope'

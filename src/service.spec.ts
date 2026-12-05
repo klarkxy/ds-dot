@@ -6314,6 +6314,32 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.each([false, true])('refuses a same-byte placeholder substituted after approval (explicit file scope: %s)', async explicitFile => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-approved-placeholder-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      await runGit(['config', 'core.symlinks', 'false'], repo)
+      mkdirSync(join(repo, 'src'))
+      writeFileSync(join(repo, 'src', 'alias.ts'), 'base')
+      writeFileSync(join(repo, 'src', 'other.ts'), 'target')
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      const dirScope = [{ path: 'src', type: 'directory' }]
+      if (explicitFile) {
+        const first = await h.service.manageTask({
+          action: 'dispatch', task_id: id, instruction: 'edit', access: 'write', paths: dirScope,
+        })
+        await h.service.manageTask({ action: 'finish', task_id: id, run_id: /started (run-\d+)/.exec(first)![1]! })
+      }
+      const paths = JSON.stringify(explicitFile ? [{ path: 'src/alias.ts', type: 'file' }] : dirScope)
+      await expect(finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'src', 'alias.ts'), 'other.ts'), paths, cwd => {
+        const blob = execFileSync('git', ['hash-object', '-w', 'src/alias.ts'], { cwd }).toString().trim()
+        execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blob},src/alias.ts`], { cwd })
+      })).rejects.toThrow(explicitFile ? /scope the link's parent directory instead/ : /workspace changed since the delivery snapshot: src\/alias\.ts/)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('surfaces index repair guidance when accepting an approved workspace-exclusive delivery', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-approved-index-')
     const h = setup(undefined, undefined, home, { git: runGit })

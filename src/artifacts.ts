@@ -1008,7 +1008,11 @@ function readSnapshotGitIndex(root: string, platform: NodeJS.Platform): Snapshot
 }
 
 export function isSnapshotSymlinkPlaceholder(root: string, target: string): boolean {
-  return readSnapshotGitIndex(root, process.platform)?.placeholders.has(foldRel(relativePath(root, target))) ?? false
+  return snapshotSymlinkPlaceholderPaths(root)?.has(foldRel(relativePath(root, target))) ?? false
+}
+
+export function snapshotSymlinkPlaceholderPaths(root: string): ReadonlySet<string> | undefined {
+  return readSnapshotGitIndex(root, process.platform)?.placeholders
 }
 
 export function snapshotGitlinkPaths(root: string): ReadonlySet<string> {

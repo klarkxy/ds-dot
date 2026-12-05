@@ -164,6 +164,23 @@ it.skipIf(!gitAvailable)('scans a nonempty plain directory replacing an indexed 
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
+it.skipIf(!gitAvailable)('retains the indexed gitlink when an uninitialized directory contains only ignored files', async () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const oid = git('rev-parse', 'HEAD')
+    git('update-index', '--add', '--cacheinfo', `160000,${oid},module`)
+    writeFileSync(join(root, '.git', 'info', 'exclude'), '*.log\n')
+    mkdirSync(join(root, 'module', 'nested'), { recursive: true })
+    writeFileSync(join(root, 'module', 'nested', 'noise.log'), 'ignored')
+    for (const scan of [scanScope(root, root, 'directory'), await scanScopeAsync(root, root, 'directory')]) {
+      expect(scan.files).toEqual(['module'])
+      expect(scan.nodes?.get('module')).toEqual({ node: 'gitlink', body: Buffer.from(oid) })
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
 it.skipIf(!gitAvailable).each(['unborn', 'outer prefix'])('keeps the index gitlink when checkout rev-parse reports %s', async mode => {
   const root = initGitRepo()
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()

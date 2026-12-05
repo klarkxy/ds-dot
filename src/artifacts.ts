@@ -838,7 +838,7 @@ export function snapshotFilter(parts: {
 }
 
 interface ActiveSnapshotFilter {
-  readonly ignored: ReadonlySet<string>
+  readonly ignored: Set<string>
   readonly openDirs: ReadonlySet<string>
   readonly openBranches: ReadonlySet<string>
   readonly protectedExact: ReadonlySet<string>
@@ -988,8 +988,73 @@ function scopeParentClear(root: string, target: string, index: SnapshotGitIndex 
   return true
 }
 
-function gitlinkBody(target: string, indexOid: string): Buffer | undefined {
-  if (!existsSync(join(target, '.git'))) return readdirSync(target).length === 0 ? Buffer.from(indexOid) : undefined
+function gitlinkLeafPaths(root: string, dir: string, platform: NodeJS.Platform, active: ActiveSnapshotFilter): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const target = join(dir, entry.name)
+    const rel = relativePath(root, target)
+    if (!gitlinkCandidate(entry, rel, platform, active)) return []
+    return entry.isDirectory() && !linkAt(target, platform) ? gitlinkLeafPaths(root, target, platform, active) : [rel]
+  })
+}
+
+async function gitlinkLeafPathsAsync(root: string, dir: string, platform: NodeJS.Platform, active: ActiveSnapshotFilter): Promise<string[]> {
+  const files: string[] = []
+  for (const entry of await readdirAsync(dir, { withFileTypes: true })) {
+    const target = join(dir, entry.name)
+    const rel = relativePath(root, target)
+    if (!gitlinkCandidate(entry, rel, platform, active)) continue
+    if (entry.isDirectory() && !await linkAtAsync(target, platform)) {
+      for (const file of await gitlinkLeafPathsAsync(root, target, platform, active)) files.push(file)
+    } else files.push(rel)
+  }
+  return files
+}
+
+function gitlinkCandidate(entry: { name: string; isDirectory(): boolean; isFile(): boolean; isSymbolicLink(): boolean }, rel: string, platform: NodeJS.Platform, active: ActiveSnapshotFilter): boolean {
+  const key = foldRel(rel, platform)
+  if (entry.isDirectory()) return active.protectedBranches.has(key) || (!ignoredDirName(entry.name, platform) && (active.openBranches.has(key) || !ignoredCovers(active, rel, platform)))
+  return (entry.isFile() || entry.isSymbolicLink()) && (active.protectedExact.has(key) || (!ignoredFileName(entry.name, platform) && !ignoredCovers(active, rel, platform)))
+}
+
+const checkIgnoreArgs = ['check-ignore', '--no-index', '--stdin', '-z']
+
+function gitlinkHasContent(paths: string[], ignored: Buffer, active: ActiveSnapshotFilter, platform: NodeJS.Platform): boolean {
+  const excluded = new Set(ignored.toString().split('\0').map(rel => foldRel(rel, platform)))
+  for (const rel of excluded) if (rel) active.ignored.add(rel)
+  return paths.some(rel => {
+    const key = foldRel(rel, platform)
+    return active.protectedExact.has(key) || !excluded.has(key)
+  })
+}
+
+function plainGitlinkDirectory(root: string, target: string, platform: NodeJS.Platform, active: ActiveSnapshotFilter): boolean {
+  const paths = gitlinkLeafPaths(root, target, platform, active)
+  if (!paths.length) return false
+  try {
+    const ignored = execFileSync('git', checkIgnoreArgs, { ...gitOptions, cwd: root, input: Buffer.from(paths.join('\0') + '\0'), stdio: ['pipe', 'pipe', 'ignore'] })
+    return gitlinkHasContent(paths, ignored, active, platform)
+  } catch (error) {
+    if ((error as { status?: number }).status === 1) return true
+    throw error
+  }
+}
+
+async function plainGitlinkDirectoryAsync(root: string, target: string, platform: NodeJS.Platform, active: ActiveSnapshotFilter): Promise<boolean> {
+  const paths = await gitlinkLeafPathsAsync(root, target, platform, active)
+  if (!paths.length) return false
+  const ignored = await new Promise<Buffer>((resolvePromise, reject) => {
+    const child = execFile('git', checkIgnoreArgs, { ...gitOptions, cwd: root }, (error, stdout) => {
+      if (error && error.code !== 1) reject(error)
+      else resolvePromise(stdout)
+    })
+    child.stdin?.on('error', reject)
+    child.stdin?.end(paths.join('\0') + '\0')
+  })
+  return gitlinkHasContent(paths, ignored, active, platform)
+}
+
+function gitlinkBody(root: string, target: string, indexOid: string, platform: NodeJS.Platform, active: ActiveSnapshotFilter): Buffer | undefined {
+  if (!existsSync(join(target, '.git'))) return plainGitlinkDirectory(root, target, platform, active) ? undefined : Buffer.from(indexOid)
   const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', ...args], { ...gitOptions, cwd: target, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()
   try {
     if (git('rev-parse', '--show-prefix') === '') {
@@ -1000,9 +1065,9 @@ function gitlinkBody(target: string, indexOid: string): Buffer | undefined {
   return Buffer.from(indexOid)
 }
 
-async function gitlinkBodyAsync(target: string, indexOid: string): Promise<Buffer | undefined> {
+async function gitlinkBodyAsync(root: string, target: string, indexOid: string, platform: NodeJS.Platform, active: ActiveSnapshotFilter): Promise<Buffer | undefined> {
   try { await lstatAsync(join(target, '.git')) } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return (await readdirAsync(target)).length === 0 ? Buffer.from(indexOid) : undefined
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return await plainGitlinkDirectoryAsync(root, target, platform, active) ? undefined : Buffer.from(indexOid)
     throw error
   }
   const git = async (...args: string[]) => (await gitExec('git', ['--no-replace-objects', ...args], { ...gitOptions, cwd: target })).stdout.toString().trim()
@@ -1015,7 +1080,7 @@ async function gitlinkBodyAsync(target: string, indexOid: string): Promise<Buffe
   return Buffer.from(indexOid)
 }
 
-function scanNode(root: string, target: string, index: SnapshotGitIndex | undefined, linked: boolean, platform: NodeJS.Platform): SnapshotNodeBody | SnapshotExclusion | undefined {
+function scanNode(root: string, target: string, index: SnapshotGitIndex | undefined, linked: boolean, platform: NodeJS.Platform, active?: ActiveSnapshotFilter): SnapshotNodeBody | SnapshotExclusion | undefined {
   const rel = relativePath(root, target)
   const key = foldRel(rel, platform)
   const conflict = index?.conflicts.get(key)
@@ -1024,21 +1089,21 @@ function scanNode(root: string, target: string, index: SnapshotGitIndex | undefi
   if (oid) {
     const stat = lstatSync(target, { throwIfNoEntry: false })
     if (!stat || (stat.isDirectory() && !linked)) {
-      const body = stat ? gitlinkBody(target, oid) : Buffer.from(oid)
+      const body = stat ? gitlinkBody(root, target, oid, platform, active ?? activeSnapshotFilter(snapshotFilter({ ignored: gitIgnoredPaths(root) }), platform)) : Buffer.from(oid)
       if (body) return { node: 'gitlink', body }
     }
   }
   return scanLink(root, target, index, linked, platform, rel, key)
 }
 
-async function scanNodeAsync(root: string, target: string, index: SnapshotGitIndex | undefined, linked: boolean, directory: boolean | undefined, platform: NodeJS.Platform): Promise<SnapshotNodeBody | SnapshotExclusion | undefined> {
+async function scanNodeAsync(root: string, target: string, index: SnapshotGitIndex | undefined, linked: boolean, directory: boolean | undefined, platform: NodeJS.Platform, active: ActiveSnapshotFilter): Promise<SnapshotNodeBody | SnapshotExclusion | undefined> {
   const rel = relativePath(root, target)
   const key = foldRel(rel, platform)
   const conflict = index?.conflicts.get(key)
   if (conflict) return { path: rel, reason: `unmerged ${conflict}` }
   const oid = index?.gitlinks.get(key)?.oid
   if (oid && !linked && directory !== false) {
-    const body = directory ? await gitlinkBodyAsync(target, oid) : Buffer.from(oid)
+    const body = directory ? await gitlinkBodyAsync(root, target, oid, platform, active) : Buffer.from(oid)
     if (body) return { node: 'gitlink', body }
   }
   return scanLink(root, target, index, linked, platform, rel, key)
@@ -1203,7 +1268,9 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
   if (!scopeParentClear(root, scope, index, platform)) throw new SnapshotError(`refusing to cross a link or gitlink at ${scope}`)
   const stat = lstatSync(scope, { throwIfNoEntry: false })
   const linked = !!stat && isLink(scope, platform)
-  const node = scanNode(root, scope, index, linked, platform)
+  const source = filter ?? snapshotFilter({ ignored: type === 'directory' || stat?.isDirectory() ? gitIgnoredPaths(root) : [] })
+  const active = activeSnapshotFilter(source, platform)
+  const node = scanNode(root, scope, index, linked, platform, active)
   const rel = relativePath(root, scope)
   const scopeRel = stat ? rel : index?.gitlinks.get(foldRel(rel, platform))?.path ?? rel
   if (node && 'reason' in node) throw new SnapshotError(`refusing to follow a link at ${scope}`)
@@ -1215,8 +1282,6 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
     if (stat && !stat.isFile()) throw new SnapshotError(`${scope} is not a file`)
     return { files: stat ? [scopeRel] : [], exclusions: [] }
   }
-  const source = filter ?? snapshotFilter({ ignored: gitIgnoredPaths(root) })
-  const active = activeSnapshotFilter(source, platform)
   const files: string[] = []
   const exclusions: SnapshotExclusion[] = []
   const nodes = new Map<string, SnapshotNodeBody>()
@@ -1226,7 +1291,7 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
       const full = join(dir, entry.name)
       const rel = relativePath(root, full)
       const link = entry.isSymbolicLink() || linkAt(full, platform)
-      const special = scanNode(root, full, index, link, platform)
+      const special = scanNode(root, full, index, link, platform, active)
       if (special && 'reason' in special) { exclusions.push(special); continue }
       const legacy = legacyLink(filter, rel, special, platform)
       if (legacy) { exclusions.push(legacy); continue }
@@ -1317,7 +1382,9 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
   const linked = !!scopeStat && await isLinkAsync(scope, platform)
-  const node = await scanNodeAsync(root, scope, index, linked, scopeStat?.isDirectory(), platform)
+  const source = filter ?? snapshotFilter({ ignored: type === 'directory' || scopeStat?.isDirectory() ? await gitIgnoredPathsAsync(root) : [] })
+  const active = activeSnapshotFilter(source, platform)
+  const node = await scanNodeAsync(root, scope, index, linked, scopeStat?.isDirectory(), platform, active)
   const rel = relativePath(root, scope)
   const scopeRel = scopeStat ? rel : index?.gitlinks.get(foldRel(rel, platform))?.path ?? rel
   if (node && 'reason' in node) throw new SnapshotError(`refusing to follow a link at ${scope}`)
@@ -1329,8 +1396,6 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
     if (scopeStat && !scopeStat.isFile()) throw new SnapshotError(`${scope} is not a file`)
     return { files: scopeStat ? [scopeRel] : [], exclusions: [] }
   }
-  const source = filter ?? snapshotFilter({ ignored: await gitIgnoredPathsAsync(root) })
-  const active = activeSnapshotFilter(source, platform)
   const files: string[] = []
   const exclusions: SnapshotExclusion[] = []
   const nodes = new Map<string, SnapshotNodeBody>()
@@ -1341,7 +1406,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
       const full = join(dir, entry.name)
       const rel = relativePath(root, full)
       const link = entry.isSymbolicLink() || await linkAtAsync(full, platform)
-      const special = await scanNodeAsync(root, full, index, link, entry.isDirectory(), platform)
+      const special = await scanNodeAsync(root, full, index, link, entry.isDirectory(), platform, active)
       if (special && 'reason' in special) { exclusions.push(special); continue }
       const legacy = legacyLink(filter, rel, special, platform)
       if (legacy) { exclusions.push(legacy); continue }

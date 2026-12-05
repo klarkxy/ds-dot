@@ -154,14 +154,14 @@ async function exercise(parent: string, existing?: DotStore): Promise<string[] &
   expect(halfDirs).toHaveLength(1)
   const halfId = halfDirs[0]!
   expect(existsSync(join(home, 'artifacts', halfId, 'manifest.json'))).toBe(false)
-  const partialBlobs = readdirSync(join(home, 'cas-blobs'))
+  const partialBlobs = readdirSync(join(home, 'artifacts', halfId, 'blobs'))
   expect(partialBlobs.length).toBeGreaterThan(0)
   expect(store.work.run(relativeRun.id)?.baselineRefs).toEqual([])
   expect(store.work.dispatchAllowed(relativeRun.id).ok).toBe(false)
   const finished = await service.captureWorkBaseline(relativeRun.id)
   if (!('applied' in finished) || !finished.applied) throw new Error('half-written baseline did not finish')
   expect(artifactDirs(home).filter(name => !beforeHalf.includes(name))).toEqual([halfId])
-  expect(readdirSync(join(home, 'cas-blobs'))).toEqual(expect.arrayContaining(partialBlobs))
+  expect(readdirSync(join(home, 'artifacts', halfId, 'blobs'))).toEqual(expect.arrayContaining(partialBlobs))
   const ref = store.work.run(relativeRun.id)!.baselineRefs.at(-1)!
   const snap = readSnapshot(join(home, 'artifacts', ref.artifactRef))
   expect(text(snap.bodies.get('site/a.md'))).toBe('from-shared')

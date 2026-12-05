@@ -9,18 +9,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import { execFile, execFileSync } from 'node:child_process'
 import { constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { link, lstat as lstatAsync, mkdir, open, readdir as readdirAsync, readlink as readlinkAsync, realpath as realpathAsync, rm, stat as statAsync, writeFile, type FileHandle } from 'node:fs/promises'
-import { hostname } from 'node:os'
 import path, { dirname, join, relative, resolve } from 'node:path'
-import { performance } from 'node:perf_hooks'
-import { setTimeout as delay } from 'node:timers/promises'
 import { absoluteScopePath, canonicalPath, scopeWrites, type WriteScope } from './work.ts'
 
 /** Maximum single-file size admitted into a snapshot (64 MiB). */
 export const SNAPSHOT_MAX_FILE_BYTES = 64 * 1024 * 1024
-const activityHost = createHash('sha256').update(hostname()).digest('hex').slice(0, 16)
-const CAS_PRUNE_LEASE_MS = 4000
-const CAS_PRUNE_MARKER = /^\.cas-prune-[a-f0-9]{16}-[1-9][0-9]*-[a-f0-9-]{36}$/
-const CAS_SAVE_MARKER = /^\.cas-save-([a-f0-9]{16})-([1-9][0-9]*)-[a-f0-9-]{36}$/
+const BLOB_HASH = /^[a-f0-9]{64}$/
 
 /**
  * Dependency, VCS, and transient build caches skipped during directory walks.
@@ -207,7 +201,7 @@ async function publishFile(temporary: string, target: string): Promise<boolean> 
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'EEXIST') return false
-    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS'].includes(code ?? '')) throw error
+    if (!unsupportedLink(code)) throw error
     // Both paths are in the same directory. Keep the existence check and
     // atomic rename synchronous so another fallback cannot overwrite ours.
     if (lstatSync(target, { throwIfNoEntry: false })) return false
@@ -216,7 +210,27 @@ async function publishFile(temporary: string, target: string): Promise<boolean> 
   }
 }
 
-async function saveBlob(cas: string, file: SnapshotFile, verified: Set<string>): Promise<SnapshotEntry> {
+function unsupportedLink(code: string | undefined): boolean {
+  return code !== undefined && ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS', 'EMLINK'].includes(code)
+}
+
+async function pinBlob(source: string, local: string, entry: SnapshotEntry, verify = true): Promise<boolean> {
+  try { await link(source, local) } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || unsupportedLink(code)) return false
+    if (code === 'EEXIST' && await verifyBlob(local, entry)) return true
+    throw error
+  }
+  try {
+    if (verify && !(await verifyBlob(local, entry))) throw new SnapshotError(`missing blob ${entry.path}`)
+  } catch (error) {
+    await rm(local, { force: true })
+    throw error
+  }
+  return true
+}
+
+async function saveBlob(cas: string, blobs: string, file: SnapshotFile, verified: Set<string>): Promise<SnapshotEntry> {
   const sourceDigest = async (copy?: FileHandle) => {
     try { return await digestFile(file.source, file.path, file.maxFileBytes, copy) } catch (error) {
       throw new SnapshotSourceError(error instanceof Error ? error.message : `could not read ${file.path}`)
@@ -224,16 +238,26 @@ async function saveBlob(cas: string, file: SnapshotFile, verified: Set<string>):
   }
   const digest = await sourceDigest()
   const entry = { path: file.path, ...digest }
-  const target = join(cas, entry.sha256)
   if (verified.has(entry.sha256)) return entry
-  if (!(await verifyBlob(target, entry))) {
+  // Legacy and no-hard-link snapshots can rely on this path directly; only
+  // the separate cache whose blobs are pinned by snapshots may be swept.
+  const fallback = join(cas, entry.sha256)
+  const linked = join(cas, 'linked', entry.sha256)
+  const local = join(blobs, entry.sha256)
+  if (!(await verifyBlob(local, entry)) && !(await verifyBlob(fallback, entry)) &&
+      !(await pinBlob(linked, local, entry))) {
     const temporary = join(cas, `.tmp-${randomUUID()}`)
     const copy = await open(temporary, 'wx')
     try {
       let written: typeof digest
       try { written = await sourceDigest(copy) } finally { await copy.close() }
       if (written.sha256 !== entry.sha256 || written.bytes !== entry.bytes) throw new SnapshotSourceError(`file ${entry.path} changed during snapshot`)
-      if (!(await publishFile(temporary, target)) && !(await verifyBlob(target, entry))) {
+      try { await link(temporary, linked) } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code !== 'EEXIST' && !unsupportedLink(code)) throw error
+      }
+      if (!(await pinBlob(linked, local, entry)) && !(await pinBlob(temporary, local, entry, false)) &&
+          !(await publishFile(temporary, fallback)) && !(await verifyBlob(fallback, entry))) {
         throw new SnapshotError(`missing blob ${entry.path}`)
       }
     } finally {
@@ -249,74 +273,26 @@ export async function saveSnapshot(dir: string, files: readonly (SnapshotFile | 
   const manifestPath = join(dir, 'manifest.json')
   if (existsSync(manifestPath)) throw new SnapshotError(`snapshot ${dir} is immutable`)
   const cas = sharedBlobDir(dir)
-  await mkdir(dir, { recursive: true })
-  const root = dirname(dir)
-  const activity = markActivity(root, 'save')
+  const blobs = join(dir, 'blobs')
+  await mkdir(blobs, { recursive: true })
+  await mkdir(join(cas, 'linked'), { recursive: true })
+  const saved: SnapshotEntry[] = []
+  const deleted: string[] = []
+  const verified = new Set<string>()
+  for (const file of files) {
+    if (failOn && file.path === failOn) throw new SnapshotError(`SAVE_ENTRY_FAILED ${file.path}`)
+    if ('deleted' in file) deleted.push(file.path)
+    else saved.push(await saveBlob(cas, blobs, file, verified))
+  }
+  const manifest = snapshotManifest(saved, deleted, capture)
+  const temporary = join(dir, `.manifest-${randomUUID()}`)
   try {
-    const deadline = performance.now() + CAS_PRUNE_LEASE_MS + 1000
-    while (hasActivePrune(root)) {
-      if (performance.now() >= deadline) throw new SnapshotError('snapshot cleanup is in progress; retry the capture')
-      await delay(25)
-    }
-    await mkdir(cas, { recursive: true })
-    const saved: SnapshotEntry[] = []
-    const deleted: string[] = []
-    const verified = new Set<string>()
-    for (const file of files) {
-      if (failOn && file.path === failOn) throw new SnapshotError(`SAVE_ENTRY_FAILED ${file.path}`)
-      if ('deleted' in file) deleted.push(file.path)
-      else saved.push(await saveBlob(cas, file, verified))
-    }
-    const manifest = snapshotManifest(saved, deleted, capture)
-    const temporary = join(dir, `.manifest-${randomUUID()}`)
-    try {
-      await writeFile(temporary, JSON.stringify(manifest), { flag: 'wx' })
-      if (!(await publishFile(temporary, manifestPath))) throw new SnapshotError(`snapshot ${dir} is immutable`)
-    } finally {
-      await rm(temporary, { force: true })
-    }
-    return manifest
+    await writeFile(temporary, JSON.stringify(manifest), { flag: 'wx' })
+    if (!(await publishFile(temporary, manifestPath))) throw new SnapshotError(`snapshot ${dir} is immutable`)
   } finally {
-    rmSync(activity, { force: true })
+    await rm(temporary, { force: true })
   }
-}
-
-type SnapshotActivity = 'save' | 'prune'
-
-function markActivity(root: string, kind: SnapshotActivity): string {
-  const marker = join(root, `.cas-${kind}-${activityHost}-${process.pid}-${randomUUID()}`)
-  writeFileSync(marker, '', { flag: 'wx' })
-  return marker
-}
-
-function pruneLeaseActive(marker: string): boolean {
-  const info = lstatSync(marker, { throwIfNoEntry: false })
-  return !!info?.isFile() && Math.abs(Date.now() - info.mtimeMs) < CAS_PRUNE_LEASE_MS
-}
-
-function hasActivePrune(root: string): boolean {
-  for (const name of readdirSync(root)) {
-    if (!CAS_PRUNE_MARKER.test(name)) continue
-    const marker = join(root, name)
-    if (pruneLeaseActive(marker)) return true
-    rmSync(marker, { force: true })
-  }
-  return false
-}
-
-function hasActiveSave(root: string): boolean {
-  for (const name of readdirSync(root)) {
-    const match = CAS_SAVE_MARKER.exec(name)
-    if (!match) continue
-    if (match[1] !== activityHost) return true
-    try { process.kill(Number(match[2]), 0) } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return true
-      rmSync(join(root, name), { force: true })
-      continue
-    }
-    return true
-  }
-  return false
+  return manifest
 }
 
 /** Remove all snapshots, evidence, subject records, and shared CAS blobs under `homeDir`. */
@@ -340,45 +316,21 @@ export function pruneSnapshots(homeDir: string, keepRefs: ReadonlySet<string>): 
       removed += 1
     } catch { /* best-effort GC */ }
   }
-  pruneSharedBlobs(root, join(homeDir, 'cas-blobs'))
+  pruneSharedBlobs(join(homeDir, 'cas-blobs', 'linked'))
   return removed
 }
 
-function pruneSharedBlobs(root: string, cas: string): void {
+function pruneSharedBlobs(cas: string): void {
   if (!existsSync(cas)) return
   try {
-    // Announce before looking for writers; a later writer sees this marker
-    // before it can use a blob from the store.
-    const activity = markActivity(root, 'prune')
-    const deadline = performance.now() + CAS_PRUNE_LEASE_MS
-    try {
-      if (!hasActiveSave(root)) sweepSharedBlobs(root, cas, () => performance.now() < deadline && pruneLeaseActive(activity))
-    } finally {
-      rmSync(activity, { force: true })
+    // Snapshots pin the inode before publishing. An unlink racing with a new
+    // pin either leaves its inode readable or forces the writer to restage it.
+    for (const entry of readdirSync(cas, { withFileTypes: true })) {
+      if (!entry.isFile() || !BLOB_HASH.test(entry.name)) continue
+      const target = join(cas, entry.name)
+      if (lstatSync(target, { throwIfNoEntry: false })?.nlink === 1) rmSync(target, { force: true })
     }
   } catch { /* best-effort GC */ }
-}
-
-function sweepSharedBlobs(root: string, cas: string, canSweep: () => boolean): void {
-  const live = new Set<string>()
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!canSweep()) return
-    if (!entry.isDirectory()) continue
-    const dir = join(root, entry.name)
-    const manifestPath = join(dir, 'manifest.json')
-    if (!existsSync(manifestPath)) continue
-    const manifest = parseManifest(JSON.parse(readFileSync(manifestPath, 'utf8')))
-    for (const file of manifest.saved) {
-      if (!/^[a-f0-9]{64}$/.test(file.sha256)) throw new SnapshotError(`invalid blob hash ${file.path}`)
-      if (!existsSync(join(dir, 'blobs', file.sha256))) live.add(file.sha256)
-    }
-  }
-  for (const entry of readdirSync(cas, { withFileTypes: true })) {
-    if (entry.isFile() && /^(?:[a-f0-9]{64}|\.tmp-[a-f0-9-]{36})$/.test(entry.name) && !live.has(entry.name)) {
-      if (!canSweep()) return
-      rmSync(join(cas, entry.name), { force: true })
-    }
-  }
 }
 
 function sharedBlobDir(dir: string): string {

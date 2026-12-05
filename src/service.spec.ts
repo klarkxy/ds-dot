@@ -6766,12 +6766,13 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each(process.platform === 'win32' ? ['placeholder'] : ['native', 'placeholder'])('delivers a %s symlink created by a directory-scoped writer after an earlier file-scoped run', async kind => {
+  it.each(process.platform === 'win32' ? ['placeholder'] : ['placeholder', 'native', 'ignored-native'])('checks a %s symlink created by a directory-scoped writer after an earlier file-scoped run', async kind => {
     const { repo, home, cleanup } = makeSpecRepo('dot-directory-scope-later-symlink')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
       mkdirSync(join(repo, 'src'))
       writeFileSync(join(repo, 'src', 'target.ts'), 'target')
+      if (kind === 'ignored-native') writeFileSync(join(repo, '.gitignore'), 'src/alias.ts\n')
       await runGit(['add', 'src/target.ts'], repo)
       await runGit(['commit', '-m', 'Add link target'], repo)
       await runGit(['config', 'core.symlinks', 'false'], repo)
@@ -6785,13 +6786,18 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       })
       const runId = /started (run-\d+)/.exec(dispatched)![1]!
       await h.service.manageTask({ action: 'finish', task_id: id, run_id: runId })
-      await finishIsolated(h, id, cwd => {
-        if (kind === 'native') symlinkSync('target.ts', join(cwd, 'src', 'alias.ts'))
+      const closeout = finishIsolated(h, id, cwd => {
+        if (kind !== 'placeholder') symlinkSync('target.ts', join(cwd, 'src', 'alias.ts'))
         else {
           writeFileSync(join(cwd, 'src', 'alias.ts'), 'target.ts')
           execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blob},src/alias.ts`], { cwd })
         }
       }, JSON.stringify([{ path: 'src', type: 'directory' }]))
+      if (kind !== 'placeholder') {
+        await expect(closeout).rejects.toThrow(/scope the link's parent directory instead/)
+        return
+      }
+      await closeout
       const verification = h.store.work.verification(h.store.work.change(id)!.closeout!.verificationId)
       expect(verification?.subject?.changes).toEqual([expect.objectContaining({ path: 'src/alias.ts', kind: 'added' })])
     } finally { await h.service.dispose(); cleanup() }

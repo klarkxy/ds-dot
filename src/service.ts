@@ -5071,8 +5071,7 @@ export class DotService {
     const scopes = writeScope.kind === 'workspace-exclusive' ? [{ path: root, type: 'directory' as const }] : writeScope.paths
     const scopeRoot = change.cwd
     const targets = this.deliveryTargets(scopeRoot, scopes, root)
-    const scanScope = writeScope.kind === 'paths' ? { kind: 'paths' as const, paths: [...targets.keys()] } : writeScope
-    const scoped = scopePathMatcher(scanScope, root, process.platform, scope => targets.get(scope)!)
+    const scoped = scopePathMatcher(writeScope, root, process.platform, scope => targets.get(scope)!)
     const baselineIgnored = new Set<string>()
     const baselineSaved: string[] = []
     const baselineLinks: SnapshotExclusion[] = []
@@ -6523,17 +6522,7 @@ export class DotService {
   private deliveryTargets<T extends { readonly path: string; readonly type: 'file' | 'directory' }>(
     root: string, scopes: readonly T[], outputRoot: string,
   ): Map<T, string> {
-    const dirs = scopes.filter(scope => scope.type === 'directory').map(scope => absoluteScopePath(root, scope.path))
-    const targets = new Map<T, string>()
-    for (const scope of scopes) {
-      try {
-        targets.set(scope, this.scopeTarget(root, scope.path, outputRoot))
-      } catch (error) {
-        const target = absoluteScopePath(root, scope.path)
-        if (scope.type !== 'file' || !dirs.some(dir => dir !== target && isSameOrChildPath(dir, target))) throw error
-      }
-    }
-    return targets
+    return new Map(scopes.map(scope => [scope, this.scopeTarget(root, scope.path, outputRoot)]))
   }
 
   /**

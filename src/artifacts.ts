@@ -5,16 +5,18 @@
  * Directory walks skip dependency/VCS trees and record those paths plus source
  * link boundaries in `exclusions` without following them.
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { execFile, execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { lstat as lstatAsync, readFile as readFileAsync, readdir as readdirAsync, readlink as readlinkAsync, realpath as realpathAsync, stat as statAsync } from 'node:fs/promises'
-import path, { dirname, join, relative, resolve } from 'node:path'
+import { constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { link, lstat as lstatAsync, mkdir, open, readdir as readdirAsync, readlink as readlinkAsync, realpath as realpathAsync, rm, stat as statAsync, writeFile, type FileHandle } from 'node:fs/promises'
+import path, { basename, dirname, join, relative, resolve } from 'node:path'
 import { absoluteScopePath, canonicalPath, scopeWrites, type WriteScope } from './work.ts'
 
-/** Maximum single-file size admitted into an in-memory snapshot buffer (64 MiB). */
+/** Maximum single-file size admitted into a snapshot (64 MiB). */
 export const SNAPSHOT_MAX_FILE_BYTES = 64 * 1024 * 1024
-const ASYNC_READ_CONCURRENCY = 8
+const BLOB_HASH = /^[a-f0-9]{64}$/
+const ORPHAN_BLOB_TEMP = /^\.tmp-[a-f0-9-]{36}$/
+const ORPHAN_BLOB_TEMP_AGE_MS = 24 * 60 * 60 * 1000
 
 /**
  * Dependency, VCS, and transient build caches skipped during directory walks.
@@ -78,6 +80,12 @@ export interface SnapshotSource {
   readonly deleted?: boolean
 }
 
+export interface SnapshotFile {
+  readonly path: string
+  readonly source: string
+  readonly maxFileBytes: number
+}
+
 export interface SnapshotCapture {
   readonly root: string
   readonly empty?: boolean
@@ -87,8 +95,8 @@ export interface SnapshotCapture {
   readonly gitOpenDirs?: readonly string[]
 }
 
-export interface ScopeCapture {
-  readonly files: SnapshotSource[]
+export interface ScopeCapture<File = SnapshotSource> {
+  readonly files: File[]
   readonly empty: boolean
   readonly exclusions: readonly SnapshotExclusion[]
   readonly gitIgnored?: readonly string[]
@@ -100,12 +108,14 @@ export class SnapshotError extends Error {
   constructor(message: string) { super(message); this.name = 'SnapshotError' }
 }
 
+export class SnapshotSourceError extends SnapshotError {}
+
 export function sha256(body: Uint8Array): string {
   return createHash('sha256').update(body).digest('hex')
 }
 
-/** Save bodies first and the manifest only after every body is on disk. */
-export function saveSnapshot(dir: string, files: readonly SnapshotSource[], failOn?: string, capture?: SnapshotCapture): SnapshotManifest {
+/** Write the legacy local-blob layout for fixture snapshots. */
+export function saveLocalSnapshot(dir: string, files: readonly SnapshotSource[], failOn?: string, capture?: SnapshotCapture): SnapshotManifest {
   const manifestPath = join(dir, 'manifest.json')
   if (existsSync(manifestPath)) throw new SnapshotError(`snapshot ${dir} is immutable`)
   const blobs = join(dir, 'blobs')
@@ -128,7 +138,13 @@ export function saveSnapshot(dir: string, files: readonly SnapshotSource[], fail
     }
     saved.push({ path: file.path, sha256: hash, bytes: file.body.byteLength })
   }
-  const manifest: SnapshotManifest = {
+  const manifest = snapshotManifest(saved, deleted, capture)
+  writeFileSync(manifestPath, JSON.stringify(manifest))
+  return manifest
+}
+
+function snapshotManifest(saved: SnapshotEntry[], deleted: string[], capture?: SnapshotCapture): SnapshotManifest {
+  return {
     root: capture?.root ?? '',
     empty: capture?.empty === true,
     saved,
@@ -138,7 +154,148 @@ export function saveSnapshot(dir: string, files: readonly SnapshotSource[], fail
     gitProtected: capture?.gitProtected,
     gitOpenDirs: capture?.gitOpenDirs,
   }
-  writeFileSync(manifestPath, JSON.stringify(manifest))
+}
+
+async function digestFile(file: string, rel: string, limit: number, copy?: FileHandle, expectedBytes?: number): Promise<{ sha256: string; bytes: number }> {
+  if (process.platform === 'win32' && await isLinkAsync(file, process.platform)) {
+    throw new SnapshotError(`refusing to follow a link at ${file}`)
+  }
+  const handle = await open(file, process.platform === 'win32' ? 'r' : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const info = await handle.stat()
+    if (!info.isFile()) throw new SnapshotError(`${file} is not a file`)
+    const checkSize = (size: number) => {
+      if (expectedBytes !== undefined && size > expectedBytes) throw new SnapshotError(`corrupt blob ${rel}`)
+      if (size > limit) throw new SnapshotError(`file ${rel} exceeds snapshot size limit (${size} > ${limit} bytes)`)
+    }
+    if (expectedBytes !== undefined && info.size !== expectedBytes) throw new SnapshotError(`corrupt blob ${rel}`)
+    checkSize(info.size)
+    const hash = createHash('sha256')
+    const buffer = Buffer.allocUnsafe(128 * 1024)
+    let bytes = 0
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, bytes)
+      if (bytesRead === 0) break
+      bytes += bytesRead
+      checkSize(bytes)
+      const chunk = buffer.subarray(0, bytesRead)
+      hash.update(chunk)
+      if (copy) await copy.writeFile(chunk)
+    }
+    return { sha256: hash.digest('hex'), bytes }
+  } finally {
+    await handle.close()
+  }
+}
+
+async function verifyBlob(target: string, entry: SnapshotEntry): Promise<boolean> {
+  let stored: Awaited<ReturnType<typeof digestFile>>
+  try { stored = await digestFile(target, entry.path, entry.bytes, undefined, entry.bytes) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+  if (stored.sha256 !== entry.sha256 || stored.bytes !== entry.bytes) throw new SnapshotError(`corrupt blob ${entry.path}`)
+  return true
+}
+
+async function publishFile(temporary: string, target: string): Promise<boolean> {
+  try {
+    await link(temporary, target)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EEXIST') return false
+    if (!unsupportedLink(code)) throw error
+    // No await between the check and the atomic rename in the fallback.
+    if (lstatSync(target, { throwIfNoEntry: false })) return false
+    try { renameSync(temporary, target) } catch (error) {
+      const renameCode = (error as NodeJS.ErrnoException).code
+      if (renameCode && ['EPERM', 'EACCES', 'EEXIST'].includes(renameCode) &&
+          lstatSync(target, { throwIfNoEntry: false })) return false
+      throw error
+    }
+    return true
+  }
+}
+
+function unsupportedLink(code: string | undefined): boolean {
+  return code !== undefined && ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS', 'EMLINK'].includes(code)
+}
+
+async function pinBlob(source: string, local: string, entry: SnapshotEntry): Promise<boolean> {
+  try { await link(source, local) } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || unsupportedLink(code)) return false
+    if (code === 'EEXIST' && await verifyBlob(local, entry)) return true
+    throw error
+  }
+  try {
+    if (!(await verifyBlob(local, entry))) throw new SnapshotError(`missing blob ${entry.path}`)
+  } catch (error) {
+    await rm(local, { force: true })
+    throw error
+  }
+  return true
+}
+
+async function saveBlob(cas: string, blobs: string, file: SnapshotFile, verified: Set<string>): Promise<SnapshotEntry> {
+  const sourceDigest = async (copy?: FileHandle) => {
+    try { return await digestFile(file.source, file.path, file.maxFileBytes, copy) } catch (error) {
+      throw new SnapshotSourceError(error instanceof Error ? error.message : `could not read ${file.path}`)
+    }
+  }
+  const digest = await sourceDigest()
+  const entry = { path: file.path, ...digest }
+  if (verified.has(entry.sha256)) return entry
+  const linked = join(cas, 'linked', entry.sha256)
+  const local = join(blobs, entry.sha256)
+  if (!(await verifyBlob(local, entry)) && !(await pinBlob(linked, local, entry))) {
+    const temporary = join(blobs, `.tmp-${randomUUID()}`)
+    const copy = await open(temporary, 'wx')
+    try {
+      let written: typeof digest
+      try { written = await sourceDigest(copy) } finally { await copy.close() }
+      if (written.sha256 !== entry.sha256 || written.bytes !== entry.bytes) throw new SnapshotSourceError(`file ${entry.path} changed during snapshot`)
+      try { await link(temporary, linked) } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code !== 'EEXIST' && !unsupportedLink(code)) throw error
+      }
+      if (!(await pinBlob(linked, local, entry)) &&
+          !(await publishFile(temporary, local)) && !(await verifyBlob(local, entry))) {
+        throw new SnapshotError(`missing blob ${entry.path}`)
+      }
+    } finally {
+      await rm(temporary, { force: true })
+    }
+  }
+  verified.add(entry.sha256)
+  return entry
+}
+
+/** Publish the manifest only after all its blobs have been committed. */
+export async function saveSnapshot(dir: string, files: readonly (SnapshotFile | { readonly path: string; readonly deleted: true })[], failOn?: string, capture?: SnapshotCapture): Promise<SnapshotManifest> {
+  const manifestPath = join(dir, 'manifest.json')
+  if (existsSync(manifestPath)) throw new SnapshotError(`snapshot ${dir} is immutable`)
+  const cas = sharedBlobDir(dir)
+  const blobs = join(dir, 'blobs')
+  await mkdir(blobs, { recursive: true })
+  await mkdir(join(cas, 'linked'), { recursive: true })
+  const saved: SnapshotEntry[] = []
+  const deleted: string[] = []
+  const verified = new Set<string>()
+  for (const file of files) {
+    if (failOn && file.path === failOn) throw new SnapshotError(`SAVE_ENTRY_FAILED ${file.path}`)
+    if ('deleted' in file) deleted.push(file.path)
+    else saved.push(await saveBlob(cas, blobs, file, verified))
+  }
+  const manifest = snapshotManifest(saved, deleted, capture)
+  const temporary = join(dir, `.manifest-${randomUUID()}`)
+  try {
+    await writeFile(temporary, JSON.stringify(manifest), { flag: 'wx' })
+    if (!(await publishFile(temporary, manifestPath))) throw new SnapshotError(`snapshot ${dir} is immutable`)
+  } finally {
+    await rm(temporary, { force: true })
+  }
   return manifest
 }
 
@@ -163,17 +320,47 @@ export function pruneSnapshots(homeDir: string, keepRefs: ReadonlySet<string>): 
       removed += 1
     } catch { /* best-effort GC */ }
   }
+  pruneSharedBlobs(join(homeDir, 'cas-blobs'))
   return removed
+}
+
+function pruneSharedBlobs(cas: string): void {
+  if (!existsSync(cas)) return
+  try {
+    const cutoff = Date.now() - ORPHAN_BLOB_TEMP_AGE_MS
+    for (const entry of readdirSync(cas, { withFileTypes: true })) {
+      if (!entry.isFile() || !ORPHAN_BLOB_TEMP.test(entry.name)) continue
+      const target = join(cas, entry.name)
+      const info = lstatSync(target, { throwIfNoEntry: false })
+      if (info?.isFile() && info.mtimeMs < cutoff) rmSync(target, { force: true })
+    }
+  } catch { /* best-effort GC */ }
+  const linked = join(cas, 'linked')
+  if (!existsSync(linked)) return
+  try {
+    // Snapshots pin the inode before publishing. An unlink racing with a new
+    // pin either leaves its inode readable or forces the writer to restage it.
+    for (const entry of readdirSync(linked, { withFileTypes: true })) {
+      if (!entry.isFile() || !BLOB_HASH.test(entry.name)) continue
+      const target = join(linked, entry.name)
+      if (lstatSync(target, { throwIfNoEntry: false })?.nlink === 1) rmSync(target, { force: true })
+    }
+  } catch { /* best-effort GC */ }
+}
+
+function sharedBlobDir(dir: string): string {
+  const artifacts = dirname(resolve(dir))
+  if (basename(artifacts) !== 'artifacts') throw new SnapshotError(`snapshot ${dir} is not inside an artifacts directory`)
+  return join(dirname(artifacts), 'cas-blobs')
 }
 
 function resolveBlobPath(dir: string, hash: string): string {
   const local = join(dir, 'blobs', hash)
   if (existsSync(local)) return local
-  // Older homes may store the body only in the sibling CAS directory.
-  return join(dirname(dirname(resolve(dir))), 'cas-blobs', hash)
+  return join(sharedBlobDir(dir), hash)
 }
 
-/** Read the live scope into snapshot sources. The caller saves them with {@link saveSnapshot}. */
+/** Read the live scope into local snapshot sources. */
 export function captureScope(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, maxFileBytes = SNAPSHOT_MAX_FILE_BYTES, filter?: SnapshotFilter): ScopeCapture {
   const scanned = scanScope(root, scope, type, platform, filter)
   const files: SnapshotSource[] = scanned.files.map(rel => {
@@ -187,32 +374,15 @@ export function captureScope(root: string, scope: string, type: 'file' | 'direct
   return { files, empty: scanned.files.length === 0, exclusions: scanned.exclusions, gitIgnored: scanned.gitIgnored, gitProtected: scanned.gitProtected, gitOpenDirs: scanned.gitOpenDirs }
 }
 
-/** Non-blocking async equivalent of {@link captureScope} with bounded file-read concurrency. */
-export async function captureScopeAsync(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, maxFileBytes = SNAPSHOT_MAX_FILE_BYTES, filter?: SnapshotFilter): Promise<ScopeCapture> {
+/** Collect file descriptors; saveSnapshot opens and streams each body. */
+export async function captureScopeAsync(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, maxFileBytes = SNAPSHOT_MAX_FILE_BYTES, filter?: SnapshotFilter): Promise<ScopeCapture<SnapshotFile>> {
   const scanned = await scanScopeAsync(root, scope, type, platform, filter)
-  const files = new Array<SnapshotSource>(scanned.files.length)
-  let cursor = 0
-  // One failed worker stops the others at their next iteration, so a rejected
-  // capture does not keep reading the scope after the caller saw the failure.
-  let stop = false
-  const workers = Array.from({ length: Math.min(ASYNC_READ_CONCURRENCY, scanned.files.length) }, async () => {
-    while (!stop && cursor < scanned.files.length) {
-      const index = cursor++
-      const rel = scanned.files[index]!
-      const full = join(root, ...rel.split('/'))
-      const info = await statAsync(full)
-      if (info.size > maxFileBytes) {
-        stop = true
-        throw new SnapshotError(`file ${rel} exceeds snapshot size limit (${info.size} > ${maxFileBytes} bytes)`)
-      }
-      files[index] = { path: rel, body: new Uint8Array(await readFileAsync(full)) }
-    }
-  })
-  try {
-    await Promise.all(workers)
-  } catch (error) {
-    stop = true
-    throw error
+  const files = []
+  for (const rel of scanned.files) {
+    const source = join(root, ...rel.split('/'))
+    const info = await statAsync(source)
+    if (info.size > maxFileBytes) throw new SnapshotError(`file ${rel} exceeds snapshot size limit (${info.size} > ${maxFileBytes} bytes)`)
+    files.push({ path: rel, source, maxFileBytes })
   }
   return { files, empty: scanned.files.length === 0, exclusions: scanned.exclusions, gitIgnored: scanned.gitIgnored, gitProtected: scanned.gitProtected, gitOpenDirs: scanned.gitOpenDirs }
 }

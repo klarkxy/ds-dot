@@ -10,14 +10,16 @@
  * 7. CJK-aware queryTerms segmentation & concurrent multi-session searchHistory.
  * 8. Locale-aware cardAnswerText, boardRev watermark on ChatFeed, and forceReleasePayload on WorkBoard.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import { assessApprovalRisk } from './approval-risk.ts'
 import {
   captureScope, captureScopeAsync, ignoredDirName, pruneSnapshots,
-  readManifest, readSnapshotEntry, saveSnapshot, scanScope, scanScopeAsync,
+  readManifest, readSnapshotEntry, saveLocalSnapshot, saveSnapshot, scanScope, scanScopeAsync,
 } from './artifacts.ts'
 import { DotCards, cardAnswerText } from './card-state.ts'
 import { DEFAULT_SETTINGS, TOOL } from './contracts.ts'
@@ -31,6 +33,23 @@ import { DotStore, MAX_STORED_CARDS, MAX_TASKS, type DotDomainHandle } from './s
 import { apply } from './tools.ts'
 import { forceReleasePayload } from './work-board.ts'
 import { WorkBook } from './work.ts'
+
+const { linkMock, removeMock, renameMock } = vi.hoisted(() => ({
+  linkMock: vi.fn<typeof import('node:fs/promises').link>(),
+  removeMock: vi.fn<typeof import('node:fs').rmSync>(),
+  renameMock: vi.fn<typeof import('node:fs').renameSync>(),
+}))
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>()
+  removeMock.mockImplementation(fs.rmSync)
+  renameMock.mockImplementation(fs.renameSync)
+  return { ...fs, rmSync: removeMock, renameSync: renameMock }
+})
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  linkMock.mockImplementation(fs.link)
+  return { ...fs, link: linkMock }
+})
 
 function makeFakeDomain() {
   const tables: Record<string, Map<string, unknown>> = {
@@ -224,6 +243,176 @@ describe('2. Runtime tools/pre-execute WriteScope enforcement on child sessions'
 })
 
 describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan snapshot GC', () => {
+  it('keeps a snapshot readable when another process reuses a blob just before the sweep unlinks it', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-concurrent-sweep-'))
+    const root = join(home, 'project')
+    const artifacts = join(home, 'artifacts')
+    const seed = join(artifacts, 'base-seed')
+    const reuse = join(artifacts, 'base-reuse')
+    try {
+      mkdirSync(root)
+      const source = join(root, 'body.txt')
+      writeFileSync(source, 'body')
+      const { files } = await captureScopeAsync(root, source, 'file')
+      const hash = (await saveSnapshot(seed, files)).saved[0]!.sha256
+      const originalRemove = removeMock.getMockImplementation()!
+      let reused = false
+      removeMock.withImplementation((path, options) => {
+        if (typeof path === 'string' && basename(path) === hash) {
+          execFileSync(process.execPath, ['--experimental-transform-types', '--disable-warning=ExperimentalWarning', '--input-type=module', '-e', `
+            import { captureScopeAsync, saveSnapshot } from ${JSON.stringify(new URL('./artifacts.ts', import.meta.url).href)}
+            const [root, source, reuse] = process.argv.slice(1)
+            const { files } = await captureScopeAsync(root, source, 'file')
+            await saveSnapshot(reuse, files)
+          `, root, source, reuse])
+          reused = true
+        }
+        originalRemove(path, options)
+      }, () => {
+        expect(pruneSnapshots(home, new Set())).toBe(1)
+      })
+      expect(reused).toBe(true)
+      expect(readSnapshotEntry(reuse, 'body.txt')).toEqual(new TextEncoder().encode('body'))
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('prunes shared copies not used by retained local-blob snapshots', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-legacy-prune-'))
+    const root = join(home, 'project')
+    const artifacts = join(home, 'artifacts')
+    const legacy = join(artifacts, 'base-local')
+    const casOnly = join(artifacts, 'base-cas')
+    const current = join(artifacts, 'base-current')
+    try {
+      mkdirSync(root)
+      writeFileSync(join(root, 'local.txt'), 'local')
+      writeFileSync(join(root, 'shared.txt'), 'shared')
+      saveLocalSnapshot(legacy, captureScope(root, join(root, 'local.txt'), 'file').files)
+      const { files } = await captureScopeAsync(root, root, 'directory')
+      const captured = await saveSnapshot(current, files)
+      const shared = captured.saved.find(entry => entry.path === 'shared.txt')!
+      const cas = join(home, 'cas-blobs')
+      const staleTemp = join(cas, '.tmp-00000000-0000-4000-a000-000000000000')
+      const newTemp = join(cas, '.tmp-00000000-0000-4000-a000-000000000001')
+      writeFileSync(staleTemp, 'old staging file')
+      writeFileSync(newTemp, 'recent staging file')
+      const staleTime = new Date(Date.now() - 48 * 60 * 60 * 1000)
+      utimesSync(staleTemp, staleTime, staleTime)
+      mkdirSync(casOnly)
+      writeFileSync(join(cas, shared.sha256), 'shared')
+      writeFileSync(join(casOnly, 'manifest.json'), JSON.stringify({ saved: [shared], deleted: [] }))
+      expect(pruneSnapshots(home, new Set(['base-local', 'base-cas']))).toBe(1)
+      expect(readdirSync(join(cas, 'linked'))).toEqual([])
+      expect(existsSync(staleTemp)).toBe(false)
+      expect(existsSync(newTemp)).toBe(true)
+      expect(readSnapshotEntry(legacy, 'local.txt')).toEqual(new TextEncoder().encode('local'))
+      expect(readSnapshotEntry(casOnly, 'shared.txt')).toEqual(new TextEncoder().encode('shared'))
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('does not sweep a blob being published by an independent artifact module', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-independent-prune-'))
+    const root = join(home, 'project')
+    const dir = join(home, 'artifacts', 'base-1')
+    try {
+      mkdirSync(root)
+      const source = join(root, 'body.txt')
+      writeFileSync(source, 'body')
+      const { files } = await captureScopeAsync(root, source, 'file')
+      vi.resetModules()
+      const independent = await import('./artifacts.ts')
+      expect(independent.pruneSnapshots).not.toBe(pruneSnapshots)
+      const originalLink = linkMock.getMockImplementation()!
+      await linkMock.withImplementation(async (from, to) => {
+        if (to === join(dir, 'manifest.json')) independent.pruneSnapshots(home, new Set())
+        await originalLink(from, to)
+      }, async () => {
+        await saveSnapshot(dir, files)
+      })
+      expect(readSnapshotEntry(dir, 'body.txt')).toEqual(new TextEncoder().encode('body'))
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['foreign-host', 'reused-pid'])('does not let an expired %s sweep marker prevent a snapshot', async scenario => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-stale-sweep-'))
+    const root = join(home, 'artifacts')
+    try {
+      mkdirSync(root)
+      const local = createHash('sha256').update(hostname()).digest('hex').slice(0, 16)
+      const host = scenario === 'reused-pid' ? local : (local === '0'.repeat(16) ? '1' : '0').repeat(16)
+      const marker = join(root, `.cas-prune-${host}-${process.pid}-00000000-0000-4000-a000-000000000000`)
+      writeFileSync(marker, '')
+      const expired = new Date(Date.now() - 60 * 60 * 1000)
+      utimesSync(marker, expired, expired)
+      const dir = join(root, 'base-1')
+      await saveSnapshot(dir, [], undefined, { root, empty: true })
+      expect(readManifest(dir)).toMatchObject({ empty: true })
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 10_000)
+
+  it.each(['EPERM', 'ENOTSUP', 'EXDEV'])('publishes complete snapshots when hard links fail with %s', async code => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-no-links-'))
+    const root = join(home, 'project')
+    const first = join(home, 'artifacts', 'base-1')
+    const empty = join(home, 'artifacts', 'sub-1')
+    try {
+      mkdirSync(root)
+      const source = join(root, 'body.txt')
+      writeFileSync(source, 'body')
+      const { files } = await captureScopeAsync(root, source, 'file')
+      await linkMock.withImplementation(async () => {
+        throw Object.assign(new Error('hard links unavailable'), { code })
+      }, async () => {
+        await saveSnapshot(empty, [], undefined, { root, empty: true })
+        const outcomes = await Promise.allSettled([
+          saveSnapshot(first, files, undefined, { root }),
+          saveSnapshot(first, [], undefined, { root, empty: true }),
+        ])
+        expect(outcomes.filter(item => item.status === 'fulfilled')).toHaveLength(1)
+        const manifest = readManifest(first)
+        expect(manifest).toEqual((outcomes.find(item => item.status === 'fulfilled') as PromiseFulfilledResult<typeof manifest>).value)
+        expect(readdirSync(first).sort()).toEqual(['blobs', 'manifest.json'])
+        expect(readManifest(empty)).toMatchObject({ empty: true, saved: [] })
+        const body = join(home, 'artifacts', 'base-2')
+        const originalRename = renameMock.getMockImplementation()!
+        await renameMock.withImplementation((from, to) => {
+          originalRename(from, to)
+          if (typeof to === 'string' && to.startsWith(join(body, 'blobs'))) {
+            throw Object.assign(new Error('another writer published the blob'), { code: 'EACCES' })
+          }
+        }, () => saveSnapshot(body, files, undefined, { root }))
+        expect(readSnapshotEntry(body, 'body.txt')).toEqual(new TextEncoder().encode('body'))
+        expect(readdirSync(join(body, 'blobs'))).toEqual([readManifest(body).saved[0]!.sha256])
+        expect(readdirSync(join(home, 'cas-blobs'))).toEqual(['linked'])
+        expect(pruneSnapshots(home, new Set(['base-2']))).toBe(2)
+        expect(readSnapshotEntry(body, 'body.txt')).toEqual(new TextEncoder().encode('body'))
+        expect(pruneSnapshots(home, new Set())).toBe(1)
+        expect(existsSync(body)).toBe(false)
+        expect(readdirSync(join(home, 'cas-blobs', 'linked'))).toEqual([])
+      })
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects saving outside the snapshot artifacts directory', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-dir-shape-'))
+    try {
+      await expect(saveSnapshot(join(home, 'other', 'base-1'), [])).rejects.toThrow(/not inside an artifacts directory/)
+      expect(readdirSync(home)).toEqual([])
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('captures asynchronously, validates manifests without reading all blobs, reads single entries, enforces size limits, and prunes unreferenced snapshots', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dot-art-async-'))
     const home = mkdtempSync(join(tmpdir(), 'dot-art-home-'))
@@ -245,8 +434,16 @@ describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan
 
       const snapKeep = join(home, 'artifacts', 'base-keep-1')
       const snapDrop = join(home, 'artifacts', 'base-drop-1')
-      saveSnapshot(snapKeep, captured.files, undefined, { root, exclusions: captured.exclusions })
-      saveSnapshot(snapDrop, captured.files, undefined, { root, exclusions: captured.exclusions })
+      const first = await saveSnapshot(snapKeep, captured.files, undefined, { root, exclusions: captured.exclusions })
+      const cas = join(home, 'cas-blobs', 'linked')
+      const names = first.saved.map(entry => entry.sha256).sort()
+      const originalBlobs = names.map(name => statSync(join(cas, name), { bigint: true }).mtimeNs)
+      expect(readdirSync(cas).sort()).toEqual(names)
+      expect(await saveSnapshot(snapDrop, captured.files, undefined, { root, exclusions: captured.exclusions })).toEqual(first)
+      expect(readdirSync(cas).sort()).toEqual(names)
+      expect(names.map(name => statSync(join(cas, name), { bigint: true }).mtimeNs)).toEqual(originalBlobs)
+      expect(readdirSync(join(snapKeep, 'blobs')).sort()).toEqual(names)
+      expect(names.map(name => statSync(join(cas, name)).nlink)).toEqual(names.map(() => 3))
 
       const manifest = readManifest(snapKeep)
       expect(manifest.saved).toHaveLength(2)
@@ -257,8 +454,47 @@ describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan
       expect(pruneSnapshots(home, new Set(['base-keep-1']))).toBe(1)
       expect(existsSync(snapKeep)).toBe(true)
       expect(existsSync(snapDrop)).toBe(false)
+      expect(readSnapshotEntry(snapKeep, 'src/two.ts')).toEqual(new TextEncoder().encode('two'))
+      expect(pruneSnapshots(home, new Set())).toBe(1)
+      expect(readdirSync(cas)).toEqual([])
     } finally {
       rmSync(root, { recursive: true, force: true })
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('publishes only complete snapshots and never trusts a corrupt shared blob', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-cas-'))
+    const root = join(home, 'project')
+    const first = join(home, 'artifacts', 'base-1')
+    const second = join(home, 'artifacts', 'sub-1')
+    try {
+      mkdirSync(root)
+      const file = join(root, 'body.txt')
+      writeFileSync(file, 'body')
+      const capture = await captureScopeAsync(root, file, 'file', process.platform, 4)
+      writeFileSync(file, 'too large')
+      await expect(saveSnapshot(first, capture.files)).rejects.toThrow(/exceeds snapshot size limit/)
+      expect(existsSync(join(first, 'manifest.json'))).toBe(false)
+      writeFileSync(file, 'body')
+
+      const [a, b] = await Promise.all([saveSnapshot(first, capture.files), saveSnapshot(second, capture.files)])
+      expect(a).toEqual(b)
+      const hash = a.saved[0]!.sha256
+      const cas = join(home, 'cas-blobs', 'linked')
+      expect(readdirSync(cas)).toEqual([hash])
+      expect(statSync(join(cas, hash)).nlink).toBe(3)
+      await expect(saveSnapshot(first, capture.files)).rejects.toThrow(/immutable/)
+      expect(readSnapshotEntry(first, 'body.txt')).toEqual(new TextEncoder().encode('body'))
+
+      writeFileSync(join(cas, hash), 'fake')
+      const third = join(home, 'artifacts', 'base-2')
+      await expect(saveSnapshot(third, capture.files)).rejects.toThrow(/corrupt blob/)
+      expect(existsSync(join(third, 'manifest.json'))).toBe(false)
+      expect(() => readSnapshotEntry(second, 'body.txt')).toThrow(/corrupt blob/)
+      writeFileSync(join(cas, hash), 'oversized')
+      await expect(saveSnapshot(third, capture.files)).rejects.toThrow(/corrupt blob/)
+    } finally {
       rmSync(home, { recursive: true, force: true })
     }
   })

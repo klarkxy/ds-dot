@@ -2,20 +2,21 @@
  * A failed baseline capture releases only the reservation this start just created
  * and never launched. An already selected reservation stays. The change is not cancelled.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
-const mutate = vi.hoisted(() => ({ project: '' }))
+const mutate = vi.hoisted(() => ({ project: '', beforeSave: undefined as (() => Promise<void>) | undefined }))
 vi.mock('./artifacts.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./artifacts.ts')>()
   const { writeFileSync } = await import('node:fs')
   const { join } = await import('node:path')
   return {
     ...actual,
-    saveSnapshot(...args: Parameters<typeof actual.saveSnapshot>) {
-      const manifest = actual.saveSnapshot(...args)
+    async saveSnapshot(...args: Parameters<typeof actual.saveSnapshot>) {
+      await mutate.beforeSave?.()
+      const manifest = await actual.saveSnapshot(...args)
       if (mutate.project) writeFileSync(join(mutate.project, 'doc.md'), 'mutated-after-snapshot')
       return manifest
     },
@@ -45,6 +46,7 @@ function harness(lookup: 'absent' | 'present' | 'throws' = 'absent') {
     setReadOnly: async () => true,
     setWritable: async () => true,
     verifyTaskPermission: async () => true,
+    createDot: async () => 'dot-session',
     findSession: async (id: string) => {
       if (lookup === 'throws') throw new Error('lookup down')
       if (lookup === 'present') return { cwd: project }
@@ -84,6 +86,41 @@ function harness(lookup: 'absent' | 'present' | 'throws' = 'absent') {
 const paths = JSON.stringify([{ path: 'doc.md', type: 'file' }])
 
 describe('baseline capture failure cleans only a fresh unsent reservation', () => {
+
+  it('drains an in-progress save before wiping the artifact directories on reset', async () => {
+    const h = harness()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let capture: Promise<unknown> | undefined
+    let reset: Promise<unknown> | undefined
+    try {
+      const change = await h.service.createWorkChange({ title: 'Save', goal: 'edit', cwd: h.project })
+      if (!('id' in change)) throw new Error(change.message)
+      const reserved = await h.service.reserveWorkRun({
+        changeId: change.id, root: { workspaceRoot: h.project }, writeScope: { kind: 'paths', paths: [{ path: 'doc.md', type: 'file' }] },
+      })
+      if (!reserved.ok) throw new Error(reserved.message)
+      mutate.beforeSave = () => {
+        mutate.beforeSave = undefined
+        entered.resolve()
+        return resume.promise
+      }
+      capture = h.service.captureWorkBaseline(reserved.run.id)
+      await entered.promise
+      reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+      await expect(h.service.captureWorkBaseline(reserved.run.id)).rejects.toMatchObject({ code: 'dot/reset-busy' })
+      resume.resolve()
+      expect(await capture).toMatchObject({ applied: true })
+      await reset
+      expect(existsSync(join(h.home, 'artifacts'))).toBe(false)
+      expect(existsSync(join(h.home, 'cas-blobs'))).toBe(false)
+    } finally {
+      mutate.beforeSave = undefined
+      resume.resolve()
+      await Promise.allSettled([capture, reset])
+      h.cleanup()
+    }
+  })
 
   it('releases a reservation this start created when capture throws, and leaves another change alone', async () => {
     const h = harness()

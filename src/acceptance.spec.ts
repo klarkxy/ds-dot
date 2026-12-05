@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { captureScope, readSnapshot, saveSnapshot, sha256 } from './artifacts.ts'
+import { captureScope, readSnapshot, saveLocalSnapshot as saveSnapshot, sha256 } from './artifacts.ts'
 import { subjectKey, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import { WorkBook, type WorkPersist } from './work.ts'
 

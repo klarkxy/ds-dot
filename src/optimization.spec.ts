@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { captureScope, readSnapshot, saveSnapshot, wipeArtifacts } from './artifacts.ts'
+import { captureScope, readSnapshot, saveLocalSnapshot as saveSnapshot, wipeArtifacts } from './artifacts.ts'
 import { headerBoardCounts, sessionLookup } from './board-groups.ts'
 import { DEFAULT_SETTINGS, TOOL, type DotSettings } from './contracts.ts'
 import { detectWorkspaceRoot } from './git-root.ts'

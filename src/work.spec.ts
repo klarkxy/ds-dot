@@ -739,6 +739,48 @@ describe('run usage revision stability', () => {
 })
 
 describe('onDiskPath and Windows session cwd matching', () => {
+  it('blocks competing writers through a junction but not in a lookalike directory', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'dot-path-reserve-'))
+    const target = join(base, 'Project')
+    const other = join(base, 'ProjectBackup')
+    const alias = join(base, 'Alias')
+    try {
+      mkdirSync(target)
+      mkdirSync(other)
+      symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir')
+      const book = new WorkBook(memoryPersist().persist, process.platform)
+      const reserve = async (cwd: string) => {
+        const change = await book.createChange({ title: 'Writer', cwd, goal: 'edit' })
+        return book.reserveRun({ changeId: change.id, cwd, root: { workspaceRoot: cwd }, writeScope: { kind: 'paths', paths: [{ path: 'new.txt', type: 'file' }] } })
+      }
+      expect(await reserve(target)).toMatchObject({ ok: true })
+      expect(await reserve(other)).toMatchObject({ ok: true })
+      expect(await reserve(process.platform === 'win32' ? alias.toUpperCase() : alias)).toMatchObject({ ok: false, code: 'conflict' })
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform !== 'win32')('blocks scope reservations via a verified 8.3 alias', async ({ skip }) => {
+    const base = mkdtempSync(join(tmpdir(), 'dot-short-reserve-'))
+    const target = join(base, 'Long Project Directory')
+    try {
+      mkdirSync(target)
+      const alias = execFileSync('cmd.exe', ['/c', `for %I in ("${target}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).trim()
+      if (!alias || !alias.split(/[\\/]/).at(-1)?.includes('~')) return skip()
+      expect(realpathSync.native(alias)).toBe(realpathSync.native(target))
+      const { book } = openBook()
+      const reserve = async (cwd: string) => {
+        const change = await book.createChange({ title: 'Writer', cwd, goal: 'edit' })
+        return book.reserveRun({ changeId: change.id, cwd, root: { workspaceRoot: cwd }, writeScope: { kind: 'workspace-exclusive' } })
+      }
+      expect(await reserve(target)).toMatchObject({ ok: true })
+      expect(await reserve(alias)).toMatchObject({ ok: false, code: 'conflict' })
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   it('preserves directory junction and nested subdir casing without resolving to the target', async () => {
     const rawBase = mkdtempSync(join(tmpdir(), 'dot-JuncCase-'))
     const base = onDiskPath(rawBase)
@@ -766,7 +808,7 @@ describe('onDiskPath and Windows session cwd matching', () => {
     }
   })
 
-  it.skipIf(process.platform !== 'win32')('rejects a session cwd that resolved a junction to its target, and matches 8.3 short paths', async () => {
+  it.skipIf(process.platform !== 'win32')('matches a session cwd through a junction or 8.3 short path', async () => {
     const rawBase = mkdtempSync(join(tmpdir(), 'dot-WinPath-'))
     const base = onDiskPath(rawBase, 'win32')
     const real = join(base, 'RealTarget')
@@ -779,9 +821,9 @@ describe('onDiskPath and Windows session cwd matching', () => {
       const jChange = await book.createChange({ title: 'J', cwd: junction, goal: 'g', at: 1 })
       const jRun = await book.reserveRun({ changeId: jChange.id, cwd: junction, writeScope: { kind: 'paths', paths: [] }, at: 2 })
       if (!jRun.ok) throw new Error(jRun.message)
-      const rejected = await book.confirmSession(jRun.run.id, { sessionId: jRun.run.requestedSessionId, cwd: real }, 3)
-      expect(rejected).toMatchObject({ ok: true, prompt: false })
-      expect(rejected.ok && rejected.run.creation).toBe('rejected')
+      const matched = await book.confirmSession(jRun.run.id, { sessionId: jRun.run.requestedSessionId, cwd: real }, 3)
+      expect(matched).toMatchObject({ ok: true, prompt: true })
+      expect(matched.ok && matched.run.creation).toBe('confirmed')
 
       // Exercise 8.3 short-path expansion and matching when the volume provides 8.3 aliases.
       const shortProbe = existsSync('C:\\PROGRA~1') ? 'C:\\PROGRA~1' : undefined

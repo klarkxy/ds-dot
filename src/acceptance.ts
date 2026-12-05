@@ -4,8 +4,8 @@
  */
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import type { SnapshotFilter } from './artifacts.ts'
-import { absoluteScopePath, canonicalPath, pathsOverlap, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WriteScope } from './work.ts'
+import { snapshotScopeTarget, type SnapshotFilter } from './artifacts.ts'
+import { absoluteScopePath, canonicalPath, pathsOverlap, relativePhysicalPath, samePhysicalPath, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WriteScope } from './work.ts'
 
 export interface DeliveryChange {
   readonly path: string
@@ -166,18 +166,15 @@ export function scopeContainsPath(scope: WriteScope, root: string, rel: string, 
   if (scope.kind === 'workspace-exclusive') return true
   const absolute = absoluteScopePath(root, rel, platform)
   return scope.paths.some(item => {
-    const target = absoluteScopePath(root, item.path, platform)
-    return item.type === 'file' ? samePlace(target, absolute, platform) : scopeWithinRoot(target, absolute, platform)
+    let target: string
+    try { target = snapshotScopeTarget(root, item.path, platform) } catch { return false }
+    return item.type === 'file' ? samePhysicalPath(target, absolute, platform) : scopeWithinRoot(target, absolute, platform)
   })
 }
 
 function foldRel(value: string, platform: NodeJS.Platform): string {
   const normalized = value.replaceAll('\\', '/')
   return platform === 'win32' ? normalized.toLowerCase() : normalized
-}
-
-function samePlace(left: string, right: string, platform: NodeJS.Platform): boolean {
-  return canonicalPath(left, platform) === canonicalPath(right, platform)
 }
 
 function sameRel(left: string, right: string, platform: NodeJS.Platform): boolean {
@@ -283,7 +280,9 @@ function linkCoveredByRun(run: RunRecord, linkRel: string, root: string, platfor
 }
 
 export function rebaseSnapshotPath(value: string, fromRoot: string, toRoot: string, platform: NodeJS.Platform = process.platform): string | undefined {
-  if (samePlace(fromRoot, toRoot, platform)) return value
+  if (samePhysicalPath(fromRoot, toRoot, platform)) return value
+  const parent = relativePhysicalPath(toRoot, fromRoot, platform)
+  if (parent !== undefined) return parent ? `${parent}/${value}` : value
   const api = platform === 'win32' ? path.win32 : path.posix
   const rel = api.relative(toRoot, absoluteScopePath(fromRoot, value, platform))
   if (rel === '..' || rel.startsWith(`..${api.sep}`) || api.isAbsolute(rel)) return undefined
@@ -396,7 +395,7 @@ export function subjectMaterial(
   if (!artifactId(subject.artifactRef)) return `delivery snapshot ${subject.artifactRef} is not a single relative id`
   const manifest = look.read(subject.artifactRef)
   if (!manifest) return `delivery snapshot ${subject.artifactRef} is missing or incomplete`
-  if (!manifest.root || !samePlace(manifest.root, subject.workspaceRoot, platform)) return `delivery snapshot root is not ${subject.workspaceRoot}`
+  if (!samePhysicalPath(manifest.root, subject.workspaceRoot, platform)) return `delivery snapshot root is not ${subject.workspaceRoot}`
   const scoped = (rel: string) => !subject.writeScope || scopeContainsPath(subject.writeScope, subject.workspaceRoot, rel, platform)
   if (subject.writeScope && scopeKey(subject.writeScope, subject.workspaceRoot, platform) !== scopeKey(deliveryScope(runs), subject.workspaceRoot, platform)) return 'delivery scope does not match the writer runs'
   if (manifest.saved.some(entry => !scoped(entry.path)) || manifest.deleted.some(name => !scoped(name))) return 'snapshot contains a path outside the delivery scope'
@@ -425,7 +424,7 @@ export function subjectMaterial(
     if (!artifactId(ref.artifactRef)) return `baseline ${ref.artifactRef} is not a single relative id`
     const baseline = look.read(ref.artifactRef)
     if (!baseline) return `baseline ${ref.artifactRef} is missing or incomplete`
-    if (!baseline.root || !samePlace(baseline.root, ref.workspaceRoot, platform)) return `baseline ${ref.artifactRef} is not ${ref.workspaceRoot}`
+    if (!samePhysicalPath(baseline.root, ref.workspaceRoot, platform)) return `baseline ${ref.artifactRef} is not ${ref.workspaceRoot}`
   }
   for (const ref of evidenceRefs) {
     const gap = evidenceRefGap(ref)

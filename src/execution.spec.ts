@@ -887,13 +887,15 @@ async function restartedClaim(preset?: string) {
 }
 
 describe('session cwd junction and short-path launch', () => {
-  it('passes the on-disk junction path to createSession and rejects a host that returns the target', async () => {
+  it('passes the on-disk junction path to createSession and rejects a different physical directory', async () => {
     const rawBase = mkdtempSync(join(tmpdir(), 'dot-exec-junc-'))
     const base = onDiskPath(rawBase)
     const real = join(base, 'RealTarget')
     const junction = join(base, 'JunctionDir')
     try {
       mkdirSync(real, { recursive: true })
+      const other = join(base, 'RealTargetBackup')
+      mkdirSync(other)
       symlinkSync(real, junction, process.platform === 'win32' ? 'junction' : 'dir')
 
       const book = new WorkBook(async () => undefined, process.platform)
@@ -919,7 +921,7 @@ describe('session cwd junction and short-path launch', () => {
       if (!r2.ok) throw new Error(r2.message)
       const { host: badHost, calls: badCalls } = hostOf({
         async findSession() { return undefined },
-        async createSession(input) { return { sessionId: input.sessionId, cwd: real } },
+        async createSession(input) { return { sessionId: input.sessionId, cwd: other } },
       })
       const rejected = await launchReservedRun(book, badHost, r2.run.id, 'go')
       expect(rejected).toMatchObject({ ok: false, code: 'closed-run' })

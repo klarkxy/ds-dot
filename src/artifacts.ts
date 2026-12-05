@@ -11,7 +11,7 @@ import { constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import { link, lstat as lstatAsync, mkdir, open, readdir as readdirAsync, readlink as readlinkAsync, realpath as realpathAsync, rm, stat as statAsync, writeFile, type FileHandle } from 'node:fs/promises'
 import path, { basename, dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { absoluteScopePath, canonicalPath, scopeWrites, type WriteScope } from './work.ts'
+import { absoluteScopePath, canonicalPath, isSameOrChildPath, onDiskPath, physicalPath, samePhysicalPath, scopeWrites, type WriteScope } from './work.ts'
 
 /** Maximum single-file size admitted into a snapshot (64 MiB). */
 export const SNAPSHOT_MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -582,22 +582,22 @@ export function readSnapshot(dir: string): { readonly manifest: SnapshotManifest
 export function baselineCaptures(run: { readonly cwd: string; readonly workspaceRoot: string; readonly writeScope: WriteScope }, manifest: SnapshotManifest, platform: NodeJS.Platform = process.platform): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
   if (!scopeWrites(run.writeScope)) return { ok: true }
   if (!manifest.root) return { ok: false, reason: 'snapshot has no captured root' }
-  const expected = canonicalPath(run.workspaceRoot, platform)
-  if (canonicalPath(manifest.root, platform) !== expected) return { ok: false, reason: `snapshot root ${manifest.root} is not ${run.workspaceRoot}` }
+  if (!samePhysicalPath(manifest.root, run.workspaceRoot, platform)) return { ok: false, reason: `snapshot root ${manifest.root} is not ${run.workspaceRoot}` }
   const scopes = run.writeScope.kind === 'workspace-exclusive'
     ? [{ path: run.workspaceRoot, type: 'directory' as const }]
     : run.writeScope.paths
   for (const scope of scopes) {
     let absolute: string
+    let liveRoot: string
     try {
-      absolute = absoluteScope(run.workspaceRoot, scope.path, platform)
+      liveRoot = platform === process.platform && existsSync(manifest.root) ? physicalPath(manifest.root) : manifest.root
+      absolute = snapshotScopeTarget(run.workspaceRoot, scope.path, platform, liveRoot)
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : 'scope could not be resolved' }
     }
-    if (!pathIsInside(expected, canonicalPath(absolute, platform), platform)) return { ok: false, reason: `scope ${scope.path} is outside ${run.workspaceRoot}` }
     let live: readonly string[]
     try {
-      live = scanScope(manifest.root, absolute, scope.type, platform, snapshotFilter({ ignored: manifest.gitIgnored, protected: manifest.gitProtected, openDirs: manifest.gitOpenDirs })).files
+      live = scanScope(liveRoot, absolute, scope.type, platform, snapshotFilter({ ignored: manifest.gitIgnored, protected: manifest.gitProtected, openDirs: manifest.gitOpenDirs })).files
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : 'scope could not be read' }
     }
@@ -613,7 +613,7 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
         ...manifest.saved.map(item => item.path),
         ...manifest.deleted,
         ...(manifest.exclusions ?? []).map(item => item.path),
-      ].some(item => scopeMentions(absolute, manifest.root, item, platform))
+      ].some(item => scopeMentions(absolute, liveRoot, item, platform))
       if (!noted && !manifest.empty) return { ok: false, reason: `empty scope ${scope.path} has no capture evidence` }
     }
   }
@@ -704,7 +704,7 @@ function isLink(target: string, platform: NodeJS.Platform = process.platform): b
   const stat = lstatSync(target)
   if (stat.isSymbolicLink()) return true
   try {
-    return leafDiffers(target, realpathSync(target), realpathSync(dirname(target)), platform)
+    return leafDiffers(target, physicalPath(target), physicalPath(dirname(target)), platform)
   } catch {
     return true
   }
@@ -821,6 +821,29 @@ export interface ScopeScan {
   readonly gitIgnored?: readonly string[]
   readonly gitProtected?: readonly string[]
   readonly gitOpenDirs?: readonly string[]
+}
+
+/** Rebase at an alias of the workspace root, not at a link below it. */
+export function snapshotScopeTarget(root: string, scope: string, platform: NodeJS.Platform = process.platform, outputRoot = root): string {
+  const absolute = absoluteScopePath(root, scope, platform)
+  const api = platform === 'win32' ? path.win32 : path.posix
+  if (platform !== process.platform) {
+    if (isSameOrChildPath(root, absolute, platform)) return absolute
+    throw new SnapshotError(`scope ${scope} is outside ${root}`)
+  }
+  let cursor = api.resolve(absolute)
+  const parts: string[] = []
+  while (!samePhysicalPath(root, cursor, platform)) {
+    const parent = api.dirname(cursor)
+    if (cursor === parent) throw new SnapshotError(`scope ${scope} is outside ${root}`)
+    const spelling = platform === 'win32' ? onDiskPath(cursor, platform) : cursor
+    if (lstatSync(spelling, { throwIfNoEntry: false }) && linkAt(spelling, platform)) {
+      throw new SnapshotError(`refusing to follow a link at ${cursor}`)
+    }
+    parts.unshift(api.basename(spelling))
+    cursor = parent
+  }
+  return api.join(outputRoot, ...parts)
 }
 
 /**
@@ -974,10 +997,6 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   }
   await walk(scope)
   return { files, exclusions, gitIgnored: source.ignored, gitProtected: source.protected, gitOpenDirs: source.openDirs }
-}
-
-function absoluteScope(root: string, scope: string, platform: NodeJS.Platform): string {
-  return absoluteScopePath(root, scope, platform)
 }
 
 function pathIsInside(parent: string, child: string, platform: NodeJS.Platform): boolean {

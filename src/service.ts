@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCommand, taskPushRemote, type TaskMerge } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
-import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
+import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, deliveryWriter, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, gitlinkOverBaselineFiles, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotScopeTarget, baselineCaptures, omittedBaselineGitlink, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
@@ -5058,9 +5058,10 @@ export class DotService {
     const root = existsSync(change.cwd) ? physicalPath(change.cwd) : change.cwd
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
     const look = this.subjectLook()
+    const writer = deliveryWriter(runs)
+    if (writer) this.checkWriteScopeLinks(writer.workspaceRoot, writer.writeScope)
     for (const run of runs) {
       if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
-      this.checkWriteScopeLinks(run.workspaceRoot, run.writeScope)
       for (const ref of run.baselineRefs) {
         const gap = look.baselineGitlinkGap?.(ref, run)
         if (gap) throw new DotError('dot/invalid', gap)
@@ -5069,8 +5070,9 @@ export class DotService {
     const writeScope = deliveryScope(runs)
     const scopes = writeScope.kind === 'workspace-exclusive' ? [{ path: root, type: 'directory' as const }] : writeScope.paths
     const scopeRoot = change.cwd
-    const targets = new Map(scopes.map(scope => [scope, this.scopeTarget(scopeRoot, scope.path, root)]))
-    const scoped = scopePathMatcher(writeScope, root, process.platform, scope => targets.get(scope)!)
+    const targets = this.deliveryTargets(scopeRoot, scopes, root)
+    const scanScope = writeScope.kind === 'paths' ? { kind: 'paths' as const, paths: [...targets.keys()] } : writeScope
+    const scoped = scopePathMatcher(scanScope, root, process.platform, scope => targets.get(scope)!)
     const baselineIgnored = new Set<string>()
     const baselineSaved: string[] = []
     const baselineLinks: SnapshotExclusion[] = []
@@ -5094,7 +5096,7 @@ export class DotService {
       } catch { /* writerPrior below reports the missing or incomplete baseline */ }
     }
     const explicit = writeScope.kind === 'paths'
-      ? writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, targets.get(scope)!) }))
+      ? [...targets].map(([scope, target]) => ({ type: scope.type, rel: relativePath(root, target) }))
       : []
     const currentIgnored = await gitIgnoredPathsAsync(root)
     const ignored = [...new Set([...baselineIgnored, ...currentIgnored])].sort()
@@ -5409,7 +5411,8 @@ export class DotService {
     const scan = (workspaceRoot: string, scope: import('./work.ts').WriteScope | undefined, filter: import('./artifacts.ts').SnapshotFilter) => {
       const liveRoot = existsSync(workspaceRoot) ? physicalPath(workspaceRoot) : workspaceRoot
       if (!scope || scope.kind === 'workspace-exclusive') return scanScope(liveRoot, liveRoot, 'directory', process.platform, filter)
-      const rows = scope.paths.map(item => scanScope(liveRoot, this.scopeTarget(workspaceRoot, item.path, liveRoot), item.type, process.platform, filter))
+      const rows = [...this.deliveryTargets(workspaceRoot, scope.paths, liveRoot)]
+        .map(([item, target]) => scanScope(liveRoot, target, item.type, process.platform, filter))
       return { files: [...new Set(rows.flatMap(row => row.files))], exclusions: [...new Map(rows.flatMap(row => row.exclusions).map(item => [`${foldRel(item.path)}|${item.reason}`, item])).values()] }
     }
     return {
@@ -6515,6 +6518,22 @@ export class DotService {
         throw new DotError('dot/invalid', `refusing an explicit symlink scope at ${target}; scope the link's parent directory instead`)
       }
     }
+  }
+
+  private deliveryTargets<T extends { readonly path: string; readonly type: 'file' | 'directory' }>(
+    root: string, scopes: readonly T[], outputRoot: string,
+  ): Map<T, string> {
+    const dirs = scopes.filter(scope => scope.type === 'directory').map(scope => absoluteScopePath(root, scope.path))
+    const targets = new Map<T, string>()
+    for (const scope of scopes) {
+      try {
+        targets.set(scope, this.scopeTarget(root, scope.path, outputRoot))
+      } catch (error) {
+        const target = absoluteScopePath(root, scope.path)
+        if (scope.type !== 'file' || !dirs.some(dir => dir !== target && isSameOrChildPath(dir, target))) throw error
+      }
+    }
+    return targets
   }
 
   /**

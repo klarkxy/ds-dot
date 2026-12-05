@@ -6766,6 +6766,37 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.each(process.platform === 'win32' ? ['placeholder'] : ['native', 'placeholder'])('delivers a %s symlink created by a directory-scoped writer after an earlier file-scoped run', async kind => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-directory-scope-later-symlink')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      mkdirSync(join(repo, 'src'))
+      writeFileSync(join(repo, 'src', 'target.ts'), 'target')
+      await runGit(['add', 'src/target.ts'], repo)
+      await runGit(['commit', '-m', 'Add link target'], repo)
+      await runGit(['config', 'core.symlinks', 'false'], repo)
+      const blob = await runGit(['hash-object', '-w', '--stdin'], repo, { input: Buffer.from('target.ts') })
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'add the link', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      const dispatched = await h.service.manageTask({
+        action: 'dispatch', task_id: id, instruction: 'inspect', access: 'write',
+        paths: JSON.stringify([{ path: 'src/alias.ts', type: 'file' }]),
+      })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      await h.service.manageTask({ action: 'finish', task_id: id, run_id: runId })
+      await finishIsolated(h, id, cwd => {
+        if (kind === 'native') symlinkSync('target.ts', join(cwd, 'src', 'alias.ts'))
+        else {
+          writeFileSync(join(cwd, 'src', 'alias.ts'), 'target.ts')
+          execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blob},src/alias.ts`], { cwd })
+        }
+      }, JSON.stringify([{ path: 'src', type: 'directory' }]))
+      const verification = h.store.work.verification(h.store.work.change(id)!.closeout!.verificationId)
+      expect(verification?.subject?.changes).toEqual([expect.objectContaining({ path: 'src/alias.ts', kind: 'added' })])
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('finishes an unrelated edit when a gitlink removal was staged before the baseline', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-baseline-staged-gitlink-removal-')
     const h = setup(undefined, undefined, home, { git: runGit })

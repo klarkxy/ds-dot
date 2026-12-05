@@ -164,6 +164,11 @@ export function deliveryScope(runs: readonly RunRecord[]): WriteScope {
     ? run.writeScope.paths.map(item => ({ ...item, path: absoluteScopePath(run.workspaceRoot, item.path) })) : []) }
 }
 
+export function deliveryWriter(runs: readonly RunRecord[]): RunRecord | undefined {
+  return runs.filter(run => run.kind !== 'review' && scopeWrites(run.writeScope))
+    .sort((a, b) => b.createdAt - a.createdAt || Number(b.id.slice(4)) - Number(a.id.slice(4)))[0]
+}
+
 export function scopeContainsPath(scope: WriteScope, root: string, rel: string, platform: NodeJS.Platform = process.platform): boolean {
   return scopePathMatcher(scope, root, platform)(rel)
 }
@@ -434,11 +439,9 @@ export function subjectMaterial(
   const manifest = look.read(subject.artifactRef)
   if (!manifest) return `delivery snapshot ${subject.artifactRef} is missing or incomplete`
   if (!samePhysicalPath(manifest.root, subject.workspaceRoot, platform)) return `delivery snapshot root is not ${subject.workspaceRoot}`
-  for (const run of runs) {
-    if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
-    const gap = look.writeScopeLinkGap?.(run)
-    if (gap) return gap
-  }
+  const writer = deliveryWriter(runs)
+  const scopeLinkGap = writer && look.writeScopeLinkGap?.(writer)
+  if (scopeLinkGap) return scopeLinkGap
   const scoped = scopePathMatcher(subject.writeScope, subject.workspaceRoot, platform)
   if (subject.writeScope && scopeKey(subject.writeScope, subject.workspaceRoot, platform) !== scopeKey(deliveryScope(runs), subject.workspaceRoot, platform)) return 'delivery scope does not match the writer runs'
   if (manifest.saved.some(entry => !scoped(entry.path)) || manifest.deleted.some(name => !scoped(name))) return 'snapshot contains a path outside the delivery scope'

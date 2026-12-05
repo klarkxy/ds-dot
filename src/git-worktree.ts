@@ -297,7 +297,7 @@ export async function commitDelivery(input: {
   }
   const unexpectedCommitted = async (commit: string): Promise<string[]> => {
     if (!input.baseSha) return []
-    const diff = await git(['diff', '--name-only', '-z', '--no-renames', input.baseSha, commit], worktree, { raw: true })
+    const diff = await git(['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', input.baseSha, commit], worktree, { raw: true })
     return nulPaths(diff).filter(name => !touched.has(name))
   }
   const extraCommittedBefore = await unexpectedCommitted(before)
@@ -317,7 +317,7 @@ export async function commitDelivery(input: {
   if (deleted.length > 0) await git(['update-index', '--force-remove', '--', ...deleted], worktree)
   if (present.length > 0) await git(['--literal-pathspecs', 'add', '-f', '--', ...present], worktree)
   for (const file of gitlinks) await git(['update-index', '--add', '--cacheinfo', `160000,${expectedOids.get(file.path)},${file.path}`], worktree)
-  const clean = await git(['diff', '--cached', '--quiet'], worktree).then(() => true, () => false)
+  const clean = await git(['diff', '--cached', '--quiet', '--ignore-submodules=none'], worktree).then(() => true, () => false)
   if (!clean) {
     await git(['commit', '-m', input.message], worktree)
   }
@@ -347,7 +347,7 @@ export async function commitDelivery(input: {
 export const deliveryRef = (branch: string): string => `refs/dot/deliveries/${branch}`
 
 export async function committedDeliveryPaths(repoRoot: string, baseSha: string, commitSha: string, git: GitRunner): Promise<{ deliveredPaths: string[]; addedPaths: string[] }> {
-  const fields = nulPaths(await git(['diff', '--name-status', '-z', '--no-renames', baseSha, commitSha], repoRoot, { raw: true }))
+  const fields = nulPaths(await git(['diff', '--name-status', '-z', '--no-renames', '--ignore-submodules=none', baseSha, commitSha], repoRoot, { raw: true }))
   const deliveredPaths: string[] = []
   const addedPaths: string[] = []
   for (let index = 0; index < fields.length; index += 2) {

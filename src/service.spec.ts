@@ -6422,6 +6422,28 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('merges a gitlink bump even when Git configuration ignores submodule diffs', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-gitlink-config-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const before = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['commit', '--allow-empty', '-m', 'Second commit'], repo)
+      const after = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `160000,${before},module`], repo)
+      mkdirSync(join(repo, 'module'))
+      await runGit(['commit', '-m', 'Track the gitlink'], repo)
+      await runGit(['config', 'diff.ignoreSubmodules', 'all'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Bump', goal: 'bump module', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => {
+        execFileSync('git', ['-C', cwd, 'update-index', '--cacheinfo', `160000,${after},module`])
+      })
+      await expect(h.service.integrateWork(id, 'merge')).resolves.toMatchObject({ ok: true })
+      expect(await runGit(['ls-tree', 'HEAD', 'module'], repo)).toBe(`160000 commit ${after}\tmodule`)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('preserves the symlink mode in a checkout that represents tracked symlinks as plain text', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-symlink-placeholder-')
     const h = setup(undefined, undefined, home, { git: runGit })

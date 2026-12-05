@@ -797,6 +797,30 @@ export async function gitIgnoredPathsAsync(root: string): Promise<readonly strin
   })
 }
 
+export function deliveryIgnoredPaths(
+  root: string,
+  current: readonly string[],
+  baseline: ReadonlySet<string>,
+  baselineFiles: ReadonlySet<string>,
+): readonly string[] {
+  const ignored = new Set(current)
+  const currentKeys = new Set(current.map(item => foldRel(item)))
+  for (const rel of baseline) {
+    const key = foldRel(rel)
+    if (currentKeys.has(key)) continue
+    if (baselineFiles.has(key)) {
+      const target = join(root, rel)
+      try {
+        if (lstatSync(target, { throwIfNoEntry: false })?.isDirectory() && !linkAt(target)) continue
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error
+      }
+    }
+    ignored.add(rel)
+  }
+  return [...ignored].sort()
+}
+
 export interface SnapshotFilter {
   readonly ignored: readonly string[]
   readonly protected: readonly string[]

@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
-  baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync, snapshotScopeTarget,
+  baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync, snapshotScopeTarget,
   saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES, omittedBaselineGitlink,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
@@ -296,6 +296,16 @@ it.skipIf(!gitAvailable)('keeps an ignored symlink from masking a directory at t
     for (const scan of [scanScope(root, root, 'directory', process.platform, filter), await scanScopeAsync(root, root, 'directory', process.platform, filter)]) {
       expect(scan.exclusions).toContainEqual({ path: 'alias', reason: 'ignored file' })
     }
+    rmSync(join(root, 'alias'))
+    mkdirSync(join(root, 'alias'))
+    writeFileSync(join(root, 'alias', 'file.txt'), 'replacement')
+    const baseline = new Set(filter.ignored)
+    const carried = snapshotFilter({ ignored: deliveryIgnoredPaths(root, [], baseline, new Set(['alias'])) })
+    for (const scan of [scanScope(root, root, 'directory', process.platform, carried), await scanScopeAsync(root, root, 'directory', process.platform, carried)]) {
+      expect(scan.files).toContain('alias/file.txt')
+      expect(scan.exclusions).not.toContainEqual({ path: 'alias', reason: 'ignored directory' })
+    }
+    expect(deliveryIgnoredPaths(root, ['alias'], baseline, new Set(['alias']))).toEqual(['alias'])
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 

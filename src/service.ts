@@ -15,7 +15,7 @@ import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCom
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, contributionGap, matchesPriorSnapshot, parseEvidenceRef, reportBullet, deliveryScope, deliveryWriter, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, gitlinkOverBaselineFiles, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotPlaceholderHash, snapshotScopeTarget, baselineCaptures, omittedBaselineGitlink, wipeArtifacts, SnapshotScopeLinkError, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
+import { captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, foldRel, gitIgnoredPathsAsync, gitlinkOverBaselineFiles, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotPlaceholderHash, snapshotScopeTarget, baselineCaptures, omittedBaselineGitlink, wipeArtifacts, SnapshotScopeLinkError, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -5074,6 +5074,8 @@ export class DotService {
     const scanScope = writeScope.kind === 'paths' ? { kind: 'paths' as const, paths: [...targets.keys()] } : writeScope
     const scoped = scopePathMatcher(scanScope, root, process.platform, scope => targets.get(scope)!)
     const baselineIgnored = new Set<string>()
+    const baselineIgnoredFiles = new Set<string>()
+    const baselineIgnoredDirs = new Set<string>()
     const baselineSaved: string[] = []
     const baselineLinks: SnapshotExclusion[] = []
     for (const ref of change.baselineRefs) {
@@ -5089,9 +5091,11 @@ export class DotService {
           if (rel !== undefined) baselineSaved.push(rel)
         }
         for (const item of manifest.exclusions ?? []) {
-          if (!isLinkReason(item.reason)) continue
           const rel = rebase(item.path)
-          if (rel !== undefined) baselineLinks.push({ path: rel, reason: item.reason })
+          if (rel === undefined) continue
+          if (isLinkReason(item.reason)) baselineLinks.push({ path: rel, reason: item.reason })
+          else if (item.reason === 'ignored file') baselineIgnoredFiles.add(foldRel(rel))
+          else if (item.reason === 'ignored directory') baselineIgnoredDirs.add(foldRel(rel))
         }
       } catch { /* writerPrior below reports the missing or incomplete baseline */ }
     }
@@ -5099,7 +5103,8 @@ export class DotService {
       ? [...targets].map(([scope, target]) => ({ type: scope.type, rel: relativePath(root, target) }))
       : []
     const currentIgnored = await gitIgnoredPathsAsync(root)
-    const ignored = [...new Set([...baselineIgnored, ...currentIgnored])].sort()
+    for (const dir of baselineIgnoredDirs) baselineIgnoredFiles.delete(dir)
+    const ignored = deliveryIgnoredPaths(root, currentIgnored, baselineIgnored, baselineIgnoredFiles)
     const gitProtected = [...new Set([...baselineSaved, ...baselineLinks.map(item => item.path), ...explicit.filter(item => item.type === 'file').map(item => item.rel)].filter(path => path !== ''))].sort()
     const gitOpenDirs = [...new Set(explicit.filter(item => item.type === 'directory' && item.rel !== '').map(item => item.rel))].sort()
     const filter = snapshotFilter({ ignored, protected: gitProtected, openDirs: gitOpenDirs, legacyLinks: baselineLinks })

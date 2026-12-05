@@ -45,6 +45,51 @@ function initGitRepo(): string {
   return root
 }
 
+it.skipIf(!gitAvailable)('normalizes a Windows-style relative symlink target to Git slashes', () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('config', 'core.symlinks', 'false')
+    writeFileSync(join(root, 'alias'), 'src\\target')
+    const oid = git('hash-object', '-w', 'alias')
+    git('update-index', '--add', '--cacheinfo', `120000,${oid},alias`)
+    expect(scanScope(root, root, 'directory', 'win32').nodes?.get('alias')?.body.toString()).toBe('src/target')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(!gitAvailable || process.platform !== 'win32')('normalizes a native Windows file symlink with a backslash target', ({ skip }) => {
+  const root = initGitRepo()
+  try {
+    mkdirSync(join(root, 'src'))
+    writeFileSync(join(root, 'src', 'target'), 'body')
+    try { symlinkSync('src\\target', join(root, 'alias'), 'file') } catch (error) {
+      if (['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return skip()
+      throw error
+    }
+    expect(scanScope(root, root, 'directory').nodes?.get('alias')?.body.toString()).toBe('src/target')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(!gitAvailable)('excludes absolute directory junctions without walking their targets', async () => {
+  const root = initGitRepo()
+  try {
+    const target = join(root, 'target')
+    mkdirSync(target)
+    writeFileSync(join(target, 'file'), 'body')
+    symlinkSync(target, join(root, 'junction'), process.platform === 'win32' ? 'junction' : 'dir')
+    for (const scan of [scanScope(root, root, 'directory'), await scanScopeAsync(root, root, 'directory')]) {
+      expect(scan.files).toEqual(['target/file'])
+      expect(scan.exclusions).toContainEqual(expect.objectContaining({ path: 'junction' }))
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 it.skipIf(!gitAvailable)('keeps scoped Git baseline bytes through edits, checkout removal and Git GC', async () => {
   const h = workHarness()
   const repo = initGitRepo()

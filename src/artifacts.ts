@@ -910,7 +910,8 @@ function linkBody(root: string, target: string, body: Buffer, platform: NodeJS.P
       }
       return current
     }
-    return resolveTarget(parent, body) ? body : undefined
+    if (!resolveTarget(parent, body)) return undefined
+    return platform === 'win32' ? Buffer.from(body.toString().replaceAll('\\', '/')) : body
   } catch { return undefined }
 }
 

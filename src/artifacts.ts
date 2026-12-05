@@ -1144,8 +1144,8 @@ export function gitlinkOverBaselineFiles(manifest: SnapshotManifest): string | u
       checked.add(key)
       const target = join(root, parent)
       if (!scopeParentClear(root, target, index, process.platform)) continue
-      const node = scanNode(root, target, index, linkAt(target), process.platform)
-      if (node && 'node' in node && node.node === 'gitlink') return parent
+      const stat = lstatSync(target, { throwIfNoEntry: false })
+      if (!stat || (stat.isDirectory() && !linkAt(target) && existsSync(join(target, '.git')))) return parent
     }
   }
   return undefined

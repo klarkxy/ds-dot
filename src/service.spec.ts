@@ -6715,7 +6715,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it('accepts ordinary baseline files under a non-checkout directory still indexed as a gitlink', async () => {
+  it.each([false, true])('accepts ordinary baseline files under a non-checkout directory still indexed as a gitlink (now ignored: %s)', async ignored => {
     const { repo, home, cleanup } = makeSpecRepo('dot-plain-gitlink-baseline-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6726,7 +6726,10 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const { id } = JSON.parse(await h.service.manageTask({
         action: 'create', title: 'Edit', goal: 'edit the file', dir: repo, isolation: 'none', human_review: true,
       })) as { id: string }
-      await finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'module', 'file.ts'), 'edited'))
+      await finishIsolated(h, id, cwd => {
+        if (ignored) writeFileSync(join(cwd, '.git', 'info', 'exclude'), 'module/file.ts\n')
+        writeFileSync(join(cwd, 'module', 'file.ts'), 'edited')
+      })
       const change = h.store.work.change(id)!
       expect(h.store.work.verification(change.closeout!.verificationId)?.subject?.changes)
         .toEqual([expect.objectContaining({ path: 'module/file.ts', kind: 'modified' })])

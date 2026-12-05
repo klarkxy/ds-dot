@@ -6683,6 +6683,26 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('accepts and merges a delivery replacing a tracked file with a directory', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-file-to-dir-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      writeFileSync(join(repo, 'replace'), 'original')
+      await runGit(['add', 'replace'], repo)
+      await runGit(['commit', '-m', 'add file to replace'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Replace file', goal: 'land', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => {
+        rmSync(join(cwd, 'replace'))
+        mkdirSync(join(cwd, 'replace'))
+        writeFileSync(join(cwd, 'replace', 'child'), 'accepted')
+      })
+      expect(await h.service.integrateWork(id, 'merge')).toMatchObject({ ok: true })
+      expect(readFileSync(join(repo, 'replace', 'child'), 'utf-8')).toBe('accepted')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('integrate verifies a legacy accepted delivery without a stored commit', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-iso-verify-')
     const h = setup(undefined, undefined, home, { git: runGit })

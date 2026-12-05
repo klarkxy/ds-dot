@@ -5,7 +5,7 @@
  * delivery from the panel; nothing here touches a checkout dot did not create.
  */
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import path, { isAbsolute, join, relative, resolve } from 'node:path'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
@@ -213,9 +213,9 @@ const treeEntries = async (worktree: string, commit: string, paths: readonly str
  * Commit exactly the accepted delivery in the worktree — nothing a stray write
  * added afterwards, and no unaccepted commits already landed on the branch.
  * Delivered files must match the acceptance snapshot byte for byte, delivered
- * deletions must be absent, git must report no other modified or untracked
- * path (apart from untracked snapshot exclusions), and when `baseSha` is given `baseSha..HEAD` must contain only delivered
- * paths whose committed blobs match acceptance. Anything else refuses with
+ * deleted files must be gone, git must report no other modified or untracked
+ * path (apart from untracked snapshot exclusions), and when `baseSha` is given
+ * `baseSha..HEAD` must contain only delivered paths whose committed blobs match acceptance. Anything else refuses with
  * `worktree changed since acceptance`, leaving the tree untouched for retry.
  */
 export async function commitDelivery(input: {
@@ -237,7 +237,9 @@ export async function commitDelivery(input: {
   for (const file of input.files) {
     const target = join(worktree, file.path)
     if (file.kind === 'deleted') {
-      if (existsSync(target)) return { ok: false, message: `worktree changed since acceptance: ${file.path} was restored` }
+      if (existsSync(target) && !lstatSync(target).isDirectory()) {
+        return { ok: false, message: `worktree changed since acceptance: ${file.path} was restored` }
+      }
       continue
     }
     if (!existsSync(target)) return { ok: false, message: `worktree changed since acceptance: ${file.path} is missing` }
@@ -273,11 +275,11 @@ export async function commitDelivery(input: {
   }
   const present = input.files.filter(file => file.kind !== 'deleted').map(file => file.path)
   const deleted = input.files.filter(file => file.kind === 'deleted').map(file => file.path)
-  // -f so an ignored-but-delivered file is staged; --cached --ignore-unmatch
-  // stages each delivered removal without touching other index entries.
+  // Remove exact index entries before adding files that may replace them
+  // with directories. -f so an ignored-but-delivered file is staged.
   // --literal-pathspecs keeps names like app/[id]/page.tsx exact, never globs.
+  if (deleted.length > 0) await git(['update-index', '--force-remove', '--', ...deleted], worktree)
   if (present.length > 0) await git(['--literal-pathspecs', 'add', '-f', '--', ...present], worktree)
-  if (deleted.length > 0) await git(['--literal-pathspecs', 'rm', '-q', '--cached', '--ignore-unmatch', '--', ...deleted], worktree)
   const clean = await git(['diff', '--cached', '--quiet'], worktree).then(() => true, () => false)
   if (!clean) {
     await git(['commit', '-m', input.message], worktree)
@@ -291,7 +293,7 @@ export async function commitDelivery(input: {
   for (const file of input.files) {
     const entry = headEntries.get(file.path)
     if (file.kind === 'deleted') {
-      if (entry) return { ok: false, message: `worktree changed since acceptance: ${file.path} is still committed at HEAD` }
+      if (entry && entry.type !== 'tree') return { ok: false, message: `worktree changed since acceptance: ${file.path} is still committed at HEAD` }
       continue
     }
     if (!entry || entry.type !== 'blob') {

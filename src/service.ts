@@ -5,7 +5,7 @@
  * entry wires host events into it; the preset child plugin exposes its
  * operations as model tools.
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { mkdir } from 'node:fs/promises'
@@ -5071,7 +5071,8 @@ export class DotService {
     const scopes = writeScope.kind === 'workspace-exclusive' ? [{ path: root, type: 'directory' as const }] : writeScope.paths
     const scopeRoot = change.cwd
     const targets = this.deliveryTargets(scopeRoot, scopes, root)
-    const scoped = scopePathMatcher(writeScope, root, process.platform, scope => targets.get(scope)!)
+    const scanScope = writeScope.kind === 'paths' ? { kind: 'paths' as const, paths: [...targets.keys()] } : writeScope
+    const scoped = scopePathMatcher(scanScope, root, process.platform, scope => targets.get(scope)!)
     const baselineIgnored = new Set<string>()
     const baselineSaved: string[] = []
     const baselineLinks: SnapshotExclusion[] = []
@@ -6522,7 +6523,17 @@ export class DotService {
   private deliveryTargets<T extends { readonly path: string; readonly type: 'file' | 'directory' }>(
     root: string, scopes: readonly T[], outputRoot: string,
   ): Map<T, string> {
-    return new Map(scopes.map(scope => [scope, this.scopeTarget(root, scope.path, outputRoot)]))
+    const targets = new Map(scopes.map(scope => [scope, this.scopeTarget(root, scope.path, outputRoot)]))
+    const dirs = [...targets].filter(([scope]) => scope.type === 'directory').map(([, target]) => target)
+    for (const [scope, target] of targets) {
+      if (scope.type !== 'file' || !dirs.some(dir => dir !== target && isSameOrChildPath(dir, target))) continue
+      try { lstatSync(target) } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+        targets.delete(scope)
+      }
+    }
+    return targets
   }
 
   /**

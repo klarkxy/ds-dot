@@ -1123,7 +1123,11 @@ export function snapshotScopeTarget(root: string, scope: string, platform: NodeJ
   while (cursor !== boundary) {
     const parent = api.dirname(cursor)
     const spelling = platform === 'win32' ? onDiskPath(cursor, platform) : cursor
-    if (lstatSync(spelling, { throwIfNoEntry: false }) && linkAt(spelling, platform)) {
+    let stat: ReturnType<typeof lstatSync> | undefined
+    try { stat = lstatSync(spelling, { throwIfNoEntry: false }) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error
+    }
+    if (stat && linkAt(spelling, platform)) {
       const hint = cursor === leaf ? "; scope the link's parent directory instead" : ''
       throw new SnapshotError(`refusing to follow a link at ${cursor}${hint}`)
     }

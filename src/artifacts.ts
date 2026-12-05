@@ -11,6 +11,7 @@ import { constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import { link, lstat as lstatAsync, mkdir, open, readdir as readdirAsync, readlink as readlinkAsync, realpath as realpathAsync, rm, stat as statAsync, writeFile, type FileHandle } from 'node:fs/promises'
 import path, { basename, dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { credentialLikePath } from './approval-risk.ts'
 import { absoluteScopePath, canonicalPath, scopeWrites, type WriteScope } from './work.ts'
 
 /** Maximum single-file size admitted into a snapshot (64 MiB). */
@@ -56,7 +57,11 @@ export interface SnapshotEntry {
   readonly sha256: string
   readonly bytes: number
   readonly deleted?: boolean
+  readonly node?: SnapshotNode
 }
+
+export type SnapshotNode = 'symlink' | 'gitlink'
+interface SnapshotNodeBody { readonly node: SnapshotNode; readonly body: Uint8Array }
 
 export interface SnapshotExclusion {
   readonly path: string
@@ -92,13 +97,14 @@ export interface SnapshotSource {
   readonly path: string
   readonly body?: Uint8Array
   readonly deleted?: boolean
+  readonly node?: SnapshotNode
 }
 
-export interface SnapshotFile {
+export type SnapshotFile = {
   readonly path: string
   readonly source: string
   readonly maxFileBytes: number
-}
+} | ({ readonly path: string } & SnapshotNodeBody)
 
 export interface SnapshotCapture {
   readonly root: string
@@ -128,6 +134,15 @@ export function sha256(body: Uint8Array): string {
   return createHash('sha256').update(body).digest('hex')
 }
 
+export function snapshotDigest(body: Uint8Array, node?: SnapshotNode): string {
+  return snapshotHasher(node).update(body).digest('hex')
+}
+
+function snapshotHasher(node?: SnapshotNode) {
+  const hash = createHash('sha256')
+  return node ? hash.update(`${node}\0`) : hash
+}
+
 /** Write the legacy local-blob layout for fixture snapshots. */
 export function saveLocalSnapshot(dir: string, files: readonly SnapshotSource[], failOn?: string, capture?: SnapshotCapture): SnapshotManifest {
   const manifestPath = join(dir, 'manifest.json')
@@ -143,14 +158,14 @@ export function saveLocalSnapshot(dir: string, files: readonly SnapshotSource[],
       continue
     }
     if (!file.body) throw new SnapshotError(`missing body for ${file.path}`)
-    const hash = sha256(file.body)
+    const hash = snapshotDigest(file.body, file.node)
     const target = join(blobs, hash)
     if (!existsSync(target)) {
       writeFileSync(target, file.body, { flag: 'wx' })
-    } else if (sha256(readFileSync(target)) !== hash) {
+    } else if (snapshotDigest(readFileSync(target), file.node) !== hash) {
       throw new SnapshotError(`corrupt blob ${file.path}`)
     }
-    saved.push({ path: file.path, sha256: hash, bytes: file.body.byteLength })
+    saved.push({ path: file.path, sha256: hash, bytes: file.body.byteLength, ...(file.node ? { node: file.node } : {}) })
   }
   const manifest = snapshotManifest(saved, deleted, capture)
   writeFileSync(manifestPath, JSON.stringify(manifest))
@@ -171,7 +186,7 @@ function snapshotManifest(saved: SnapshotEntry[], deleted: string[], capture?: S
   }
 }
 
-async function digestFile(file: string, rel: string, limit: number, copy?: FileHandle, expectedBytes?: number, gitHash?: 'sha1' | 'sha256'): Promise<{ sha256: string; bytes: number; oid?: string }> {
+async function digestFile(file: string, rel: string, limit: number, copy?: FileHandle, expectedBytes?: number, gitHash?: 'sha1' | 'sha256', node?: SnapshotNode): Promise<{ sha256: string; bytes: number; oid?: string }> {
   if (process.platform === 'win32' && await isLinkAsync(file, process.platform)) {
     throw new SnapshotError(`refusing to follow a link at ${file}`)
   }
@@ -185,7 +200,7 @@ async function digestFile(file: string, rel: string, limit: number, copy?: FileH
     }
     if (expectedBytes !== undefined && info.size !== expectedBytes) throw new SnapshotError(`corrupt blob ${rel}`)
     checkSize(info.size)
-    const hash = createHash('sha256')
+    const hash = snapshotHasher(node)
     const object = gitHash && createHash(gitHash).update(`blob ${info.size}\0`)
     const buffer = Buffer.allocUnsafe(128 * 1024)
     let bytes = 0
@@ -207,7 +222,7 @@ async function digestFile(file: string, rel: string, limit: number, copy?: FileH
 
 async function verifyBlob(target: string, entry: SnapshotEntry): Promise<boolean> {
   let stored: Awaited<ReturnType<typeof digestFile>>
-  try { stored = await digestFile(target, entry.path, entry.bytes, undefined, entry.bytes) } catch (error) {
+  try { stored = await digestFile(target, entry.path, entry.bytes, undefined, entry.bytes, undefined, entry.node) } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
     throw error
   }
@@ -262,12 +277,16 @@ interface GitObjectCandidate {
 
 async function saveBlob(cas: string, blobs: string, file: SnapshotFile, verified: Set<string>, candidate?: GitObjectCandidate, fromGit?: Map<string, string>): Promise<SnapshotEntry> {
   const sourceDigest = async (copy?: FileHandle) => {
+    if ('node' in file) {
+      if (copy) await copy.writeFile(file.body)
+      return { sha256: snapshotDigest(file.body, file.node), bytes: file.body.byteLength, oid: undefined }
+    }
     try { return await digestFile(file.source, file.path, file.maxFileBytes, copy, undefined, copy ? undefined : candidate?.algorithm) } catch (error) {
       throw new SnapshotSourceError(error instanceof Error ? error.message : `could not read ${file.path}`)
     }
   }
   const digest = await sourceDigest()
-  const entry = { path: file.path, sha256: digest.sha256, bytes: digest.bytes }
+  const entry = { path: file.path, sha256: digest.sha256, bytes: digest.bytes, ...('node' in file ? { node: file.node } : {}) }
   if (candidate && digest.oid === candidate.oid && fromGit) {
     fromGit.set(file.path, candidate.oid)
     return entry
@@ -494,6 +513,8 @@ function resolveBlobPath(dir: string, hash: string): string {
 export function captureScope(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, maxFileBytes = SNAPSHOT_MAX_FILE_BYTES, filter?: SnapshotFilter): ScopeCapture {
   const scanned = scanScope(root, scope, type, platform, filter)
   const files: SnapshotSource[] = scanned.files.map(rel => {
+    const node = scanned.nodes?.get(rel)
+    if (node) return { path: rel, ...node }
     const full = join(root, ...rel.split('/'))
     const size = statSync(full).size
     if (size > maxFileBytes) {
@@ -509,6 +530,8 @@ export async function captureScopeAsync(root: string, scope: string, type: 'file
   const scanned = await scanScopeAsync(root, scope, type, platform, filter)
   const files = []
   for (const rel of scanned.files) {
+    const node = scanned.nodes?.get(rel)
+    if (node) { files.push({ path: rel, ...node }); continue }
     const source = join(root, ...rel.split('/'))
     const info = await statAsync(source)
     if (info.size > maxFileBytes) throw new SnapshotError(`file ${rel} exceeds snapshot size limit (${info.size} > ${maxFileBytes} bytes)`)
@@ -552,7 +575,7 @@ function readSavedBody(dir: string, manifest: SnapshotManifest, entry: SnapshotE
   const body = git && Object.hasOwn(git.objects, entry.path)
     ? execFileSync('git', [...gitObjectArgs(git.commonDir), 'cat-file', 'blob', git.objects[entry.path]!], { ...gitOptions, stdio: ['ignore', 'pipe', 'ignore'] })
     : readFileSync(resolveBlobPath(dir, entry.sha256))
-  if (sha256(body) !== entry.sha256 || body.byteLength !== entry.bytes) throw new SnapshotError(`corrupt blob ${entry.path}`)
+  if (snapshotDigest(body, entry.node) !== entry.sha256 || body.byteLength !== entry.bytes) throw new SnapshotError(`corrupt blob ${entry.path}`)
   return body
 }
 
@@ -595,20 +618,22 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
       return { ok: false, reason: error instanceof Error ? error.message : 'scope could not be resolved' }
     }
     if (!pathIsInside(expected, canonicalPath(absolute, platform), platform)) return { ok: false, reason: `scope ${scope.path} is outside ${run.workspaceRoot}` }
-    let live: readonly string[]
+    let live: ScopeScan
     try {
-      live = scanScope(manifest.root, absolute, scope.type, platform, snapshotFilter({ ignored: manifest.gitIgnored, protected: manifest.gitProtected, openDirs: manifest.gitOpenDirs })).files
+      live = scanScope(manifest.root, absolute, scope.type, platform, snapshotFilter({ ignored: manifest.gitIgnored, protected: manifest.gitProtected, openDirs: manifest.gitOpenDirs }))
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : 'scope could not be read' }
     }
-    for (const rel of live) {
+    for (const rel of live.files) {
       if (manifest.deleted.some(item => sameRel(item, rel, platform))) return { ok: false, reason: `deleted path still exists: ${rel}` }
       const saved = manifest.saved.find(item => sameRel(item.path, rel, platform))
       if (!saved) return { ok: false, reason: `omitted ${rel}` }
-      const body = readFileSync(join(manifest.root, ...rel.split('/')))
-      if (sha256(body) !== saved.sha256 || body.byteLength !== saved.bytes) return { ok: false, reason: `content mismatch ${rel}` }
+      const node = live.nodes?.get(rel)
+      if (node?.node !== saved.node) return { ok: false, reason: `content mismatch ${rel}` }
+      const body = node?.body ?? readSnapshotRegular(manifest.root, rel)
+      if (!body || snapshotDigest(body, saved.node) !== saved.sha256 || body.byteLength !== saved.bytes) return { ok: false, reason: `content mismatch ${rel}` }
     }
-    if (live.length === 0) {
+    if (live.files.length === 0) {
       const noted = [
         ...manifest.saved.map(item => item.path),
         ...manifest.deleted,
@@ -817,23 +842,164 @@ function addPathAndAncestors(paths: Set<string>, rel: string, platform: NodeJS.P
 
 export interface ScopeScan {
   readonly files: readonly string[]
+  readonly nodes?: ReadonlyMap<string, SnapshotNodeBody>
   readonly exclusions: readonly SnapshotExclusion[]
   readonly gitIgnored?: readonly string[]
   readonly gitProtected?: readonly string[]
   readonly gitOpenDirs?: readonly string[]
 }
 
+interface SnapshotGitIndex {
+  readonly root: string
+  readonly gitlinks: ReadonlyMap<string, string>
+  readonly placeholders: ReadonlySet<string>
+}
+
+function snapshotGitIndex(root: Buffer, index: Buffer, symlinks: boolean, platform: NodeJS.Platform): SnapshotGitIndex {
+  const gitlinks = new Map<string, string>()
+  const placeholders = new Set<string>()
+  for (const record of index.toString().split('\0')) {
+    const row = /^(160000|120000) ([a-f0-9]+) 0\t([\s\S]+)$/.exec(record)
+    if (!row || !GIT_OID.test(row[2]!)) continue
+    const name = foldRel(row[3]!, platform)
+    if (row[1] === '160000') gitlinks.set(name, row[2]!)
+    else if (!symlinks) placeholders.add(name)
+  }
+  return { root: root.toString().replace(/\r?\n$/, ''), gitlinks, placeholders }
+}
+
+function readSnapshotGitIndex(root: string, platform: NodeJS.Platform): SnapshotGitIndex | undefined {
+  try {
+    const git = (...args: string[]) => execFileSync('git', args, { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] })
+    const top = git('rev-parse', '--show-toplevel')
+    let symlinks = true
+    try { symlinks = git('config', '--bool', 'core.symlinks').toString().trim() !== 'false' } catch { /* unset */ }
+    return snapshotGitIndex(top, git('ls-files', '--stage', '-z'), symlinks, platform)
+  } catch { return undefined }
+}
+
+function linkBody(root: string, target: string, body: Buffer, platform: NodeJS.Platform): Buffer | undefined {
+  try {
+    const boundary = realpathSync(root)
+    const parent = realpathSync(dirname(target))
+    if (!pathIsInside(boundary, parent, platform)) return undefined
+    const api = platform === 'win32' ? path.win32 : path.posix
+    let remaining = 40
+    const resolveTarget = (initial: string, bytes: Buffer): string | undefined => {
+      const raw = bytes.toString()
+      if (--remaining < 0 || !raw || raw.includes('\0') || !Buffer.from(raw).equals(bytes)
+        || path.posix.isAbsolute(raw) || path.win32.isAbsolute(raw) || /^[a-z]:/i.test(raw)
+        || (platform !== 'win32' && raw.includes('\\'))) return undefined
+      let current = initial
+      for (const part of raw.split(platform === 'win32' ? /[/\\]/ : '/')) {
+        if (part === '' || part === '.') continue
+        current = part === '..' ? dirname(current) : join(current, part)
+        if (!pathIsInside(boundary, current, platform) || credentialLikePath(current) || foldRel(api.basename(current), platform) === '.git') return undefined
+        const stat = lstatSync(current, { throwIfNoEntry: false })
+        if (stat?.isSymbolicLink()) {
+          const next = resolveTarget(dirname(current), readlinkSync(current, { encoding: 'buffer' }))
+          if (!next) return undefined
+          current = next
+        } else if (stat && linkAt(current, platform)) return undefined
+      }
+      return current
+    }
+    return resolveTarget(parent, body) ? body : undefined
+  } catch { return undefined }
+}
+
+function scopeParentClear(root: string, target: string, index: SnapshotGitIndex | undefined, platform: NodeJS.Platform): boolean {
+  if (!pathIsInside(root, target, platform)) return false
+  const rel = relativePath(root, target)
+  let current = root
+  for (const component of rel.split('/').slice(0, -1)) {
+    current = join(current, component)
+    if (index?.gitlinks.has(foldRel(relativePath(root, current), platform))) return false
+    const stat = lstatSync(current, { throwIfNoEntry: false })
+    if (stat && (!stat.isDirectory() || linkAt(current, platform))) return false
+  }
+  return true
+}
+
+function gitlinkBody(target: string, indexOid: string): Buffer | undefined {
+  const stat = lstatSync(target, { throwIfNoEntry: false })
+  if (stat && (!stat.isDirectory() || linkAt(target))) return undefined
+  if (!stat || !existsSync(join(target, '.git'))) return Buffer.from(indexOid)
+  const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', ...args], { ...gitOptions, cwd: target, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()
+  if (git('rev-parse', '--show-prefix') !== '') return undefined
+  const head = git('rev-parse', '--verify', 'HEAD^{commit}')
+  return GIT_OID.test(head) ? Buffer.from(head) : undefined
+}
+
+function scanNode(root: string, target: string, index: SnapshotGitIndex | undefined, linked: boolean, platform: NodeJS.Platform): SnapshotNodeBody | undefined {
+  const rel = relativePath(root, target)
+  const key = foldRel(rel, platform)
+  const oid = index?.gitlinks.get(key)
+  if (oid) {
+    const body = gitlinkBody(target, oid)
+    if (!body) throw new SnapshotError(`could not read gitlink ${relativePath(root, target)}`)
+    return { node: 'gitlink', body }
+  }
+  if (index && !credentialLikePath(target)) {
+    const placeholder = !linked && index.placeholders.has(key)
+    const raw = placeholder ? readSnapshotRegular(root, rel) : linked ? readLinkBytes(target) : undefined
+    if (raw) {
+      const body = linkBody(index.root, target, raw, platform)
+      if (body) return { node: 'symlink', body }
+      if (placeholder) throw new SnapshotError(`refusing to capture an unsafe symlink at ${rel}`)
+    }
+  }
+  return undefined
+}
+
+function readLinkBytes(target: string): Buffer | undefined {
+  try { return readlinkSync(target, { encoding: 'buffer' }) } catch { return undefined }
+}
+
+export function readSnapshotNode(root: string, rel: string, node: SnapshotNode): Uint8Array | undefined {
+  const target = join(root, ...rel.split('/'))
+  const index = readSnapshotGitIndex(root, process.platform)
+  if (!scopeParentClear(root, target, index, process.platform)) return undefined
+  const actual = scanNode(root, target, index, linkAt(target), process.platform)
+  return actual?.node === node ? actual.body : undefined
+}
+
+export function readSnapshotRegular(root: string, rel: string): Buffer | undefined {
+  const target = join(root, ...rel.split('/'))
+  if (!scopeParentClear(root, target, undefined, process.platform) || !lstatSync(target, { throwIfNoEntry: false })?.isFile() || linkAt(target)) return undefined
+  return readFileSync(target, { flag: process.platform === 'win32' ? 'r' : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK })
+}
+
+function appendAbsentGitlinks(root: string, scope: string, index: SnapshotGitIndex | undefined, platform: NodeJS.Platform, active: ActiveSnapshotFilter, files: string[], nodes: Map<string, SnapshotNodeBody>): void {
+  if (!index) return
+  for (const [rel, oid] of index.gitlinks) {
+    const target = join(root, ...rel.split('/'))
+    if (!pathIsInside(scope, target, platform) || nodes.has(rel) || ignoredCovers(active, rel, platform)
+      || rel.split('/').some(part => ignoredDirName(part, platform)) || !scopeParentClear(root, target, index, platform)
+      || lstatSync(target, { throwIfNoEntry: false })) continue
+    files.push(rel)
+    nodes.set(rel, { node: 'gitlink', body: Buffer.from(oid) })
+  }
+}
+
 /**
  * Walk one explicit scope and name live files plus top-level exclusions.
- * Does not read file bodies. Child dependency/VCS trees and links are recorded
- * and not traversed. A link at the target is refused; an explicit directory is
+ * Does not read file bodies. Child dependency/VCS trees and external links
+ * are excluded. Internal links and gitlinks are leaves. An explicit directory is
  * walked even when its basename is ignored. Omitting `filter` computes the
  * current git-ignore set once; passing a filter uses it verbatim so
  * manifest-controlled rescans cannot drift.
  */
 export function scanScope(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, filter?: SnapshotFilter): ScopeScan {
-  if (!existsSync(scope)) return { files: [], exclusions: [] }
-  if (isLink(scope, platform)) throw new SnapshotError(`refusing to follow a link at ${scope}`)
+  const index = readSnapshotGitIndex(root, platform)
+  if (!scopeParentClear(root, scope, index, platform)) throw new SnapshotError(`refusing to cross a link or gitlink at ${scope}`)
+  const stat = lstatSync(scope, { throwIfNoEntry: false })
+  const linked = !!stat && isLink(scope, platform)
+  const node = scanNode(root, scope, index, linked, platform)
+  const scopeRel = relativePath(root, scope)
+  if (node) return { files: [scopeRel], nodes: new Map([[scopeRel, node]]), exclusions: [] }
+  if (!stat) return { files: [], exclusions: [] }
+  if (linked) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   if (type === 'file') {
     if (!lstatSync(scope).isFile()) throw new SnapshotError(`${scope} is not a file`)
     return { files: [relativePath(root, scope)], exclusions: [] }
@@ -842,15 +1008,23 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
   const active = activeSnapshotFilter(source, platform)
   const files: string[] = []
   const exclusions: SnapshotExclusion[] = []
+  const nodes = new Map<string, SnapshotNodeBody>()
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === '.' || entry.name === '..') continue
       const full = join(dir, entry.name)
       const rel = relativePath(root, full)
-      if (entry.isSymbolicLink() || linkAt(full, platform)) {
+      const link = entry.isSymbolicLink() || linkAt(full, platform)
+      const special = scanNode(root, full, index, link, platform)
+      if (special && (active.protectedExact.has(foldRel(rel, platform)) || (!ignoredDirName(entry.name, platform) && !ignoredFileName(entry.name, platform) && !ignoredCovers(active, rel, platform)))) {
+        files.push(rel)
+        nodes.set(rel, special)
+        continue
+      }
+      if (link || special) {
         exclusions.push({
           path: rel,
-          reason: ignoredDirName(entry.name, platform) ? 'ignored directory' : linkReason(full),
+          reason: special || ignoredDirName(entry.name, platform) ? 'ignored directory' : linkReason(full),
         })
         continue
       }
@@ -886,7 +1060,8 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
     }
   }
   walk(scope)
-  return { files, exclusions, gitIgnored: source.ignored, gitProtected: source.protected, gitOpenDirs: source.openDirs }
+  appendAbsentGitlinks(root, scope, index, platform, active, files, nodes)
+  return { files, ...(nodes.size ? { nodes } : {}), exclusions, gitIgnored: source.ignored, gitProtected: source.protected, gitOpenDirs: source.openDirs }
 }
 
 async function isLinkAsync(target: string, platform: NodeJS.Platform = process.platform): Promise<boolean> {
@@ -914,12 +1089,24 @@ async function linkReasonAsync(target: string): Promise<string> {
 
 /** Non-blocking async directory walk matching {@link scanScope} semantics. */
 export async function scanScopeAsync(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, filter?: SnapshotFilter): Promise<ScopeScan> {
+  let index: SnapshotGitIndex | undefined
+  try {
+    const git = async (...args: string[]) => (await gitExec('git', args, { ...gitOptions, cwd: root })).stdout
+    const top = await git('rev-parse', '--show-toplevel')
+    const [stage, symlinks] = await Promise.all([git('ls-files', '--stage', '-z'), git('config', '--bool', 'core.symlinks').then(value => value.toString().trim() !== 'false', () => true)])
+    index = snapshotGitIndex(top, stage, symlinks, platform)
+  } catch { /* non-Git workspace */ }
+  if (!scopeParentClear(root, scope, index, platform)) throw new SnapshotError(`refusing to cross a link or gitlink at ${scope}`)
   let scopeStat: Awaited<ReturnType<typeof lstatAsync>> | undefined
   try { scopeStat = await lstatAsync(scope) } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { files: [], exclusions: [] }
-    throw error
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
-  if (await isLinkAsync(scope, platform)) throw new SnapshotError(`refusing to follow a link at ${scope}`)
+  const linked = !!scopeStat && await isLinkAsync(scope, platform)
+  const node = scanNode(root, scope, index, linked, platform)
+  const scopeRel = relativePath(root, scope)
+  if (node) return { files: [scopeRel], nodes: new Map([[scopeRel, node]]), exclusions: [] }
+  if (!scopeStat) return { files: [], exclusions: [] }
+  if (linked) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   if (type === 'file') {
     if (!scopeStat.isFile()) throw new SnapshotError(`${scope} is not a file`)
     return { files: [relativePath(root, scope)], exclusions: [] }
@@ -928,16 +1115,24 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   const active = activeSnapshotFilter(source, platform)
   const files: string[] = []
   const exclusions: SnapshotExclusion[] = []
+  const nodes = new Map<string, SnapshotNodeBody>()
   const walk = async (dir: string): Promise<void> => {
     const entries = await readdirAsync(dir, { withFileTypes: true })
     for (const entry of entries) {
       if (entry.name === '.' || entry.name === '..') continue
       const full = join(dir, entry.name)
       const rel = relativePath(root, full)
-      if (entry.isSymbolicLink() || await linkAtAsync(full, platform)) {
+      const link = entry.isSymbolicLink() || await linkAtAsync(full, platform)
+      const special = scanNode(root, full, index, link, platform)
+      if (special && (active.protectedExact.has(foldRel(rel, platform)) || (!ignoredDirName(entry.name, platform) && !ignoredFileName(entry.name, platform) && !ignoredCovers(active, rel, platform)))) {
+        files.push(rel)
+        nodes.set(rel, special)
+        continue
+      }
+      if (link || special) {
         exclusions.push({
           path: rel,
-          reason: ignoredDirName(entry.name, platform) ? 'ignored directory' : await linkReasonAsync(full),
+          reason: special || ignoredDirName(entry.name, platform) ? 'ignored directory' : await linkReasonAsync(full),
         })
         continue
       }
@@ -973,7 +1168,8 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
     }
   }
   await walk(scope)
-  return { files, exclusions, gitIgnored: source.ignored, gitProtected: source.protected, gitOpenDirs: source.openDirs }
+  appendAbsentGitlinks(root, scope, index, platform, active, files, nodes)
+  return { files, ...(nodes.size ? { nodes } : {}), exclusions, gitIgnored: source.ignored, gitProtected: source.protected, gitOpenDirs: source.openDirs }
 }
 
 function absoluteScope(root: string, scope: string, platform: NodeJS.Platform): string {
@@ -1002,11 +1198,12 @@ function parseManifest(value: unknown): SnapshotManifest {
   if (!value || typeof value !== 'object') throw new SnapshotError('invalid manifest')
   const record = value as { root?: unknown; empty?: unknown; saved?: unknown; deleted?: unknown; exclusions?: unknown; gitIgnored?: unknown; gitProtected?: unknown; gitOpenDirs?: unknown; gitBaseline?: unknown }
   if (!Array.isArray(record.saved) || !Array.isArray(record.deleted)) throw new SnapshotError('invalid manifest')
-  const saved = record.saved.map(entry => {
+  const saved = record.saved.map((entry): SnapshotEntry => {
     if (!entry || typeof entry !== 'object') throw new SnapshotError('invalid manifest')
-    const row = entry as { path?: unknown; sha256?: unknown; bytes?: unknown }
+    const row = entry as { path?: unknown; sha256?: unknown; bytes?: unknown; node?: unknown }
     if (typeof row.path !== 'string' || typeof row.sha256 !== 'string' || typeof row.bytes !== 'number') throw new SnapshotError('invalid manifest')
-    return { path: row.path, sha256: row.sha256, bytes: row.bytes }
+    if (row.node !== undefined && row.node !== 'symlink' && row.node !== 'gitlink') throw new SnapshotError('invalid snapshot node')
+    return { path: row.path, sha256: row.sha256, bytes: row.bytes, ...(row.node ? { node: row.node } : {}) }
   })
   if (!record.deleted.every(item => typeof item === 'string')) throw new SnapshotError('invalid manifest')
   if (record.root !== undefined && typeof record.root !== 'string') throw new SnapshotError('invalid manifest')

@@ -6313,6 +6313,111 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.skipIf(process.platform === 'win32')('reviews and merges a retargeted in-repo symlink without reading its target as link content', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-symlink-delivery-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      writeFileSync(join(repo, 'other.ts'), 'another target')
+      symlinkSync('a.ts', join(repo, 'alias.ts'))
+      symlinkSync('alias.ts', join(repo, 'chain.ts'))
+      symlinkSync('..', join(repo, 'outside'))
+      symlinkSync('.env', join(repo, 'credentials'))
+      await runGit(['add', 'alias.ts', 'chain.ts', 'other.ts', 'outside', 'credentials'], repo)
+      await runGit(['commit', '-m', 'Track the link'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Retarget', goal: 'retarget link', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const runId = await finishIsolated(h, id, cwd => {
+        rmSync(join(cwd, 'alias.ts'))
+        symlinkSync('other.ts', join(cwd, 'alias.ts'))
+      })
+      const baseline = readSnapshot(join(home, 'artifacts', h.store.work.run(runId)!.baselineRefs[0]!.artifactRef))
+      expect(baseline.manifest.saved).toContainEqual(expect.objectContaining({ path: 'alias.ts', node: 'symlink' }))
+      expect(baseline.manifest.saved).toContainEqual(expect.objectContaining({ path: 'chain.ts', node: 'symlink' }))
+      expect(baseline.manifest.exclusions).toEqual(expect.arrayContaining([
+        { path: 'outside', reason: 'symlink:..' },
+        { path: 'credentials', reason: 'symlink:.env' },
+      ]))
+      expect([...baseline.bodies.keys()]).not.toContain('credentials')
+      expect([...baseline.bodies.keys()]).not.toContain('outside')
+      const change = h.store.work.change(id)!
+      const verificationId = change.closeout!.verificationId
+      expect(h.store.work.verification(verificationId)?.subject?.changes).toEqual([
+        { path: 'alias.ts', kind: 'modified', sha256: expect.any(String) },
+      ])
+      const diff = h.service.readWorkSource(id, 'change', 'alias.ts', {
+        verificationId, inputRef: change.currentInputRef, inputRevision: change.currentRevision,
+      }, { view: 'diff' })
+      expect(diff).toMatchObject({ ok: true, body: expect.stringContaining('other.ts') })
+      if (diff.ok) {
+        expect(diff.body).toContain('a.ts')
+        expect(diff.body).not.toContain('another target')
+      }
+      await expect(h.service.integrateWork(id, 'merge')).resolves.toMatchObject({ ok: true })
+      expect(await runGit(['ls-tree', 'HEAD', 'alias.ts'], repo)).toMatch(/^120000 blob /)
+      expect(await runGit(['show', 'HEAD:alias.ts'], repo)).toBe('other.ts')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
+  it.each([false, true])('reviews and merges a modified gitlink without treating the submodule as files (initialized: %s)', async initialized => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-gitlink-delivery-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const before = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['commit', '--allow-empty', '-m', 'Second commit'], repo)
+      const after = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `160000,${before},module`], repo)
+      mkdirSync(join(repo, 'module'))
+      await runGit(['commit', '-m', 'Track the gitlink'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Bump', goal: 'bump module', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const runId = await finishIsolated(h, id, cwd => {
+        execFileSync('git', ['-C', cwd, 'update-index', '--cacheinfo', `160000,${after},module`])
+        if (initialized) {
+          execFileSync('git', ['clone', '--quiet', '--no-checkout', repo, join(cwd, 'module')])
+          execFileSync('git', ['-C', join(cwd, 'module'), 'checkout', '--quiet', '--detach', after])
+        }
+      })
+      const baseline = readSnapshot(join(home, 'artifacts', h.store.work.run(runId)!.baselineRefs[0]!.artifactRef))
+      expect(baseline.manifest.saved).toContainEqual(expect.objectContaining({ path: 'module', node: 'gitlink' }))
+      expect(baseline.manifest.saved.some(item => item.path.startsWith('module/'))).toBe(false)
+      const change = h.store.work.change(id)!
+      const verificationId = change.closeout!.verificationId
+      expect(h.store.work.verification(verificationId)?.subject?.changes).toEqual([
+        { path: 'module', kind: 'modified', sha256: expect.any(String) },
+      ])
+      const diff = h.service.readWorkSource(id, 'change', 'module', {
+        verificationId, inputRef: change.currentInputRef, inputRevision: change.currentRevision,
+      }, { view: 'diff' })
+      expect(diff).toMatchObject({ ok: true, body: expect.stringContaining(after) })
+      if (diff.ok) expect(diff.body).toContain(before)
+      await expect(h.service.integrateWork(id, 'merge')).resolves.toMatchObject({ ok: true })
+      expect(await runGit(['ls-tree', 'HEAD', 'module'], repo)).toBe(`160000 commit ${after}\tmodule`)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
+  it('preserves the symlink mode in a checkout that represents tracked symlinks as plain text', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-symlink-placeholder-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      await runGit(['config', 'core.symlinks', 'false'], repo)
+      const blob = await runGit(['hash-object', '-w', '--stdin'], repo, { input: Buffer.from('a.ts') })
+      await runGit(['update-index', '--add', '--cacheinfo', `120000,${blob},alias.ts`], repo)
+      await runGit(['commit', '-m', 'Track the link'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Retarget', goal: 'retarget link', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => {
+        writeFileSync(join(cwd, 'other.ts'), 'another target')
+        writeFileSync(join(cwd, 'alias.ts'), 'other.ts')
+      })
+      const commit = h.store.work.change(id)!.isolation!.commitSha!
+      expect(await runGit(['ls-tree', commit, 'alias.ts'], repo)).toMatch(/^120000 blob /)
+      expect(await runGit(['show', `${commit}:alias.ts`], repo)).toBe('other.ts')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.each([false, true])('offers a corrected verification for an approved legacy subdirectory delivery (rework: %s)', async rework => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-subdir-')
     const h = setup(undefined, undefined, home, { git: runGit })

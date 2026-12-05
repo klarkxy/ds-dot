@@ -4,7 +4,7 @@
  */
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import type { SnapshotFilter } from './artifacts.ts'
+import { snapshotDigest, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
 import { absoluteScopePath, canonicalPath, pathsOverlap, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WriteScope } from './work.ts'
 
 export interface DeliveryChange {
@@ -83,7 +83,7 @@ export function subjectGap(subject: DeliverySubject, baselines: readonly Baselin
 /** A snapshot the book has already loaded. Comparison uses these bytes, not the caller's id. */
 export interface SubjectSnapshot {
   readonly root: string
-  readonly saved: readonly { readonly path: string; readonly sha256: string }[]
+  readonly saved: readonly { readonly path: string; readonly sha256: string; readonly node?: SnapshotNode }[]
   readonly deleted: readonly string[]
   /** Present when the on-disk manifest declared exclusions, including an empty list. */
   readonly exclusions?: readonly SubjectExclusion[]
@@ -98,7 +98,7 @@ export interface SubjectLook {
   read(ref: string): SubjectSnapshot | undefined
   /** Relative paths in the workspace now. Undefined means the tree could not be read. */
   live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | undefined
-  body(workspaceRoot: string, path: string): Uint8Array | undefined
+  body(workspaceRoot: string, path: string, node?: SnapshotNode): Uint8Array | undefined
   /** Scan-time exclusions currently in the workspace. Undefined means the tree could not be read. */
   boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | undefined
 }
@@ -182,10 +182,6 @@ function samePlace(left: string, right: string, platform: NodeJS.Platform): bool
 
 function sameRel(left: string, right: string, platform: NodeJS.Platform): boolean {
   return foldRel(left, platform) === foldRel(right, platform)
-}
-
-function digest(body: Uint8Array): string {
-  return createHash('sha256').update(body).digest('hex')
 }
 
 function artifactId(ref: string): boolean {
@@ -477,8 +473,8 @@ export function subjectMaterial(
     if (deletedSet.has(key)) return `deleted ${rel} is still in the workspace`
     const saved = savedByPath.get(key)
     if (!saved) return `live file ${rel} is not in the delivery`
-    const body = look.body(subject.workspaceRoot, rel)
-    if (!body || digest(body) !== saved.sha256) return `workspace changed since the delivery snapshot: ${rel}`
+    const body = look.body(subject.workspaceRoot, rel, saved.node)
+    if (!body || snapshotDigest(body, saved.node) !== saved.sha256) return `workspace changed since the delivery snapshot: ${rel}`
   }
   for (const name of manifest.deleted) {
     if (liveSet.has(foldRel(name, platform))) return `deleted ${name} is still in the workspace`

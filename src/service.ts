@@ -15,7 +15,7 @@ import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCom
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopeContainsPath, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, baselineCaptures, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile } from './artifacts.ts'
+import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, baselineCaptures, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -4661,8 +4661,10 @@ export class DotService {
       }
       const prefix = inside === '' ? '' : `${inside.split(sep).join('/')}/`
       const legacy = this.legacyDeliveryPrior(change, subject)
+      const saved = readManifest(join(this.options.homeDir, 'artifacts', subject.artifactRef)).saved
       const files = subject.changes.map(row => ({
         ...row, path: legacy && row.kind === 'deleted' ? row.path : `${prefix}${row.path}`,
+        node: saved.find(entry => foldRel(entry.path) === foldRel(row.path))?.node,
       }))
       const committed = await commitDelivery({
         worktree: isolation.worktree, files, baseSha: isolation.baseSha, branch: isolation.branch,
@@ -5381,8 +5383,10 @@ export class DotService {
       boundaries: (workspaceRoot, scope, filter) => {
         try { return [...scan(workspaceRoot, scope, filter).exclusions] } catch { return undefined }
       },
-      body: (workspaceRoot, path) => {
-        try { return new Uint8Array(readFileSync(join(workspaceRoot, ...path.split('/')))) } catch { return undefined }
+      body: (workspaceRoot, path, node) => {
+        try {
+          return node ? readSnapshotNode(workspaceRoot, path, node) : readSnapshotRegular(workspaceRoot, path)
+        } catch { return undefined }
       },
     }
   }

@@ -15,7 +15,7 @@ import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCom
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopePathMatcher, insideLegacyGitlink, unchangedLegacyGitlinkPaths, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotScopeTarget, baselineCaptures, unchangedLegacyGitlink, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
+import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotScopeTarget, baselineCaptures, unchangedLegacyGitlink, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -4536,6 +4536,7 @@ export class DotService {
     const targetPermission = isWrite
       ? existing.taskPermission ?? this.effectiveWritePermission(this.store.settings.taskPermission)
       : undefined
+    if (isWrite && existing.phase === 'reserved') this.checkWriteScopeLinks(existing.workspaceRoot, existing.writeScope)
     const launched = await launchReservedRun(
       this.store.work,
       this.runHost(runId, 'mutate', targetPermission),
@@ -4993,13 +4994,13 @@ export class DotService {
     if (scopes.length === 0) throw new DotError('dot/invalid', `${runId} has no path to capture`)
     if (run.writeScope.kind !== 'workspace-exclusive') {
       for (const scope of scopes) {
-        const rel = relativePath(root, this.scopeTarget(run.workspaceRoot, scope.path, root, scope.type === 'file'))
+        const rel = relativePath(root, this.scopeTarget(run.workspaceRoot, scope.path, root))
         const cover = defaultIgnoreCover(rel, process.platform, scope.type)
         if (cover) throw new DotError('dot/invalid', `explicit ${scope.type} target ${rel} is a default-ignored path/file (${cover}) and is not supported by delivery capture`)
       }
     }
     const explicit = run.writeScope.kind === 'paths'
-      ? run.writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, this.scopeTarget(run.workspaceRoot, scope.path, root, scope.type === 'file')) }))
+      ? run.writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, this.scopeTarget(run.workspaceRoot, scope.path, root)) }))
       : []
     const ignored = [...await gitIgnoredPathsAsync(root)].sort()
     const gitProtected = [...new Set(explicit.filter(item => item.type === 'file' && item.rel !== '').map(item => item.rel))].sort()
@@ -5010,7 +5011,7 @@ export class DotService {
     const seen = new Set<string>()
     const seenExclusion = new Set<string>()
     for (const scope of scopes) {
-      const absolute = this.scopeTarget(run.workspaceRoot, scope.path, root, scope.type === 'file')
+      const absolute = this.scopeTarget(run.workspaceRoot, scope.path, root)
       let captured: Awaited<ReturnType<typeof captureScopeAsync>>
       try { captured = await captureScopeAsync(root, absolute, scope.type, process.platform, undefined, filter) } catch (error) {
         throw new DotError('dot/invalid', error instanceof Error ? error.message : 'scope could not be read')
@@ -5057,7 +5058,7 @@ export class DotService {
     const writeScope = deliveryScope(runs)
     const scopes = writeScope.kind === 'workspace-exclusive' ? [{ path: root, type: 'directory' as const }] : writeScope.paths
     const scopeRoot = change.cwd
-    const targets = new Map(scopes.map(scope => [scope, this.scopeTarget(scopeRoot, scope.path, root, scope.type === 'file')]))
+    const targets = new Map(scopes.map(scope => [scope, this.scopeTarget(scopeRoot, scope.path, root)]))
     const scoped = scopePathMatcher(writeScope, root, process.platform, scope => targets.get(scope)!)
     const baselineIgnored = new Set<string>()
     const baselineSaved: string[] = []
@@ -5399,7 +5400,7 @@ export class DotService {
     const scan = (workspaceRoot: string, scope: import('./work.ts').WriteScope | undefined, filter: import('./artifacts.ts').SnapshotFilter) => {
       const liveRoot = existsSync(workspaceRoot) ? physicalPath(workspaceRoot) : workspaceRoot
       if (!scope || scope.kind === 'workspace-exclusive') return scanScope(liveRoot, liveRoot, 'directory', process.platform, filter)
-      const rows = scope.paths.map(item => scanScope(liveRoot, this.scopeTarget(workspaceRoot, item.path, liveRoot, item.type === 'file'), item.type, process.platform, filter))
+      const rows = scope.paths.map(item => scanScope(liveRoot, this.scopeTarget(workspaceRoot, item.path, liveRoot), item.type, process.platform, filter))
       return { files: [...new Set(rows.flatMap(row => row.files))], exclusions: [...new Map(rows.flatMap(row => row.exclusions).map(item => [`${foldRel(item.path)}|${item.reason}`, item])).values()] }
     }
     return {
@@ -5626,7 +5627,7 @@ export class DotService {
     const listed = pathScope(paths)
     return listed ? JSON.stringify(listed.map(entry => isAbsolute(entry.path)
       ? entry
-      : { ...entry, path: this.scopeTarget(cwd, entry.path, cwd, entry.type === 'file') })) : paths
+      : { ...entry, path: this.scopeTarget(cwd, entry.path) })) : paths
   }
 
   /** Open a dot/task-* worktree for `dir`; a git failure reads as dot/invalid like create reports it. */
@@ -6355,6 +6356,7 @@ export class DotService {
       throw new DotError('dot/invalid', `these paths are a write scope, so access must be "write", not "${input.access ?? 'read'}". Example: access "write", paths ${WRITE_PATHS_EXAMPLE}. The run was not started.`)
     }
     let scope = selected ? selected.writeScope : plannedScope(role, input.access, paths, change.cwd)
+    if (role !== 'review') this.checkWriteScopeLinks(change.cwd, scope)
     // Changes older than the self-checkout guard can still name dot's live
     // checkout; their write runs stop here, before any reservation is taken.
     if (role !== 'review' && this.selfRunBlocked(change, selected, scope)) {
@@ -6386,6 +6388,7 @@ export class DotService {
         throw error
       }
       scope = plannedScope(role, input.access, paths, change.cwd)
+      this.checkWriteScopeLinks(change.cwd, scope)
       report = await this.scopeReport(change.cwd, change.id, plannedOccupant(change.cwd, scope, this.rootHint(change.cwd)))
       isolationNote = `\nA human session is running in the original checkout. Using isolated worktree ${worktree.worktree} on ${worktree.branch}; it starts from committed files only. Tell the human which worktree you used.`
     }
@@ -6480,9 +6483,19 @@ export class DotService {
   }
 
   /** Resolve one scope against the workspace root, and refuse anything that leaves it. */
-  private scopeTarget(root: string, scopePath: string, outputRoot = root, allowSymlinkLeaf = false): string {
-    try { return snapshotScopeTarget(root, scopePath, process.platform, outputRoot, allowSymlinkLeaf) } catch (error) {
+  private scopeTarget(root: string, scopePath: string, outputRoot = root): string {
+    try { return snapshotScopeTarget(root, scopePath, process.platform, outputRoot) } catch (error) {
       throw new DotError('dot/invalid', error instanceof Error ? error.message : 'scope could not be resolved')
+    }
+  }
+
+  private checkWriteScopeLinks(root: string, scope: WriteScope): void {
+    if (scope.kind !== 'paths') return
+    for (const item of scope.paths) {
+      const target = this.scopeTarget(root, item.path)
+      if (isSnapshotSymlinkPlaceholder(root, target)) {
+        throw new DotError('dot/invalid', `refusing an explicit symlink scope at ${target}; scope the link's parent directory instead`)
+      }
     }
   }
 

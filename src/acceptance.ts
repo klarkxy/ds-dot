@@ -190,7 +190,7 @@ export function scopePathMatcher(
   scope: WriteScope | undefined,
   root: string,
   platform: NodeJS.Platform = process.platform,
-  resolveTarget: (item: WritePath) => string = item => snapshotScopeTarget(root, item.path, platform, root, item.type === 'file'),
+  resolveTarget: (item: WritePath) => string = item => snapshotScopeTarget(root, item.path, platform),
 ): (rel: string) => boolean {
   if (!scope || scope.kind === 'workspace-exclusive') return () => true
   const paths = scope.paths.flatMap(item => {

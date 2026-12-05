@@ -618,7 +618,7 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
     let liveRoot: string
     try {
       liveRoot = platform === process.platform && existsSync(manifest.root) ? physicalPath(manifest.root) : manifest.root
-      absolute = snapshotScopeTarget(run.workspaceRoot, scope.path, platform, liveRoot, scope.type === 'file')
+      absolute = snapshotScopeTarget(run.workspaceRoot, scope.path, platform, liveRoot)
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : 'scope could not be resolved' }
     }
@@ -896,6 +896,10 @@ function readSnapshotGitIndex(root: string, platform: NodeJS.Platform): Snapshot
   } catch { return undefined }
 }
 
+export function isSnapshotSymlinkPlaceholder(root: string, target: string): boolean {
+  return readSnapshotGitIndex(root, process.platform)?.placeholders.has(foldRel(relativePath(root, target))) ?? false
+}
+
 function linkBody(root: string, target: string, body: Buffer, platform: NodeJS.Platform): Buffer | undefined {
   try {
     const boundary = unwrap(realpathSync.native(root))
@@ -1091,7 +1095,7 @@ function appendUnmergedLinks(root: string, scope: string, index: SnapshotGitInde
 }
 
 /** Rebase at an alias of the workspace root, not at a link below it. */
-export function snapshotScopeTarget(root: string, scope: string, platform: NodeJS.Platform = process.platform, outputRoot = root, allowSymlinkLeaf = false): string {
+export function snapshotScopeTarget(root: string, scope: string, platform: NodeJS.Platform = process.platform, outputRoot = root): string {
   const absolute = absoluteScopePath(root, scope, platform)
   const api = platform === 'win32' ? path.win32 : path.posix
   if (platform !== process.platform) {
@@ -1116,9 +1120,9 @@ export function snapshotScopeTarget(root: string, scope: string, platform: NodeJ
   while (cursor !== boundary) {
     const parent = api.dirname(cursor)
     const spelling = platform === 'win32' ? onDiskPath(cursor, platform) : cursor
-    if (lstatSync(spelling, { throwIfNoEntry: false }) && linkAt(spelling, platform)
-      && !(allowSymlinkLeaf && cursor === leaf && readSnapshotNode(api.dirname(spelling), api.basename(spelling), 'symlink'))) {
-      throw new SnapshotError(`refusing to follow a link at ${cursor}`)
+    if (lstatSync(spelling, { throwIfNoEntry: false }) && linkAt(spelling, platform)) {
+      const hint = cursor === leaf ? "; scope the link's parent directory instead" : ''
+      throw new SnapshotError(`refusing to follow a link at ${cursor}${hint}`)
     }
     parts.unshift(api.basename(spelling))
     cursor = parent

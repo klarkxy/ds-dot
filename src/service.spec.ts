@@ -6530,7 +6530,9 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.skipIf(process.platform === 'win32').each(['a.ts', 'old target'])('shows a valid diff when a regular file containing %s becomes a symlink', async before => {
+  it.skipIf(process.platform === 'win32').each([
+    ['a.ts', 'a.ts'], ['old target', 'a.ts'], ['line1\nline2', 'line1\nline2'], ['line1\nline2\n', 'line1\nline2\n'],
+  ])('shows a valid diff when a regular file containing %s becomes a symlink to %s', async (before, target) => {
     const { repo, home, cleanup } = makeSpecRepo('dot-diff-node-type-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6542,7 +6544,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       })) as { id: string }
       await finishIsolated(h, id, cwd => {
         rmSync(join(cwd, 'alias.ts'))
-        symlinkSync('a.ts', join(cwd, 'alias.ts'))
+        symlinkSync(target, join(cwd, 'alias.ts'))
       })
       const change = h.store.work.change(id)!
       const result = h.service.readWorkSource(id, 'change', 'alias.ts', {
@@ -6554,8 +6556,16 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       expect(patch).toHaveLength(1)
       expect(patch[0]!.hunks).toHaveLength(1)
       expect(patch[0]!.hunks[0]!.lines.length).toBeGreaterThan(0)
-      expect(applyPatch(before, patch[0]!)).toBe('a.ts')
-      if (before === 'a.ts') expect(result.body).toMatch(/^@@ .* @@ .*new mode 120000/m)
+      expect(applyPatch(before, patch[0]!)).toBe(target)
+      if (before === target) {
+        const lines = target.split('\n').filter(Boolean)
+        const hunk = patch[0]!.hunks[0]!
+        expect(hunk.oldLines).toBe(lines.length)
+        expect(hunk.newLines).toBe(lines.length)
+        expect(hunk.lines.filter(line => line.startsWith('-'))).toEqual(lines.map(line => `-${line}`))
+        expect(hunk.lines.filter(line => line.startsWith('\\'))).toHaveLength(target.endsWith('\n') ? 0 : 2)
+        expect(result.body).toMatch(/^@@ .* @@ .*new mode 120000/m)
+      }
     } finally { await h.service.dispose(); cleanup() }
   })
 

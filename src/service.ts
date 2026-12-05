@@ -5282,10 +5282,12 @@ export class DotService {
       const oldKind = kind('old', leftNode)
       const newKind = kind('new', rightNode)
       if (leftText === rightText) {
-        const newline = leftText.indexOf('\n')
-        const line = newline < 0 ? leftText : leftText.slice(0, newline)
-        const ending = newline < 0 ? '\n\\ No newline at end of file\n' : '\n'
-        body += `@@ -1 +1 @@ ${oldKind} → ${newKind}\n-${line}${ending}+${line}${ending}`
+        const terminated = leftText.endsWith('\n')
+        const lines = leftText ? (terminated ? leftText.slice(0, -1) : leftText).split('\n') : []
+        const range = lines.length === 1 ? '1' : lines.length ? `1,${lines.length}` : '0,0'
+        const marker = !terminated && lines.length ? '\\ No newline at end of file\n' : ''
+        const side = (prefix: string) => lines.map(line => `${prefix}${line}\n`).join('') + marker
+        body += `@@ -${range} +${range} @@ ${oldKind} → ${newKind}\n${side('-')}${side('+')}`
       } else {
         body = `${oldKind}\n${newKind}\n${patch}`
       }

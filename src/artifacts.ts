@@ -987,7 +987,7 @@ export function unchangedLegacyGitlink(manifest: SnapshotManifest, root: string,
   const oid = index?.gitlinks.get(foldRel(rel))
   if (!index || !oid || !scopeParentClear(root, target, index, process.platform)) return false
   const stat = lstatSync(target, { throwIfNoEntry: false })
-  if (stat && (!stat.isDirectory() || linkAt(target) || readdirSync(target).length !== 0)) return false
+  if (!stat?.isDirectory() || linkAt(target) || readdirSync(target).length !== 0) return false
   const fromBaseline = relativePath(manifest.root, target)
   if (!pathIsInside(manifest.root, target, process.platform) || manifest.saved.some(file => foldRel(file.path) === foldRel(fromBaseline))
     || manifest.deleted.some(file => foldRel(file) === foldRel(fromBaseline))) return false

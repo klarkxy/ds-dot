@@ -6550,15 +6550,16 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it('accepts a pending legacy delivery that omitted an unchanged uninitialized gitlink', async () => {
+  it.each([false, true])('checks a pending legacy delivery that omitted an uninitialized gitlink (directory removed: %s)', async removed => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-pending-gitlink-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
       const oid = await runGit(['rev-parse', 'HEAD'], repo)
       await runGit(['update-index', '--add', '--cacheinfo', `160000,${oid},module`], repo)
       await runGit(['commit', '-m', 'Track the gitlink'], repo)
+      mkdirSync(join(repo, 'module'))
       const { id } = JSON.parse(await h.service.manageTask({
-        action: 'create', title: 'Upgrade', goal: 'edit the file', dir: repo, isolation: 'worktree', human_review: true,
+        action: 'create', title: 'Upgrade', goal: 'edit the file', dir: repo, isolation: 'none', human_review: true,
       })) as { id: string }
       const omitModule = (ref: string) => {
         const dir = join(home, 'artifacts', ref)
@@ -6569,13 +6570,16 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       vi.spyOn(h.service, 'captureWorkSubject').mockImplementationOnce(async changeId => {
         const subject = await capture(changeId)
         omitModule(subject.artifactRef)
+        if (removed) rmSync(join(repo, 'module'), { recursive: true })
         return { ...subject, changes: subject.changes.filter(file => file.path !== 'module'), protectedDirty: subject.protectedDirty.filter(path => path !== 'module') }
       })
-      await finishIsolated(h, id, cwd => {
+      const closeout = finishIsolated(h, id, cwd => {
         const run = h.store.work.listRuns().find(item => item.changeId === id)!
         omitModule(run.baselineRefs[0]!.artifactRef)
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       })
+      if (removed) await expect(closeout).rejects.toThrow('live file module is not in the delivery')
+      else await closeout
     } finally { await h.service.dispose(); cleanup() }
   })
 

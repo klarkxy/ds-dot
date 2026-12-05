@@ -309,6 +309,7 @@ export function rebaseSnapshotPath(value: string, fromRoot: string, toRoot: stri
 interface PriorFile {
   readonly path: string
   readonly sha256: string
+  readonly node?: SnapshotNode
   readonly artifactRef: string
   readonly artifactPath: string
 }
@@ -339,10 +340,23 @@ export function writerPrior(
       const key = pathKey(rel, platform)
       if (seen.has(key)) continue
       seen.add(key)
-      files.push({ path: rel, sha256: entry.sha256, artifactRef: ref.artifactRef, artifactPath: entry.path })
+      files.push({ path: rel, sha256: entry.sha256, node: entry.node, artifactRef: ref.artifactRef, artifactPath: entry.path })
     }
   }
   return { files }
+}
+
+export function gitlinkOverBaselineFiles(prior: readonly PriorFile[], captured: Iterable<{ readonly path: string; readonly node?: SnapshotNode }>, platform: NodeJS.Platform = process.platform): string | undefined {
+  const gitlinks = new Set<string>()
+  for (const entry of captured) if (entry.node === 'gitlink') gitlinks.add(foldRel(entry.path, platform))
+  if (!gitlinks.size) return undefined
+  for (const entry of prior) {
+    if (entry.node) continue
+    for (let slash = entry.path.lastIndexOf('/'); slash > 0; slash = entry.path.lastIndexOf('/', slash - 1)) {
+      const parent = entry.path.slice(0, slash)
+      if (gitlinks.has(foldRel(parent, platform))) return `baseline ${entry.artifactRef} contains ordinary files under gitlink ${parent}; re-run from a fresh baseline`
+    }
+  }
 }
 
 /** The caller's added, modified, deleted and protectedDirty labels have to match the writer baseline. */
@@ -468,6 +482,11 @@ export function subjectMaterial(
     const gap = evidenceRefGap(ref)
     if (gap) return gap
   }
+  const prior = writerPrior(baselines, runs, ref => look.read(ref), subject.workspaceRoot, platform)
+  if (prior.missing) return `baseline ${prior.missing} is missing or incomplete`
+  const scopedPrior = prior.files.filter(file => scoped(file.path))
+  const restored = gitlinkOverBaselineFiles(scopedPrior, manifest.saved, platform)
+  if (restored) return restored
   const deliveryLinks = snapshotExclusions.filter(item => isLinkReason(item.reason))
   const conflict = snapshotExclusions.find(item => isUnmergedLinkReason(item.reason) && scoped(item.path))
   if (conflict) return `${conflict.reason} at ${conflict.path}`
@@ -529,7 +548,5 @@ export function subjectMaterial(
     if (liveSet.has(foldRel(entry.path, platform))) continue
     return `snapshot file ${entry.path} is gone from the workspace`
   }
-  const prior = writerPrior(baselines, runs, ref => look.read(ref), subject.workspaceRoot, platform)
-  if (prior.missing) return `baseline ${prior.missing} is missing or incomplete`
-  return contributionGap(subject, prior.files.filter(file => scoped(file.path)), manifest, platform)
+  return contributionGap(subject, scopedPrior, manifest, platform)
 }

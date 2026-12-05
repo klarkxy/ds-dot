@@ -561,8 +561,13 @@ describe('gh transport cache and probe invalidation', () => {
 })
 
 describe('GitHub CI delivery', () => {
-  it.each(['fork', 'blank', 'missing'])('routes CI on an @ branch across forks and poll (PR head repo: %s)', async headRepoCase => {
+  it.each([
+    { headRepoCase: 'fork', padding: '', blankUrl: undefined },
+    { headRepoCase: 'blank', padding: ' \n', blankUrl: undefined },
+    { headRepoCase: 'missing', padding: '', blankUrl: ' \n' },
+  ])('routes CI on an @ branch across forks and poll (PR head repo: $headRepoCase)', async ({ headRepoCase, padding, blankUrl }) => {
     const repo = 'acme/widgets'
+    const repoUrl = `https://github.com/${repo}`
     const branch = 'topic@canary'
     const forks = ['Fork-One/widgets', 'Fork-Two/widgets']
     let now = 1_700_000_000_000
@@ -573,14 +578,14 @@ describe('GitHub CI delivery', () => {
       if (args[0] === '--version') return { stdout: 'gh version 2.102.0\n', stderr: '' }
       if (args[0] === 'auth') return { stdout: authSuccessStdout(), stderr: '' }
       if (path === 'rate_limit') body = { resources: { core: { limit: 5000, remaining: 5000 } } }
-      else if (path === `repos/${repo}`) body = { default_branch: branch, html_url: `https://github.com/${repo}` }
+      else if (path === `repos/${repo}`) body = { default_branch: branch, html_url: blankUrl ?? `${padding}${repoUrl}${padding}` }
       else if (path === `repos/${repo}/commits/${encodeURIComponent(branch)}`) body = { sha: 'base-sha' }
       else if (path === `repos/${repo}/pulls/1` || path === `repos/${repo}/pulls/2`) {
         const number = Number(path.at(-1))
         const headRepo = number === 1 || headRepoCase === 'fork' ? { full_name: forks[number - 1] }
           : headRepoCase === 'blank' ? { full_name: '' } : null
         body = {
-          number, state: 'open', html_url: `https://github.com/${repo}/pull/${number}`,
+          number, state: 'open', html_url: blankUrl === undefined ? `${padding}${repoUrl}/pull/${number}${padding}` : number === 1 ? blankUrl : '',
           user: { login: 'alice' }, head: { ref: number === 2 && headRepoCase === 'missing' ? 'other@canary' : branch, sha: `fork-${number}-sha`, repo: headRepo },
         }
       } else if (path?.includes('/check-runs?')) {
@@ -635,10 +640,23 @@ describe('GitHub CI delivery', () => {
         })
         if (i === 2 && headRepoCase === 'blank') expect(row).not.toHaveProperty('headRepo')
         else expect(row).toHaveProperty('headRepo', i === 2 && headRepoCase === 'missing' ? repo : headRepo)
+        if (blankUrl === undefined) {
+          const pointer = i === 0 ? `gh api repos/${repo}/commits/base-sha/check-runs` : `${repoUrl}/pull/${i}`
+          expect(row).toHaveProperty('url', `${i === 0 ? `${repoUrl}/commit/base-sha` : pointer}/checks`)
+          expect(row!.summary).toContain(`Read ${pointer} for every check.`)
+        } else {
+          expect(row).not.toHaveProperty('url')
+          expect(row!.summary).not.toContain('for every check.')
+        }
       }
       for (const [i, link] of links.entries()) {
         if (headRepoCase === 'fork' || headRepoCase === 'blank' && i === 1) {
           expect(h.store.links.find(l => l.id === link.id)?.lastEvent?.url).toBe(`https://github.com/${repo}/pull/${i + 1}/checks`)
+        }
+        if (blankUrl !== undefined && i === 0) {
+          const event = h.store.links.find(l => l.id === link.id)?.lastEvent
+          expect(event?.title).toContain('PR #1 CI failure')
+          expect(event).not.toHaveProperty('url')
         }
         expect(h.service.githubPollCursorStore.getPrCiBaseline(repo, i + 1)).toMatchObject({ revision: 2, updatedAt: now })
       }

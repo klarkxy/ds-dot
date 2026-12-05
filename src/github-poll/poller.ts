@@ -1165,13 +1165,14 @@ export class GithubPoller {
 
     if (nowFailures.length === 0) return 0
 
-    const summary = ciSummary(snapshot, `${repo}@${branch}`, `gh api repos/${repo}/commits/${commit.sha}/check-runs`)
+    const repoUrl = info.html_url?.trim()
+    const summary = ciSummary(snapshot, `${repo}@${branch}`, repoUrl ? `gh api repos/${repo}/commits/${commit.sha}/check-runs` : undefined)
     const outcome = await this.deps.adapter.receive(buildPollCiInput({
       repo,
       sourceId,
       deliveryId: branchCiTriggerId(repo, branch, nextRevision),
       title: `CI failure on ${branch}: ${nowFailures.slice(0, 3).join(', ')}`,
-      ...(info.html_url ? { url: `${info.html_url}/commit/${commit.sha}/checks` } : {}),
+      ...(repoUrl ? { url: `${repoUrl}/commit/${commit.sha}/checks` } : {}),
       summary,
       receivedAt: nowMs,
       headRepo: repo,
@@ -1247,13 +1248,14 @@ export class GithubPoller {
 
       const headRef = pr.head.ref
       const headRepo = pr.head.repo?.full_name ?? repo
-      const summary = ciSummary(snapshot, `${repo}#${target.number} (${headRef})`, pr.html_url)
+      const prUrl = pr.html_url.trim()
+      const summary = ciSummary(snapshot, `${repo}#${target.number} (${headRef})`, prUrl)
       const outcome = await this.deps.adapter.receive(buildPollCiInput({
         repo,
         sourceId,
         deliveryId: prCiTriggerId(repo, target.number, nextRevision),
         title: `PR #${target.number} CI failure: ${nowFailures.slice(0, 3).join(', ')}`,
-        ...(pr.html_url ? { url: pr.html_url + '/checks' } : {}),
+        ...(prUrl ? { url: prUrl + '/checks' } : {}),
         summary,
         receivedAt: nowMs,
         headRef,

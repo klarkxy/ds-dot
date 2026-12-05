@@ -6194,6 +6194,60 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('offers a corrected verification for an approved legacy subdirectory delivery', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-subdir-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    const dir = join(repo, 'src')
+    try {
+      mkdirSync(dir)
+      writeFileSync(join(dir, 'file.ts'), 'original')
+      await runGit(['add', 'src'], repo)
+      await runGit(['commit', '-m', 'nested file'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Ship', goal: 'land', dir, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const change = h.store.work.change(id)!
+      const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: id, message: 'edit', access: 'write' })
+      const runId = /started (run-\d+)/.exec(dispatched)![1]!
+      writeFileSync(join(change.cwd, 'file.ts'), 'edited')
+      await h.service.manageTask({ action: 'finish', task_id: id, run_id: runId })
+      const current = h.store.work.change(id)!
+      const { writeScope } = h.store.work.run(runId)!
+      const artifactRef = 'legacy-subdir-subject'
+      const legacy = saveSnapshot(join(home, 'artifacts', artifactRef), [
+        { path: 'file.ts', body: Buffer.from('edited') }, { path: 'src/file.ts', deleted: true },
+      ], undefined, { root: current.cwd })
+      const checks = [{ requirementRef: 'goal', applicability: 'applicable' as const, verdict: 'pass' as const, evidenceRefs: [`run:${runId}`] }]
+      const old = await h.service.recordWorkVerification(id, checks, [runId], {
+        inputRef: current.currentInputRef, inputRevision: current.currentRevision,
+        subject: { workspaceRoot: current.cwd, cwd: current.cwd, baselineRefs: current.baselineRefs, writeScope,
+          artifactRef, exclusions: [], protectedDirty: [], changes: [
+            { path: 'file.ts', kind: 'added', sha256: legacy.saved[0]!.sha256 },
+            { path: 'src/file.ts', kind: 'deleted' },
+          ] },
+      })
+      if (!('id' in old)) throw new Error(old.message)
+      await expect(h.store.work.noteOversight(id, {
+        result: 'accept', source: 'user', expectedInputRevision: current.currentRevision,
+        verificationId: old.id, subjectKey: old.subjectKey,
+      })).resolves.toMatchObject({ id })
+      const args = {
+        action: 'closeout', task_id: id, expected_input_ref: current.currentInputRef,
+        expected_input_revision: current.currentRevision,
+      }
+      await expect(h.service.manageTask(args)).rejects.toThrow(/Retry closeout with fresh checks/)
+      const pending = await h.service.manageTask({ ...args, checks })
+      expect(pending).toMatch(/pending \S+/)
+      expect(h.store.work.change(id)?.closeout).toBeUndefined()
+      const corrected = h.store.work.latestVerification(id)!
+      expect(corrected.id).not.toBe(old.id)
+      expect(corrected.subject?.changes).toEqual([{ path: 'file.ts', kind: 'modified', sha256: legacy.saved[0]!.sha256 }])
+      await h.service.answerWorkReview(/pending (\S+)/.exec(pending)![1]!, true)
+      await expect(h.service.manageTask(args)).resolves.toContain(`accepted ${id}`)
+      expect(h.store.work.change(id)?.closeout?.verificationId).toBe(corrected.id)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.each(['existing', 'quick'])('dispatches a %s writer to a new worktree when the human is running in the checkout', async mode => {
     const { repo, home, cleanup } = makeSpecRepo('dot-human-iso-')
     const h = setup(undefined, undefined, home, { git: runGit })

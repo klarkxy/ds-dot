@@ -299,7 +299,7 @@ export function writerPrior(
   baselines: readonly BaselineRef[],
   runs: readonly RunRecord[],
   read: (ref: string) => SubjectSnapshot | undefined,
-  root: string,
+  root: string | undefined,
   platform: NodeJS.Platform = process.platform,
 ): { readonly files: readonly { readonly path: string; readonly sha256: string; readonly artifactRef: string; readonly artifactPath: string }[]; readonly missing?: string } {
   const writers = new Set(runs.filter(run => run.kind !== 'review').flatMap(run => run.baselineRefs.map(ref => ref.artifactRef)))
@@ -311,7 +311,7 @@ export function writerPrior(
     if (!snapshot) return { files, missing: ref.artifactRef }
     if (reviewOnly.has(ref.artifactRef)) continue
     for (const entry of snapshot.saved) {
-      const rel = rebaseSnapshotPath(entry.path, ref.workspaceRoot, root, platform)
+      const rel = root === undefined ? entry.path : rebaseSnapshotPath(entry.path, ref.workspaceRoot, root, platform)
       if (rel === undefined) continue
       const key = pathKey(rel, platform)
       if (seen.has(key)) continue

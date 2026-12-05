@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCommand, taskPushRemote, type TaskMerge } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
-import { writerPrior, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopeContainsPath, type DeliverySubject, type SubjectLook } from './acceptance.ts'
+import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopeContainsPath, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, baselineCaptures, wipeArtifacts, type SnapshotExclusion, type SnapshotSource } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
@@ -5202,6 +5202,21 @@ export class DotService {
     return prior
   }
 
+  private legacyDeliveryPrior(change: ChangeRecord, subject: DeliverySubject): ReturnType<typeof writerPrior> | undefined {
+    const root = subject.workspaceRoot
+    if (!subject.baselineRefs.some(ref => canonicalPath(ref.workspaceRoot) !== canonicalPath(root))) return undefined
+    const look = this.subjectLook()
+    const manifest = look.read(subject.artifactRef)
+    if (!manifest) return undefined
+    const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
+    const scoped = (file: { path: string }) => !subject.writeScope || scopeContainsPath(subject.writeScope, root, file.path)
+    const rebased = writerPrior(subject.baselineRefs, runs, look.read, root)
+    if (rebased.missing || !contributionGap(subject, rebased.files.filter(scoped), manifest)) return undefined
+    const legacy = writerPrior(subject.baselineRefs, runs, look.read, undefined)
+    if (!legacy.missing && !contributionGap(subject, legacy.files.filter(scoped), manifest)) return legacy
+    return undefined
+  }
+
   /** Check the review, close it to new deliveries, then stop. A late delivery cannot reuse this stop. */
   async holdWorkReview(runId: string) {
     const review = this.store.work.run(runId)
@@ -5801,8 +5816,14 @@ export class DotService {
         'tool',
         { expectedInputRevision: expectedRevision, expectedVerificationId: decidedVerificationId },
       )
-      if (!('id' in accepted)) throw new DotError('dot/invalid', accepted.message)
-      return `accepted ${changeId} at ${accepted.closeout?.subjectKey ?? decidedSubjectKey}`
+      if ('id' in accepted) return `accepted ${changeId} at ${accepted.closeout?.subjectKey ?? decidedSubjectKey}`
+      const subject = this.store.work.verification(decidedVerificationId)?.subject
+      if (accepted.code !== 'baseline' || !subject || !this.legacyDeliveryPrior(change, subject)) {
+        throw new DotError('dot/invalid', accepted.message)
+      }
+      if (!jsonArray(args.checks)?.length) {
+        throw new DotError('dot/invalid', 'The approved delivery uses old worktree paths. Retry closeout with fresh checks to prepare a corrected delivery for human review.')
+      }
     }
     const rawChecks = jsonArray(args.checks)
     if (!rawChecks || rawChecks.length === 0) {

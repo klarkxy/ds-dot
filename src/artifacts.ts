@@ -729,7 +729,7 @@ function isLink(target: string, platform: NodeJS.Platform = process.platform): b
   const stat = lstatSync(target)
   if (stat.isSymbolicLink()) return true
   try {
-    return leafDiffers(target, realpathSync(target), realpathSync(dirname(target)), platform)
+    return leafDiffers(target, realpathSync.native(target), realpathSync.native(dirname(target)), platform)
   } catch {
     return true
   }
@@ -882,8 +882,8 @@ function readSnapshotGitIndex(root: string, platform: NodeJS.Platform): Snapshot
 
 function linkBody(root: string, target: string, body: Buffer, platform: NodeJS.Platform): Buffer | undefined {
   try {
-    const boundary = realpathSync(root)
-    const parent = realpathSync(dirname(target))
+    const boundary = unwrap(realpathSync.native(root))
+    const parent = unwrap(realpathSync.native(dirname(target)))
     if (!pathIsInside(boundary, parent, platform)) return undefined
     const api = platform === 'win32' ? path.win32 : path.posix
     let remaining = 40

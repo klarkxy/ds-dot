@@ -5,6 +5,7 @@
  * entry wires host events into it; the preset child plugin exposes its
  * operations as model tools.
  */
+import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
@@ -206,16 +207,12 @@ function realpathIfResolvable(path: string): string | undefined {
   try { return realpathSync(path) } catch { return undefined }
 }
 
-function gitMarkerMayExist(root: string): boolean {
+function isInsideGitWorkTree(root: string): boolean {
   try {
-    let dir = physicalPath(root)
-    for (;;) {
-      if (lstatSync(join(dir, '.git'), { throwIfNoEntry: false })) return true
-      const parent = dirname(dir)
-      if (parent === dir) return false
-      dir = parent
-    }
-  } catch { return true }
+    return execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
+      cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000,
+    }).trim() === 'true'
+  } catch { return false }
 }
 
 function pathSpellings(path: string): readonly string[] {
@@ -5018,6 +5015,10 @@ export class DotService {
     const explicit = run.writeScope.kind === 'paths'
       ? run.writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, this.scopeTarget(run.workspaceRoot, scope.path, root)) }))
       : []
+    const indexedLinks = snapshotIndexedLinkPaths(root)
+    if (indexedLinks === undefined && isInsideGitWorkTree(root)) {
+      throw new DotError('dot/invalid', `cannot read the Git index at ${root}; repair the repository before capturing a baseline`)
+    }
     const ignored = [...await gitIgnoredPathsAsync(root)].sort()
     const gitProtected = [...new Set(explicit.filter(item => item.type === 'file' && item.rel !== '').map(item => item.rel))].sort()
     const gitOpenDirs = [...new Set(explicit.filter(item => item.type === 'directory' && item.rel !== '').map(item => item.rel))].sort()
@@ -5050,7 +5051,7 @@ export class DotService {
     const id = this.nextBaselineArtifact(run.id, this.store.work.revision)
     this.pendingArtifacts.add(id)
     try {
-      const nonGit = exclusions.some(item => isLinkReason(item.reason)) && snapshotIndexedLinkPaths(root) === undefined
+      const nonGit = indexedLinks === undefined && exclusions.some(item => isLinkReason(item.reason))
       await saveSnapshot(join(this.options.homeDir, 'artifacts', id), files, attempt?.failOn, { root, ...(nonGit ? { nonGit: true } : {}), empty: files.length === 0, exclusions, gitIgnored: ignored, gitProtected, gitOpenDirs }, true)
       return await this.publishWorkBaseline(runId, this.store.work.revision, id)
     } catch (error) {
@@ -5460,7 +5461,7 @@ export class DotService {
         }
         if (manifest.recordsGitlinks && !manifest.nonGit) return
         const indexedLinks = snapshotIndexedLinkPaths(ref.workspaceRoot)
-        if (!indexedLinks && !(manifest.nonGit && gitMarkerMayExist(ref.workspaceRoot))) return
+        if (indexedLinks === undefined && !(manifest.nonGit && isInsideGitWorkTree(ref.workspaceRoot))) return
         const scoped = scopePathMatcher(run.writeScope, ref.workspaceRoot, process.platform, item => absoluteScopePath(ref.workspaceRoot, item.path))
         if (manifest.exclusions?.some(item => isLinkReason(item.reason) && scoped(item.path))
           || (!manifest.recordsGitlinks && indexedLinks?.some(scoped))) {

@@ -6728,18 +6728,29 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     { link: true, git: 'readable' },
     { link: true, git: 'corrupt-index' },
     { link: true, git: 'absent' },
+    { link: true, git: 'ancestor-non-repo' },
+    { link: true, git: 'dangling-pointer' },
+    { link: true, git: 'missing-workspace' },
   ])('checks a new non-Git baseline (symlink: $link, Git: $git)', async ({ link, git }) => {
-    const dir = mkdtempSync(join(tmpdir(), 'dot-init-git-'))
+    const parent = mkdtempSync(join(tmpdir(), 'dot-init-git-'))
+    const dir = join(parent, 'workspace')
     const home = mkdtempSync(join(tmpdir(), 'dot-init-git-home-'))
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
+      mkdirSync(dir)
       writeFileSync(join(dir, 'a.ts'), 'base')
       if (link) symlinkSync('a.ts', join(dir, 'alias.ts'))
       const { id } = JSON.parse(await h.service.manageTask({
         action: 'create', title: 'Initialize Git', goal: 'edit', dir, isolation: 'none', human_review: true,
       })) as { id: string }
       const closeout = finishIsolated(h, id, cwd => {
-        if (git !== 'absent') execFileSync('git', ['init', '-q'], { cwd })
+        if (git === 'missing-workspace') {
+          rmSync(cwd, { recursive: true })
+          return
+        }
+        if (git === 'ancestor-non-repo') writeFileSync(join(parent, '.git'), 'not a repository')
+        if (git === 'dangling-pointer') writeFileSync(join(cwd, '.git'), 'gitdir: missing-gitdir\n')
+        if (git === 'readable' || git === 'corrupt-index') execFileSync('git', ['init', '-q'], { cwd })
         if (git === 'corrupt-index') {
           writeFileSync(join(cwd, '.git', 'index'), 'corrupt index')
           expect(execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, encoding: 'utf8' }).trim()).toBe('true')
@@ -6747,13 +6758,27 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         }
         writeFileSync(join(cwd, 'a.ts'), 'edited')
       })
-      if (link && git !== 'absent') await expect(closeout).rejects.toThrow(/finish or discard it manually, then dispatch a new task/)
+      if (link && (git === 'readable' || git === 'corrupt-index')) await expect(closeout).rejects.toThrow(/finish or discard it manually, then dispatch a new task/)
+      else if (git === 'missing-workspace') await expect(closeout).rejects.toThrow('source link appeared or changed')
       else await expect(closeout).resolves.toMatch(/^run-/)
     } finally {
       await h.service.dispose()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(parent, { recursive: true, force: true })
       rmSync(home, { recursive: true, force: true })
     }
+  })
+
+  it('refuses to capture a baseline in a work tree with an unreadable index', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-corrupt-index-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const change = await h.service.createWorkChange({ title: 'Edit', cwd: repo, goal: 'edit' })
+      const reserved = await h.service.reserveWorkRun({ changeId: change.id, root: { workspaceRoot: repo }, writeScope: { kind: 'workspace-exclusive' } })
+      if (!reserved.ok) throw new Error(reserved.message)
+      writeFileSync(join(repo, '.git', 'index'), 'corrupt index')
+      await expect(h.service.captureWorkBaseline(reserved.run.id)).rejects.toThrow(/cannot read the Git index/)
+      expect(h.store.work.run(reserved.run.id)?.baselineRefs).toEqual([])
+    } finally { await h.service.dispose(); cleanup() }
   })
 
   it.skipIf(process.platform === 'win32')('closes a pre-upgrade non-Git baseline with an unchanged symlink', async () => {

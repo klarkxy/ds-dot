@@ -34,7 +34,7 @@ export function finalizeGithubEvent(view: GithubEventView, delivery: GithubDeliv
     ...(view.actor ? { actor: view.actor } : {}),
     ...(GITHUB_AUTHOR_ASSOCIATIONS.includes(role) ? { actorRole: role } : {}),
     ...(view.url !== undefined ? { url: view.url } : {}),
-    ...(view.headRef !== undefined ? { headRef: view.headRef } : {}),
+    ...(view.headRef ? { headRef: view.headRef } : {}),
     ...(view.headRepo !== undefined ? { headRepo: view.headRepo.toLowerCase() } : {}),
     ...(pullRequestState ? { pullRequestState } : {}),
   }
@@ -45,7 +45,7 @@ type ThreadEvent =
   | { readonly kind: 'pull'; readonly action: 'opened' | 'reopened' | 'closed' | 'merged' | 'ready_for_review' | 'review_requested'; readonly headSha?: string; readonly baseRef?: string; readonly reviewers?: readonly string[] }
   | { readonly kind: 'conversation'; readonly fallbackTitle: string }
   | { readonly kind: 'inline'; readonly path?: string | null; readonly line?: number | null }
-  | { readonly kind: 'review'; readonly state: string }
+  | { readonly kind: 'review'; readonly state?: string | null; readonly fallbackState: 'submitted' | 'commented' }
 
 interface ThreadFields {
   readonly repo: string
@@ -62,7 +62,8 @@ interface ThreadFields {
 export function normalizeGithubThread(input: ThreadFields & ThreadEvent): GithubEventView {
   let type: string
   let fallbackTitle: string
-  let summary = input.body ?? ''
+  const body = flattenText(input.body ?? '')
+  let summary = body
   switch (input.kind) {
     case 'issue':
       type = `issues.${input.action}`
@@ -77,7 +78,7 @@ export function normalizeGithubThread(input: ThreadFields & ThreadEvent): Github
       if (input.baseRef) parts.push(`→ ${input.baseRef}`)
       if (input.action === 'merged') parts.push('merged')
       if (input.action === 'review_requested' && input.reviewers?.length) parts.push(`review requested from ${[...new Set(input.reviewers)].join(', ')}`)
-      if (input.action === 'opened' && summary) parts.push(summary)
+      if (input.action === 'opened' && body) parts.push(body)
       summary = parts.join(' · ')
       break
     }
@@ -88,13 +89,13 @@ export function normalizeGithubThread(input: ThreadFields & ThreadEvent): Github
     case 'inline':
       type = 'pull_request_review_comment.created'
       fallbackTitle = 'review comment'
-      if (input.path) summary = `${input.path}${input.line != null ? `:${input.line}` : ''} — ${summary}`
+      if (input.path) summary = `${input.path}${input.line != null ? `:${input.line}` : ''}${body ? ` — ${body}` : ''}`
       break
     case 'review': {
-      const state = input.state.trim().toLowerCase()
+      const state = input.state?.trim().toLowerCase() || input.fallbackState
       type = `pull_request_review.${state}`
       fallbackTitle = `review ${state}`
-      summary = `state ${state}${summary ? ` — ${summary}` : ''}`
+      summary = `state ${state}${body ? ` — ${body}` : ''}`
       break
     }
   }
@@ -148,7 +149,7 @@ export function normalizeGithubCi(input: CiEvent): GithubEventView {
   }
   return {
     type: kind === 'workflow' ? 'workflow_run.completed' : 'check_suite.completed',
-    subject: `${repo}:${kind}:${name}${headRef !== undefined ? `@${headRef}` : ''}`,
+    subject: `${repo}:${kind}:${name}${headRef ? `@${headRef}` : ''}`,
     title, summary, actor, url, headRef, headRepo,
   }
 }

@@ -189,7 +189,7 @@ export function buildCommentInboxInput(params: {
   if (!text) return undefined
   const at = timestampMs(params.comment.submitted_at ?? params.comment.updated_at ?? params.comment.created_at, params.now)
   const event = params.kind === 'review'
-    ? { kind: params.kind, state: params.comment.state ?? 'commented' }
+    ? { kind: params.kind, state: params.comment.state, fallbackState: 'commented' as const }
     : params.kind === 'inline'
       ? { kind: params.kind, path: params.comment.path, line: params.comment.line ?? params.comment.original_line }
       : { kind: params.kind, fallbackTitle: 'comment' }

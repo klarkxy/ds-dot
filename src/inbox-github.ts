@@ -250,7 +250,7 @@ function pullRequestReview(p: Record<string, unknown>, ctx: EventCtx): GithubEve
   const pr = rec(p.pull_request)
   if (!review || !pr) return undefined
   return normalizeGithubThread({
-    kind: 'review', state: str(review.state) || 'submitted',
+    kind: 'review', state: str(review.state), fallbackState: 'submitted',
     ...threadCommentFields(p, ctx, pr, review), ...pullHead(pr),
   })
 }

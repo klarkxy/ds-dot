@@ -116,6 +116,26 @@ describe('thread normalization across webhook and poll', () => {
     expect(poll).not.toHaveProperty('actorRole')
   })
 
+  it.each(['', ' \n '])('omits blank fields and separators across webhook and poll (%j)', body => {
+    const blank = { ...comment, body, state: body }
+    const pull = { ...pr, body, head: { ...pr.head, ref: '' } }
+    const hook = (name: string, payload: Record<string, unknown>) => normalizeGithub(delivery(name, { repository, sender, ...payload }))!
+    const hookPull = hook('pull_request', { action: 'opened', pull_request: pull })
+    const pollPull = buildPullInboxInput({ ...settings, action: 'opened', pr: pull })
+    for (const event of [hookPull, pollPull]) {
+      expect(event).not.toHaveProperty('headRef')
+      expect(event.summary).toBe('head abc123def4 · → main')
+    }
+    expect(hook('pull_request_review_comment', { action: 'created', pull_request: pr, comment: blank }).summary).toBe('src/main.ts:19')
+    expect(buildCommentInboxInput({ ...thread, kind: 'inline', comment: blank })!.summary).toBe('src/main.ts:19')
+    expect(hook('pull_request_review', { action: 'submitted', pull_request: pr, review: blank })).toMatchObject({
+      type: 'pull_request_review.submitted', summary: 'state submitted',
+    })
+    expect(buildCommentInboxInput({ ...thread, kind: 'review', comment: blank })).toMatchObject({
+      type: 'pull_request_review.commented', summary: 'state commented',
+    })
+  })
+
   it.each(['inbox-github', 'github-poll'] as const)('coalesces %s with a pending mixed-case repo event from before the upgrade', async originSource => {
     const repo = 'Owner/Repo'
     const subject = originSource === 'inbox-github' ? 'Owner/Repo#12' : 'owner/repo#12'

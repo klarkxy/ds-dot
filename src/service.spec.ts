@@ -6471,6 +6471,29 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.skipIf(process.platform === 'win32').each([false, true])('accepts unrelated edits with an ignored symlink (present at baseline: %s)', async existing => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-ignored-symlink-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      writeFileSync(join(repo, '.gitignore'), 'alias.ts\n')
+      await runGit(['add', '.gitignore'], repo)
+      await runGit(['commit', '-m', 'Ignore the link'], repo)
+      if (existing) symlinkSync('a.ts', join(repo, 'alias.ts'))
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit the file', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => {
+        if (existing) rmSync(join(cwd, 'alias.ts'))
+        symlinkSync('other.ts', join(cwd, 'alias.ts'))
+        writeFileSync(join(cwd, 'a.ts'), 'task edit')
+      })
+      const change = h.store.work.change(id)!
+      const subject = h.store.work.verification(change.closeout!.verificationId)?.subject
+      expect(subject?.changes.map(item => item.path)).toEqual(['a.ts'])
+      expect(subject?.exclusions).toContainEqual({ path: 'alias.ts', reason: 'ignored file' })
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.skipIf(process.platform === 'win32').each([false, true])('accepts a delivery with a legacy excluded symlink (retargeted: %s)', async retarget => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-symlink-')
     const h = setup(undefined, undefined, home, { git: runGit })

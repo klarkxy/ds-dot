@@ -210,7 +210,7 @@ it.skipIf(!gitAvailable)('keeps an ignored symlink from masking a directory at t
     git('update-index', '--add', '--cacheinfo', `120000,${oid},alias`)
     const filter = snapshotFilter({ ignored: ['alias'] })
     for (const scan of [scanScope(root, root, 'directory', process.platform, filter), await scanScopeAsync(root, root, 'directory', process.platform, filter)]) {
-      expect(scan.exclusions).toContainEqual({ path: 'alias', reason: 'symlink:target' })
+      expect(scan.exclusions).toContainEqual({ path: 'alias', reason: 'ignored file' })
     }
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

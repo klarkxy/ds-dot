@@ -1177,9 +1177,7 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
       if (link || special) {
         exclusions.push({
           path: rel,
-          reason: !special && ignoredDirName(entry.name, platform) ? 'ignored directory'
-            : special?.node === 'gitlink' ? 'ignored file'
-              : link ? linkReason(full) : `symlink:${Buffer.from(special!.body).toString().replaceAll('\\', '/')}`,
+          reason: special ? 'ignored file' : ignoredDirName(entry.name, platform) ? 'ignored directory' : linkReason(full),
         })
         continue
       }
@@ -1298,9 +1296,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
       if (link || special) {
         exclusions.push({
           path: rel,
-          reason: !special && ignoredDirName(entry.name, platform) ? 'ignored directory'
-            : special?.node === 'gitlink' ? 'ignored file'
-              : link ? await linkReasonAsync(full) : `symlink:${Buffer.from(special!.body).toString().replaceAll('\\', '/')}`,
+          reason: special ? 'ignored file' : ignoredDirName(entry.name, platform) ? 'ignored directory' : await linkReasonAsync(full),
         })
         continue
       }

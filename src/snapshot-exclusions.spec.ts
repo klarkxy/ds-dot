@@ -102,7 +102,7 @@ it.skipIf(!gitAvailable)('detects an omitted legacy gitlink through a checkout a
     symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir')
     const manifest = await saveStreamingSnapshot(artifact, [], undefined, { root: alias }, true)
     expect(manifest.gitBaseline).toBeDefined()
-    expect(omittedBaselineGitlink(manifest, { kind: 'workspace-exclusive' }, alias)).toBe('module')
+    expect(omittedBaselineGitlink({ ...manifest, recordsGitlinks: undefined }, { kind: 'workspace-exclusive' }, alias)).toBe('module')
   } finally {
     rmSync(home, { recursive: true, force: true })
     rmSync(root, { recursive: true, force: true })

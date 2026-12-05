@@ -6738,6 +6738,23 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('finishes an unrelated edit when a gitlink removal was staged before the baseline', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-baseline-staged-gitlink-removal-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const oid = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `160000,${oid},module`], repo)
+      await runGit(['commit', '-m', 'Track the gitlink'], repo)
+      await runGit(['update-index', '--force-remove', '--', 'module'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit the file', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'a.ts'), 'task edit'))
+      const verification = h.store.work.verification(h.store.work.change(id)!.closeout!.verificationId)
+      expect(verification?.subject?.changes.map(item => item.path)).toEqual(['a.ts'])
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('requires a fresh baseline when a legacy snapshot saved checkout files but omitted the gitlink', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-module-children-')
     const h = setup(undefined, undefined, home, { git: runGit })
@@ -6758,7 +6775,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         mkdirSync(join(artifact, 'blobs'), { recursive: true })
         writeFileSync(join(artifact, 'blobs', before.sha256), readFileSync(join(cwd, 'module', 'a.ts')))
         writeFileSync(join(artifact, 'manifest.json'), JSON.stringify({
-          ...manifest, saved: [...manifest.saved.filter(file => file.path !== 'module'), { ...before, path: 'module/a.ts' }],
+          ...manifest, recordsGitlinks: undefined, saved: [...manifest.saved.filter(file => file.path !== 'module'), { ...before, path: 'module/a.ts' }],
         }))
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       })).rejects.toThrow(/re-run from a fresh baseline/)
@@ -6783,7 +6800,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const omitModule = (ref: string) => {
         const dir = join(home, 'artifacts', ref)
         const manifest = readSnapshot(dir).manifest
-        writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...manifest, saved: manifest.saved.filter(file => file.path !== 'module') }))
+        writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...manifest, recordsGitlinks: undefined, saved: manifest.saved.filter(file => file.path !== 'module') }))
       }
       const capture = h.service.captureWorkSubject.bind(h.service)
       vi.spyOn(h.service, 'captureWorkSubject').mockImplementationOnce(async changeId => {

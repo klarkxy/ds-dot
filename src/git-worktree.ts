@@ -223,6 +223,17 @@ function checkoutEntry(target: string) {
   }
 }
 
+function deliveryEntry(root: string, rel: string) {
+  const parts = rel.split('/')
+  let dir = root
+  for (const part of parts.slice(0, -1)) {
+    dir = join(dir, part)
+    const parent = checkoutEntry(dir)
+    if (!parent?.isDirectory() || parent.isSymbolicLink()) return undefined
+  }
+  return checkoutEntry(join(dir, parts.at(-1)!))
+}
+
 const treeEntries = async (worktree: string, commit: string, paths: readonly string[], git: GitRunner): Promise<Map<string, { readonly mode: string; readonly type: string; readonly oid: string }>> => {
   const entries = new Map<string, { readonly mode: string; readonly type: string; readonly oid: string }>()
   if (paths.length === 0) return entries
@@ -263,9 +274,8 @@ export async function commitDelivery(input: {
   const touched = new Set(input.files.map(file => file.path))
   const expectedOids = new Map<string, string>()
   for (const file of input.files) {
-    const target = join(worktree, file.path)
     if (file.kind === 'deleted') {
-      const existing = checkoutEntry(target)
+      const existing = deliveryEntry(worktree, file.path)
       if (existing && !existing.isDirectory()) {
         return { ok: false, message: `worktree changed since acceptance: ${file.path} was restored` }
       }

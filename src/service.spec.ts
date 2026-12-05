@@ -6488,6 +6488,31 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.skipIf(process.platform === 'win32')('accepts replacing a directory with a symlink when the destination contains the same child name', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-dir-to-link-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      for (const dir of ['from', 'to']) {
+        mkdirSync(join(repo, dir))
+        writeFileSync(join(repo, dir, 'child'), dir)
+      }
+      await runGit(['add', 'from', 'to'], repo)
+      await runGit(['commit', '-m', 'Track the directories'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Replace', goal: 'replace the directory', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => {
+        rmSync(join(cwd, 'from'), { recursive: true })
+        symlinkSync('to', join(cwd, 'from'))
+      })
+      const commit = h.store.work.change(id)!.isolation!.commitSha!
+      expect(await runGit(['ls-tree', commit, 'from'], repo)).toMatch(/^120000 blob /)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
+
+
+
   it.each([false, true])('offers a corrected verification for an approved legacy subdirectory delivery (rework: %s)', async rework => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-subdir-')
     const h = setup(undefined, undefined, home, { git: runGit })

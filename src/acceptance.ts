@@ -280,11 +280,12 @@ function linkCoveredByRun(run: RunRecord, linkRel: string, root: string, platfor
 }
 
 export function rebaseSnapshotPath(value: string, fromRoot: string, toRoot: string, platform: NodeJS.Platform = process.platform): string | undefined {
-  if (samePhysicalPath(fromRoot, toRoot, platform)) return value
   const parent = relativePhysicalPath(toRoot, fromRoot, platform)
   if (parent !== undefined) return parent ? `${parent}/${value}` : value
+  const child = relativePhysicalPath(fromRoot, toRoot, platform)
+  if (child === undefined) return undefined
   const api = platform === 'win32' ? path.win32 : path.posix
-  const rel = api.relative(toRoot, absoluteScopePath(fromRoot, value, platform))
+  const rel = api.relative(child, value)
   if (rel === '..' || rel.startsWith(`..${api.sep}`) || api.isAbsolute(rel)) return undefined
   return rel.split(api.sep).join('/')
 }

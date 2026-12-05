@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
   captureScope, captureScopeAsync, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync,
-  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES,
+  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES, unchangedLegacyGitlink,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
 import { DotService } from './service.ts'
@@ -48,6 +48,28 @@ function initGitRepo(): string {
 it.skipIf(!gitAvailable)('normalizes a Windows-style relative symlink target to Git slashes', () => {
   const root = initGitRepo()
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+it.skipIf(!gitAvailable)('verifies an omitted legacy gitlink through a checkout alias', async () => {
+  const root = initGitRepo()
+  const home = tmp('dot-legacy-gitlink-alias-')
+  const alias = join(home, 'alias')
+  const artifact = join(home, 'artifacts', 'baseline')
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const oid = git('rev-parse', 'HEAD')
+    git('update-index', '--add', '--cacheinfo', `160000,${oid},module`)
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Track module')
+    mkdirSync(join(root, 'module'))
+    symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const manifest = await saveStreamingSnapshot(artifact, [], undefined, { root: alias }, true)
+    expect(manifest.gitBaseline).toBeDefined()
+    expect(unchangedLegacyGitlink(manifest, alias, 'module')).toBe(true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
   try {
     git('config', 'core.symlinks', 'false')
     writeFileSync(join(root, 'alias'), 'src\\target')

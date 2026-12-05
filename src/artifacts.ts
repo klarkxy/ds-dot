@@ -989,7 +989,11 @@ export function unchangedLegacyGitlink(manifest: SnapshotManifest, root: string,
   if (!index || !oid || !scopeParentClear(root, target, index, process.platform)) return false
   const stat = lstatSync(target, { throwIfNoEntry: false })
   if (stat && (!stat.isDirectory() || linkAt(target) || readdirSync(target).length !== 0)) return false
-  const indexPath = relativePath(index.root, target)
+  const physicalIndexRoot = unwrap(realpathSync.native(index.root))
+  const physicalTarget = stat ? unwrap(realpathSync.native(target))
+    : join(unwrap(realpathSync.native(root)), rel)
+  if (!pathIsInside(physicalIndexRoot, physicalTarget, process.platform)) return false
+  const indexPath = relativePath(physicalIndexRoot, physicalTarget)
   if (!stat) {
     const flags = execFileSync('git', ['--literal-pathspecs', 'ls-files', '-t', '-z', '--', indexPath],
       { ...gitOptions, cwd: index.root, stdio: ['ignore', 'pipe', 'ignore'] }).toString()

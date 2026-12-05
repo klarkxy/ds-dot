@@ -99,6 +99,7 @@ export interface SubjectLook {
   /** Relative paths in the workspace now. Undefined means the tree could not be read. */
   live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | undefined
   body(workspaceRoot: string, path: string, node?: SnapshotNode): Uint8Array | undefined
+  unchangedLegacyGitlink?(baseline: BaselineRef, workspaceRoot: string, path: string): boolean
   /** Scan-time exclusions currently in the workspace. Undefined means the tree could not be read. */
   boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | undefined
 }
@@ -472,7 +473,11 @@ export function subjectMaterial(
     const key = foldRel(rel, platform)
     if (deletedSet.has(key)) return `deleted ${rel} is still in the workspace`
     const saved = savedByPath.get(key)
-    if (!saved) return `live file ${rel} is not in the delivery`
+    if (!saved) {
+      const writerRefs = runs.filter(run => run.kind !== 'review' && scopeWrites(run.writeScope) && linkCoveredByRun(run, rel, subject.workspaceRoot, platform)).flatMap(run => run.baselineRefs)
+      if (writerRefs.length > 0 && writerRefs.every(ref => look.unchangedLegacyGitlink?.(ref, subject.workspaceRoot, rel))) continue
+      return `live file ${rel} is not in the delivery`
+    }
     const body = look.body(subject.workspaceRoot, rel, saved.node)
     if (!body || snapshotDigest(body, saved.node) !== saved.sha256) return `workspace changed since the delivery snapshot: ${rel}`
   }

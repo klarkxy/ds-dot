@@ -979,6 +979,31 @@ export function readSnapshotNode(root: string, rel: string, node: SnapshotNode):
   return actual && 'node' in actual && actual.node === node ? actual.body : undefined
 }
 
+export function unchangedLegacyGitlink(manifest: SnapshotManifest, root: string, rel: string): boolean {
+  const baseline = manifest.gitBaseline
+  if (!baseline) return false
+  const target = join(root, ...rel.split('/'))
+  const index = readSnapshotGitIndex(root, process.platform)
+  const oid = index?.gitlinks.get(foldRel(rel))
+  if (!index || !oid || !scopeParentClear(root, target, index, process.platform)) return false
+  const stat = lstatSync(target, { throwIfNoEntry: false })
+  if (stat && (!stat.isDirectory() || linkAt(target) || readdirSync(target).length !== 0)) return false
+  const fromBaseline = relativePath(manifest.root, target)
+  if (!pathIsInside(manifest.root, target, process.platform) || manifest.saved.some(file => foldRel(file.path) === foldRel(fromBaseline))
+    || manifest.deleted.some(file => foldRel(file) === foldRel(fromBaseline))) return false
+  const commonDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\r?\n$/, '')
+  if (canonicalPath(realpathSync.native(commonDir)) !== canonicalPath(realpathSync.native(baseline.commonDir))) return false
+  const gitPath = foldRel(relativePath(index.root, target))
+  if (baseline.status.split('\0').some(record => foldRel(record.slice(3)) === gitPath)) return false
+  const tree = execFileSync('git', [...gitObjectArgs(baseline.commonDir), 'ls-tree', '-r', '-z', '--full-tree', baseline.head],
+    { ...gitOptions, stdio: ['ignore', 'pipe', 'ignore'] })
+  const rows = tree.toString().split('\0').filter(record => {
+    const tab = record.indexOf('\t')
+    return tab >= 0 && foldRel(record.slice(tab + 1)) === gitPath
+  })
+  return rows.length === 1 && rows[0]!.startsWith(`160000 commit ${oid}\t`)
+}
+
 export function readSnapshotRegular(root: string, rel: string): Buffer | undefined {
   const target = join(root, ...rel.split('/'))
   if (!scopeParentClear(root, target, undefined, process.platform) || !lstatSync(target, { throwIfNoEntry: false })?.isFile() || linkAt(target)) return undefined

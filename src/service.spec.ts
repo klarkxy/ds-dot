@@ -6550,6 +6550,34 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('accepts a pending legacy delivery that omitted an unchanged uninitialized gitlink', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-pending-gitlink-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const oid = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `160000,${oid},module`], repo)
+      await runGit(['commit', '-m', 'Track the gitlink'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Upgrade', goal: 'edit the file', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const omitModule = (ref: string) => {
+        const dir = join(home, 'artifacts', ref)
+        const manifest = readSnapshot(dir).manifest
+        writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...manifest, saved: manifest.saved.filter(file => file.path !== 'module') }))
+      }
+      const capture = h.service.captureWorkSubject.bind(h.service)
+      vi.spyOn(h.service, 'captureWorkSubject').mockImplementationOnce(async changeId => {
+        const subject = await capture(changeId)
+        omitModule(subject.artifactRef)
+        return { ...subject, changes: subject.changes.filter(file => file.path !== 'module'), protectedDirty: subject.protectedDirty.filter(path => path !== 'module') }
+      })
+      await finishIsolated(h, id, cwd => {
+        const run = h.store.work.listRuns().find(item => item.changeId === id)!
+        omitModule(run.baselineRefs[0]!.artifactRef)
+        writeFileSync(join(cwd, 'a.ts'), 'task edit')
+      })
+    } finally { await h.service.dispose(); cleanup() }
+  })
 
   it.each([false, true])('offers a corrected verification for an approved legacy subdirectory delivery (rework: %s)', async rework => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-subdir-')

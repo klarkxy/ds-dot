@@ -4,11 +4,20 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { InboxEventInput } from './contracts.ts'
+import { finalizeGithubEvent } from './github-event.ts'
 import { PullSchema, buildPullInboxInput } from './github-poll/pull-lifecycle.ts'
 import { CommentSchema, IssueSchema, buildCommentInboxInput, buildIssueInboxInput, commentTriggerId, deterministicKey, issueTriggerId } from './github-poll/triggers.ts'
 import { InboxLedger, memoryInboxTable } from './inbox.ts'
 import { INBOX_PERSIST_ATTEMPTS, installInboxIngress, normalizeGithub, type VerifiedWebhookDelivery, type WebhookRule, type WebhookRuntimeLike } from './inbox-github.ts'
 import { parseInboxRecord } from './storage.ts'
+
+it('omits empty GitHub event URLs and head repositories', () => {
+  const event = finalizeGithubEvent({
+    type: 'check_suite.completed', subject: 'owner/repo', title: 'CI', summary: '', url: '', headRepo: '',
+  }, { source: 'github', sourceId: 'test', deliveryId: 'empty', receivedAt: 1, originSource: 'github-poll' })
+  expect(event).not.toHaveProperty('url')
+  expect(event).not.toHaveProperty('headRepo')
+})
 
 const REPO = { full_name: 'acme/widgets', default_branch: 'main', html_url: 'https://gh/acme/widgets' }
 
@@ -93,10 +102,10 @@ describe('thread normalization across webhook and poll', () => {
     },
   ])('normalizes $name consistently without changing transport identity', ({ name, payload, poll, pollId, expected }) => {
     const hook = normalizeGithub(delivery(name, { repository, sender, ...payload }))!
-    expect(hook).toMatchObject({ ...expected, subject: 'Acme/Widgets#12', title: 'Ship feature', actor: 'alice' })
+    expect(hook).toMatchObject({ ...expected, subject: 'acme/widgets#12', title: 'Ship feature', actor: 'alice' })
     const { receivedAt, deliveryId, originSource, pullRequestState, ...view } = hook
     const { receivedAt: pollAt, deliveryId: pollDeliveryId, originSource: pollOrigin, pullRequestState: pollState, ...pollView } = poll!
-    expect(pollView).toEqual({ ...view, subject: 'acme/widgets#12' })
+    expect(pollView).toEqual(view)
     expect(pullRequestState).toEqual(pollState && { ...pollState, at: receivedAt })
     if (pollState) expect(pollState.at).toBe(now)
     expect({ receivedAt, deliveryId, originSource }).toEqual({ receivedAt: 1700, deliveryId: 'd-1', originSource: 'inbox-github' })
@@ -116,6 +125,29 @@ describe('thread normalization across webhook and poll', () => {
     expect(poll).not.toHaveProperty('actorRole')
   })
 
+  it.each(['', ' \n '])('omits blank fields and separators across webhook and poll (%j)', body => {
+    const blank = { ...comment, body, state: body }
+    const pull = { ...pr, body, head: { ...pr.head, ref: '' } }
+    const hook = (name: string, payload: Record<string, unknown>) => normalizeGithub(delivery(name, { repository, sender, ...payload }))!
+    const hookPull = hook('pull_request', { action: 'opened', pull_request: pull })
+    const pollPull = buildPullInboxInput({ ...settings, action: 'opened', pr: pull })
+    for (const event of [hookPull, pollPull]) {
+      expect(event).not.toHaveProperty('headRef')
+      expect(event.summary).toBe('head abc123def4 · → main')
+    }
+    expect(hook('pull_request_review_comment', { action: 'created', pull_request: pr, comment: blank }).summary).toBe('src/main.ts:19')
+    expect(buildCommentInboxInput({ ...thread, kind: 'inline', comment: blank })!.summary).toBe('src/main.ts:19')
+    expect(hook('pull_request_review', { action: 'submitted', pull_request: pr, review: blank })).toMatchObject({
+      type: 'pull_request_review.submitted', summary: 'state submitted',
+    })
+    expect(buildCommentInboxInput({ ...thread, kind: 'review', comment: { ...blank, body: 'review text' } })).toMatchObject({
+      type: 'pull_request_review.commented', summary: 'state commented — review text',
+    })
+    expect(buildCommentInboxInput({ ...thread, kind: 'review', comment: { ...blank, state: 'APPROVED' } })).toMatchObject({
+      type: 'pull_request_review.approved', summary: 'state approved',
+    })
+  })
+
   it.each(['inbox-github', 'github-poll'] as const)('coalesces %s with a pending mixed-case repo event from before the upgrade', async originSource => {
     const repo = 'Owner/Repo'
     const subject = originSource === 'inbox-github' ? 'Owner/Repo#12' : 'owner/repo#12'
@@ -127,8 +159,13 @@ describe('thread normalization across webhook and poll', () => {
     const update = originSource === 'inbox-github'
       ? normalizeGithub(delivery('issues', { repository: { full_name: repo }, sender, action: 'reopened', issue }))!
       : buildIssueInboxInput({ repo, sourceId, now, issue, action: 'reopened' })
+    expect(update.subject).toBe('owner/repo#12')
     expect(await ledger.submit(update, 2)).toMatchObject({ result: 'merged' })
     expect(ledger.list()).toMatchObject([{ subject, deliveryIds: ['before-upgrade', update.deliveryId], count: 2 }])
+  })
+
+  it('omits the URL of a polled pull request when it is empty', () => {
+    expect(buildPullInboxInput({ ...settings, action: 'opened', pr: { ...pr, html_url: '' } })).not.toHaveProperty('url')
   })
 })
 
@@ -339,6 +376,25 @@ describe('normalizeGithub', () => {
   it('normalizes an unknown event generically', () => {
     const event = normalizeGithub(delivery('deployment', { action: 'created', repository: REPO }))!
     expect(event).toMatchObject({ type: 'deployment.created', subject: 'acme/widgets', title: 'acme/widgets' })
+  })
+
+  it('finalizes published releases and new discussion comments without changing their subjects', () => {
+    const repository = { full_name: 'Owner/Repo' }
+    const sender = { login: 'alice' }
+    const release = { tag_name: 'v2@beta', name: 'Beta\n release', body: 'New\n features', html_url: 'https://gh/release/2' }
+    expect(normalizeGithub(delivery('release', { action: 'published', repository, sender, release }))).toMatchObject({
+      type: 'release.published', subject: 'owner/repo:release:v2@beta', actor: 'alice',
+      title: 'Beta release', summary: 'New features', url: release.html_url,
+      deliveryId: 'd-1', receivedAt: 1700, originSource: 'inbox-github',
+    })
+    expect(normalizeGithub(delivery('release', { action: 'edited', repository, sender, release }))).toBeUndefined()
+    const discussion = { number: 2, title: 'A\n question' }
+    const comment = { user: { login: 'bob' }, author_association: ' member ', body: 'My\n answer', html_url: 'https://gh/discussion/2#comment' }
+    expect(normalizeGithub(delivery('discussion_comment', { action: 'created', repository, sender, discussion, comment }))).toMatchObject({
+      type: 'discussion_comment.created', subject: 'owner/repo:discussion#2', actor: 'bob', actorRole: 'MEMBER',
+      title: 'A question', summary: 'My answer', url: comment.html_url,
+    })
+    expect(normalizeGithub(delivery('discussion_comment', { action: 'edited', repository, sender, discussion, comment }))).toBeUndefined()
   })
 
   it('drops deliveries without a repository', () => {

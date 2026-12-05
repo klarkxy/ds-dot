@@ -1,5 +1,6 @@
 // Adapted from deepseek-ai/dsh-superagent-prototype@8c32a9d (MIT).
 import type { GithubPollSettings, InboxEventInput, InboxRecord, InboxSubmitResult, TaskLink } from '../contracts.ts'
+import { githubSubjectKey } from '../github-event.ts'
 import { linkMatchesSubject } from '../links.ts'
 import { normalizeGithubRepo } from '../settings.ts'
 import { changeIsTerminal, runStoppedByUser, type ChangeRecord, type RunRecord } from '../work.ts'
@@ -62,11 +63,12 @@ export class GithubPollSourceAdapter {
       return true
     }
     const existing = this.deps.inboxList()
+    const subjectKey = event.source === 'github' ? githubSubjectKey : (subject: string) => subject
     for (const row of existing) {
       if (row.source !== event.source || row.sourceId !== event.sourceId) continue
       if (row.deliveryIds.includes(event.deliveryId)) return true
       if (
-        row.subject === event.subject
+        subjectKey(row.subject) === subjectKey(event.subject)
         && row.type === event.type
         && sameName(row.actor, event.actor)
         && ((event.url && row.url === event.url) || (row.receivedAt === event.receivedAt && row.title === event.title))

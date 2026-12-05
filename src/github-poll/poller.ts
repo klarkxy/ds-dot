@@ -2,6 +2,7 @@
 import { z } from 'zod'
 import type { Timer } from '../batcher.ts'
 import type { GithubPollHealthState, GithubPollRepoStatus, GithubPollSettings, GithubPollStatusView, GithubPollTestResult, TaskLink } from '../contracts.ts'
+import { finalizeGithubEvent, normalizeGithubCi } from '../github-event.ts'
 import { polledTargets } from '../links.ts'
 import { normalizeGithubRepo } from '../settings.ts'
 import type { ChangeRecord, RunRecord } from '../work.ts'
@@ -30,6 +31,16 @@ export const POLL_HORIZON_MS = 14 * 24 * 3600_000
 export const DEFAULT_FAILURES_BEFORE_ALERT = 3
 const CURSOR_OVERLAP_MS = 5000
 export const GH_AVAILABILITY_CACHE_TTL_MS = 30 * 60_000
+
+function buildPollCiInput(event: {
+  repo: string; sourceId: string; deliveryId: string; receivedAt: number
+  headRef: string; headRepo?: string; title: string; summary: string; url?: string
+}) {
+  const { sourceId, deliveryId, receivedAt, ...view } = event
+  return finalizeGithubEvent(normalizeGithubCi({
+    ...view, kind: 'checks', name: 'ci', actor: 'github-actions[bot]',
+  }), { source: 'github', sourceId, deliveryId, receivedAt, originSource: 'github-poll' })
+}
 
 const RepoInfoSchema = z.object({
   default_branch: z.string().min(1),
@@ -1154,22 +1165,19 @@ export class GithubPoller {
 
     if (nowFailures.length === 0) return 0
 
+    const repoUrl = info.html_url?.trim()
     const summary = ciSummary(snapshot, `${repo}@${branch}`, `gh api repos/${repo}/commits/${commit.sha}/check-runs`)
-    const outcome = await this.deps.adapter.receive({
-      source: 'github',
+    const outcome = await this.deps.adapter.receive(buildPollCiInput({
+      repo,
       sourceId,
       deliveryId: branchCiTriggerId(repo, branch, nextRevision),
-      type: 'check_suite.completed',
-      subject: `${repo}:checks:ci@${branch}`,
-      title: clipText(`CI failure on ${branch}: ${nowFailures.slice(0, 3).join(', ')}`, 200),
-      actor: 'github-actions[bot]',
-      ...(info.html_url ? { url: `${info.html_url}/commit/${commit.sha}/checks` } : {}),
-      summary: clipText(summary, 500),
+      title: `CI failure on ${branch}: ${nowFailures.slice(0, 3).join(', ')}`,
+      ...(repoUrl ? { url: `${repoUrl}/commit/${commit.sha}/checks` } : {}),
+      summary,
       receivedAt: nowMs,
       headRepo: repo,
       headRef: branch,
-      originSource: 'github-poll',
-    }, {
+    }), {
       repo,
       rawBody: summary,
       senderType: 'Bot',
@@ -1239,23 +1247,20 @@ export class GithubPoller {
       if (nowFailures.length === 0) continue
 
       const headRef = pr.head.ref
-      const headRepo = pr.head.repo?.full_name?.toLowerCase() ?? repo
-      const summary = ciSummary(snapshot, `${repo}#${target.number} (${headRef})`, pr.html_url)
-      const outcome = await this.deps.adapter.receive({
-        source: 'github',
+      const headRepo = pr.head.repo == null ? repo : pr.head.repo.full_name || target.headRepo
+      const prUrl = pr.html_url.trim()
+      const summary = ciSummary(snapshot, `${repo}#${target.number} (${headRef})`, prUrl)
+      const outcome = await this.deps.adapter.receive(buildPollCiInput({
+        repo,
         sourceId,
         deliveryId: prCiTriggerId(repo, target.number, nextRevision),
-        type: 'check_suite.completed',
-        subject: `${repo}:checks:ci@${headRef}`,
-        title: clipText(`PR #${target.number} CI failure: ${nowFailures.slice(0, 3).join(', ')}`, 200),
-        actor: 'github-actions[bot]',
-        url: `${pr.html_url}/checks`,
-        summary: clipText(summary, 500),
+        title: `PR #${target.number} CI failure: ${nowFailures.slice(0, 3).join(', ')}`,
+        ...(prUrl ? { url: prUrl + '/checks' } : {}),
+        summary,
         receivedAt: nowMs,
         headRef,
         headRepo,
-        originSource: 'github-poll',
-      }, {
+      }), {
         repo,
         rawBody: summary,
         senderType: 'Bot',

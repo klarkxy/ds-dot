@@ -11,6 +11,7 @@ import { patchSettings } from '../settings.ts'
 import { DotService } from '../service.ts'
 import { parseInboxRecord, parsePeerDelivery } from '../storage.ts'
 import { DotStore, type DotDomainHandle } from '../store.ts'
+import { prCiTriggerId } from './triggers.ts'
 import {
   CliError,
   GhCli,
@@ -559,6 +560,124 @@ describe('gh transport cache and probe invalidation', () => {
   })
 })
 
+describe('GitHub CI delivery', () => {
+  it.each([
+    { headRepoCase: 'fork', padding: '', blankUrl: undefined },
+    { headRepoCase: 'blank', padding: ' \n', blankUrl: undefined },
+    { headRepoCase: 'missing', padding: '', blankUrl: ' \n' },
+  ])('routes CI on an @ branch across forks and poll (PR head repo: $headRepoCase)', async ({ headRepoCase, padding, blankUrl }) => {
+    const repo = 'acme/widgets'
+    const repoUrl = `https://github.com/${repo}`
+    const branch = 'topic@canary'
+    const forks = ['Fork-One/widgets', 'Fork-Two/widgets']
+    let now = 1_700_000_000_000
+    let failing = false
+    const h = makeHarness(async (_bin, args) => {
+      const path = args[1]
+      let body: unknown
+      if (args[0] === '--version') return { stdout: 'gh version 2.102.0\n', stderr: '' }
+      if (args[0] === 'auth') return { stdout: authSuccessStdout(), stderr: '' }
+      if (path === 'rate_limit') body = { resources: { core: { limit: 5000, remaining: 5000 } } }
+      else if (path === `repos/${repo}`) body = { default_branch: branch, html_url: blankUrl ?? `${padding}${repoUrl}${padding}` }
+      else if (path === `repos/${repo}/commits/${encodeURIComponent(branch)}`) body = { sha: 'base-sha' }
+      else if (path === `repos/${repo}/pulls/1` || path === `repos/${repo}/pulls/2`) {
+        const number = Number(path.at(-1))
+        const headRepo = number === 1 || headRepoCase === 'fork' ? { full_name: forks[number - 1] }
+          : headRepoCase === 'blank' ? { full_name: '' } : null
+        body = {
+          number, state: 'open', html_url: blankUrl === undefined ? `${padding}${repoUrl}/pull/${number}${padding}` : number === 1 ? blankUrl : '',
+          user: { login: 'alice' }, head: { ref: number === 2 && headRepoCase === 'missing' ? 'other@canary' : branch, sha: `fork-${number}-sha`, repo: headRepo },
+        }
+      } else if (path?.includes('/check-runs?')) {
+        const failed = failing && (headRepoCase !== 'blank' || path.includes('/commits/fork-2-sha/'))
+        body = { check_runs: [{ name: 'build', status: 'completed', conclusion: failed ? 'failure' : 'success' }] }
+      } else if (path?.includes('/statuses?')) body = []
+      else throw new Error(`Unexpected GitHub request: ${args.join(' ')}`)
+      return { stdout: JSON.stringify(body), stderr: '' }
+    }, () => now)
+    try {
+      const links = await Promise.all(forks.map(async (fork, i) => {
+        const change = await h.store.work.createChange({ title: fork, cwd: h.home, goal: fork, requirements: [], at: now })
+        return { ...makeTaskLink(change.id, { repo, number: i + 1, branch, targetKind: 'pr' }, 'dot', now), headRepo: fork.toLowerCase() }
+      }))
+      const suffixLink = makeTaskLink(links[0].changeId, { repo, branch: 'canary' }, 'dot', now)
+      for (const link of [...links, suffixLink]) await h.store.putLink(link)
+      const workflow = (i: number, conclusion: string) => normalizeGithub({
+        kind: 'github', source: 'primary-github', deliveryId: `hook-${i}-${conclusion}`, receivedAt: now,
+        event: { name: 'workflow_run', payload: {
+          action: 'completed', repository: { full_name: repo }, sender: { login: 'alice' },
+          workflow_run: {
+            name: 'build@v2', head_branch: branch, head_repository: { full_name: forks[i] }, conclusion,
+            html_url: `https://github.com/${repo}/actions/runs/${i}`,
+          },
+        } },
+      })
+      expect(workflow(0, 'success')).toBeUndefined()
+      for (const [i, link] of links.entries()) {
+        expect(await h.service.submitInbox(workflow(i, 'failure')!)).toBe('stored')
+        expect(h.store.links.find(l => l.id === link.id)?.lastEvent?.url).toBe(`https://github.com/${repo}/actions/runs/${i}`)
+      }
+      expect(h.inbox.list()).toHaveLength(2)
+      expect(h.inbox.list().every(row => row.subject === `${repo}:workflow:build@v2@${branch}`)).toBe(true)
+      expect(h.store.links.find(l => l.id === links[0].id)?.lastEvent?.url).toBe(`https://github.com/${repo}/actions/runs/0`)
+
+      await h.store.setSettings(patchSettings(DEFAULT_SETTINGS, {
+        githubPoll: { enabled: true, repos: [repo], streams: { issues: false, pulls: false, comments: false, ci: true } },
+      }))
+      now += 10_000
+      await expect(h.service.pollGithubNow()).resolves.toEqual({ ok: true, events: 0 })
+      failing = true
+      now += 10_000
+      await expect(h.service.pollGithubNow()).resolves.toEqual({ ok: true, events: headRepoCase === 'blank' ? 1 : 3 })
+      const ids = [branchCiTriggerId(repo, branch, 2), ...links.map((_, i) => prCiTriggerId(repo, i + 1, 2))]
+      const rows = h.inbox.list().filter(row => row.originSource === 'github-poll')
+      expect(rows).toHaveLength(headRepoCase === 'blank' ? 1 : 3)
+      for (const [i, headRepo] of [repo, ...links.map(link => link.headRepo)].entries()) {
+        if (headRepoCase === 'blank' && i !== 2) continue
+        const row = rows.find(row => row.deliveryIds.includes(ids[i]!))
+        const headRef = i === 2 && headRepoCase === 'missing' ? 'other@canary' : branch
+        expect(row).toMatchObject({
+          type: 'check_suite.completed', subject: `${repo}:checks:ci@${headRef}`, headRef,
+          deliveryIds: [ids[i]], receivedAt: now,
+        })
+        expect(row).toHaveProperty('headRepo', i === 2 && headRepoCase === 'missing' ? repo : headRepo)
+        if (blankUrl === undefined) {
+          const pointer = i === 0 ? `gh api repos/${repo}/commits/base-sha/check-runs` : `${repoUrl}/pull/${i}`
+          expect(row).toHaveProperty('url', `${i === 0 ? `${repoUrl}/commit/base-sha` : pointer}/checks`)
+          expect(row!.summary).toContain(`Read ${pointer} for every check.`)
+        } else {
+          expect(row).not.toHaveProperty('url')
+          if (i === 0) expect(row!.summary).toContain(`Read gh api repos/${repo}/commits/base-sha/check-runs for every check.`)
+          else expect(row!.summary).not.toContain('for every check.')
+        }
+      }
+      for (const [i, link] of links.entries()) {
+        if (headRepoCase === 'blank' && i === 0) {
+          expect(h.store.links.find(l => l.id === link.id)?.lastEvent?.url).toBe(`${repoUrl}/actions/runs/0`)
+        } else if (headRepoCase === 'fork' || headRepoCase === 'blank') {
+          expect(h.store.links.find(l => l.id === link.id)?.lastEvent?.url).toBe(`https://github.com/${repo}/pull/${i + 1}/checks`)
+        }
+        if (blankUrl !== undefined && i === 0) {
+          const event = h.store.links.find(l => l.id === link.id)?.lastEvent
+          expect(event?.title).toContain('PR #1 CI failure')
+          expect(event).not.toHaveProperty('url')
+        }
+        if (headRepoCase === 'blank' && i === 0) expect(h.service.githubPollCursorStore.getPrCiBaseline(repo, i + 1)?.revision).toBe(1)
+        else expect(h.service.githubPollCursorStore.getPrCiBaseline(repo, i + 1)).toMatchObject({ revision: 2, updatedAt: now })
+      }
+      expect(h.store.links.find(l => l.id === suffixLink.id)?.lastEvent).toBeUndefined()
+      if (headRepoCase !== 'blank') expect(h.service.githubPollCursorStore.getCiBaseline(repo)).toMatchObject({ revision: 2, updatedAt: now })
+      now += 10_000
+      await expect(h.service.pollGithubNow()).resolves.toEqual({ ok: true, events: 0 })
+      expect(h.service.githubPollCursorStore.getCiBaseline(repo)?.revision).toBe(headRepoCase === 'blank' ? 1 : 2)
+      expect(h.inbox.list()).toHaveLength(headRepoCase === 'blank' ? 3 : 5)
+    } finally {
+      await h.service.dispose()
+      h.cleanup()
+    }
+  })
+})
+
 describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', () => {  it('1 & 3: cold-start baseline prevents historical flood, and HTTP 304 produces zero state/UI writes', async () => {
     let now = 1_700_000_000_000
     let send304 = false
@@ -869,6 +988,7 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
     const settings = patchSettings(DEFAULT_SETTINGS, {
       githubPoll: { enabled: true, repos: ['acme/widgets'], webhookRepos: [], ghPath: 'gh', intervalSec: 120, streams: { issues: true, pulls: true, comments: true, ci: false }, ignoredActors: [] },
     })
+    const existing = new InboxLedger(memoryInboxTable(), parseInboxRecord)
     const adapter = new GithubPollSourceAdapter({
       settings: () => settings.githubPoll!,
       cursorStore,
@@ -879,7 +999,7 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
       runsForChange: () => [],
       markClosureReady: async () => ({ ok: true }),
       emitResultNotice: () => {},
-      inboxList: () => [],
+      inboxList: () => existing.list(),
       submitInbox: async input => { submitted.push(input); return 'stored' },
       dotSessionId: () => undefined,
       now: () => 200,
@@ -891,9 +1011,13 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
       receivedAt, originSource: 'github-poll',
     })
     expect((await adapter.receive(pollEvent('poll-old', 100), { repo: 'acme/widgets', rawBody: 'old' })).action).toBe('deduped-handoff')
+    const mixedCase = { ...pollEvent('poll-mixed-case', 101), subject: 'Acme/Widgets@Topic@Canary', originSource: 'inbox-github' as const }
+    await existing.submit(mixedCase, 101)
+    expect((await adapter.receive({ ...mixedCase, deliveryId: 'matching', subject: 'acme/widgets@Topic@Canary' }, { repo: 'acme/widgets' })).action).toBe('deduped-handoff')
+    expect((await adapter.receive({ ...mixedCase, deliveryId: 'different-branch', subject: 'acme/widgets@topic@Canary' }, { repo: 'acme/widgets' })).inboxResult).toBe('stored')
     expect((await adapter.receive(pollEvent('poll-new', 101), { repo: 'acme/widgets', rawBody: 'new' })).inboxResult).toBe('stored')
     expect((await adapter.receive(pollEvent('poll-later', 102), { repo: 'acme/widgets', rawBody: 'later' })).inboxResult).toBe('stored')
-    expect(submitted.map(input => input.deliveryId)).toEqual(['poll-new', 'poll-later'])
+    expect(submitted.map(input => input.deliveryId)).toEqual(['different-branch', 'poll-new', 'poll-later'])
     expect(cursorStore.getRepoState('acme/widgets')).toMatchObject({
       lastWebhookDeliveredAt: 100,
       lastPollDeliveredAt: 102,

@@ -2,10 +2,10 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { InboxEventInput } from '../contracts.ts'
-import { normalizeGithubThread } from '../github-thread.ts'
+import { finalizeGithubEvent, normalizeGithubThread } from '../github-event.ts'
 import { normalizeGithubRepo } from '../settings.ts'
 
-export { GITHUB_SUMMARY_MAX, clipText } from '../github-thread.ts'
+export { GITHUB_SUMMARY_MAX, clipText } from '../github-event.ts'
 
 export const UserSchema = z.object({
   login: z.string().min(1),
@@ -159,19 +159,18 @@ export function buildIssueInboxInput(params: {
 }): InboxEventInput {
   const repo = normalizeGithubRepo(params.repo)
   const at = timestampMs(params.issue.updated_at ?? params.issue.created_at, params.now)
-  return {
-    ...normalizeGithubThread({
-      kind: 'issue', action: params.action, repo, number: params.issue.number, title: params.issue.title,
-      body: params.issue.body, url: params.issue.html_url,
-      actor: params.action === 'closed' ? undefined : params.issue.user.login,
-      association: params.action === 'closed' ? undefined : params.issue.author_association,
-    }),
+  return finalizeGithubEvent(normalizeGithubThread({
+    kind: 'issue', action: params.action, repo, number: params.issue.number, title: params.issue.title,
+    body: params.issue.body, url: params.issue.html_url || undefined,
+    actor: params.action === 'closed' ? undefined : params.issue.user.login,
+    association: params.action === 'closed' ? undefined : params.issue.author_association,
+  }), {
     source: 'github',
     sourceId: params.sourceId,
     deliveryId: issueTriggerId(repo, params.issue.number, params.action),
     receivedAt: at,
     originSource: 'github-poll',
-  }
+  })
 }
 
 export function buildCommentInboxInput(params: {
@@ -190,21 +189,20 @@ export function buildCommentInboxInput(params: {
   if (!text) return undefined
   const at = timestampMs(params.comment.submitted_at ?? params.comment.updated_at ?? params.comment.created_at, params.now)
   const event = params.kind === 'review'
-    ? { kind: params.kind, state: params.comment.state ?? 'commented' }
+    ? { kind: params.kind, state: params.comment.state, fallbackState: 'commented' as const }
     : params.kind === 'inline'
       ? { kind: params.kind, path: params.comment.path, line: params.comment.line ?? params.comment.original_line }
       : { kind: params.kind, fallbackTitle: 'comment' }
-  return {
-    ...normalizeGithubThread({
-      ...event, repo, number: params.number, title: params.title,
-      body: params.kind === 'conversation' ? params.comment.body ?? text : params.comment.body,
-      actor: params.comment.user.login, association: params.comment.author_association, url: params.comment.html_url,
-      headRef: params.headRef || undefined, headRepo: params.headRepo,
-    }),
+  return finalizeGithubEvent(normalizeGithubThread({
+    ...event, repo, number: params.number, title: params.title,
+    body: params.kind === 'conversation' ? params.comment.body ?? text : params.comment.body,
+    actor: params.comment.user.login, association: params.comment.author_association, url: params.comment.html_url || undefined,
+    headRef: params.headRef || undefined, headRepo: params.headRepo,
+  }), {
     source: 'github',
     sourceId: params.sourceId,
     deliveryId: commentTriggerId(params.comment, params.number),
     receivedAt: at,
     originSource: 'github-poll',
-  }
+  })
 }

@@ -7,7 +7,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { InboxEventInput } from './contracts.ts'
-import { GITHUB_SUMMARY_MAX as SUMMARY_MAX, GITHUB_TITLE_MAX as TITLE_MAX, clipText as clip, flattenText as flatten, githubAuthorRole, githubPullRequestState, normalizeGithubThread } from './github-thread.ts'
+import { clipText, finalizeGithubEvent, normalizeGithubCi, normalizeGithubThread, type GithubEventView } from './github-event.ts'
 
 export interface VerifiedWebhookDelivery {
   readonly kind: string
@@ -124,17 +124,7 @@ const rec = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const str = (value: unknown): string => typeof value === 'string' ? value : ''
 const num = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
-const shortSha = (value: unknown): string | undefined => {
-  const sha = str(value)
-  return sha ? sha.slice(0, 10) : undefined
-}
-
-type Base = Pick<InboxEventInput, 'source' | 'sourceId' | 'deliveryId' | 'receivedAt'>
-type EventView = Omit<InboxEventInput, keyof Base>
 interface EventCtx { readonly repo: string; readonly sender?: string }
-
-const actor = (primary: string | undefined, fallback?: string) => (primary || fallback) ? { actor: primary || fallback } : {}
-const link = (value: unknown) => str(value) ? { url: str(value) } : {}
 
 const NOISY_CONCLUSIONS = ['success', 'skipped', 'neutral']
 
@@ -147,7 +137,7 @@ export function normalizeGithub(delivery: VerifiedWebhookDelivery): InboxEventIn
   const repo = str(repository?.full_name)
   if (!payload || !repository || !repo) return undefined
   const ctx: EventCtx = { repo, sender: str(rec(payload.sender)?.login) || undefined }
-  let view: EventView | undefined
+  let view: GithubEventView | undefined
   switch (name) {
     case 'ping':
     case 'check_run':
@@ -169,8 +159,8 @@ export function normalizeGithub(delivery: VerifiedWebhookDelivery): InboxEventIn
       type: str(payload.action) ? `${name}.${str(payload.action)}` : name,
       subject: repo,
       title: repo,
-      ...actor(undefined, ctx.sender),
-      ...link(repository.html_url),
+      actor: ctx.sender,
+      url: str(repository.html_url) || undefined,
       summary: '',
     }
   }
@@ -179,23 +169,16 @@ export function normalizeGithub(delivery: VerifiedWebhookDelivery): InboxEventIn
   const deliveryId = str(delivery.deliveryId)
   if (!sourceId || !deliveryId) return undefined
   const receivedAt = num(delivery.receivedAt) ?? 0
-  const pullRequestState = githubPullRequestState(view.type, receivedAt)
-  return {
-    ...view,
+  return finalizeGithubEvent(view, {
     source: str(delivery.kind) || 'github',
     sourceId,
     deliveryId,
     receivedAt,
-    ...(pullRequestState ? { pullRequestState } : {}),
-    // Flatten untrusted whitespace so a workflow name cannot inject notice
-    // lines, but do not clip: subject is the coalesce key and two long names
-    // that share a prefix must stay distinct.
-    subject: flatten(view.subject),
     originSource: 'inbox-github',
-  }
+  })
 }
 
-function pullRequest(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
+function pullRequest(p: Record<string, unknown>, ctx: EventCtx): GithubEventView | undefined {
   const action = str(p.action)
   if (action !== 'opened' && action !== 'reopened' && action !== 'ready_for_review' && action !== 'closed' && action !== 'review_requested') return undefined
   const pr = rec(p.pull_request)
@@ -208,25 +191,25 @@ function pullRequest(p: Record<string, unknown>, ctx: EventCtx): EventView | und
     kind: 'pull', action: action === 'closed' && pr.merged === true ? 'merged' : action,
     repo: ctx.repo, number: num(pr.number) ?? num(p.number), title: str(pr.title), body: str(pr.body),
     actor: ctx.sender, association: ctx.sender === str(rec(pr.user)?.login) ? str(pr.author_association) : undefined,
-    url: str(pr.html_url), headSha: str(rec(pr.head)?.sha), baseRef: str(rec(pr.base)?.ref), reviewers,
+    url: str(pr.html_url) || undefined, headSha: str(rec(pr.head)?.sha), baseRef: str(rec(pr.base)?.ref), reviewers,
     ...pullHead(pr),
   })
 }
 
-function issue(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
+function issue(p: Record<string, unknown>, ctx: EventCtx): GithubEventView | undefined {
   const action = str(p.action)
   if (action !== 'opened' && action !== 'reopened' && action !== 'closed' && action !== 'assigned') return undefined
   const row = rec(p.issue)
   if (!row) return undefined
   return normalizeGithubThread({
     kind: 'issue', action, repo: ctx.repo, number: num(row.number) ?? num(p.number), title: str(row.title),
-    body: str(row.body), actor: ctx.sender, url: str(row.html_url),
+    body: str(row.body), actor: ctx.sender, url: str(row.html_url) || undefined,
     association: ctx.sender === str(rec(row.user)?.login) ? str(row.author_association) : undefined,
     assignee: str(rec(p.assignee)?.login) || str(rec(row.assignee)?.login),
   })
 }
 
-function issueComment(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
+function issueComment(p: Record<string, unknown>, ctx: EventCtx): GithubEventView | undefined {
   if (str(p.action) !== 'created') return undefined
   const row = rec(p.issue)
   const comment = rec(p.comment)
@@ -246,11 +229,11 @@ function pullHead(pr: Record<string, unknown>) {
 function threadCommentFields(p: Record<string, unknown>, ctx: EventCtx, thread: Record<string, unknown>, comment: Record<string, unknown>) {
   return {
     repo: ctx.repo, number: num(thread.number) ?? num(p.number), title: str(thread.title), body: str(comment.body),
-    actor: str(rec(comment.user)?.login) || ctx.sender, association: str(comment.author_association), url: str(comment.html_url),
+    actor: str(rec(comment.user)?.login) || ctx.sender, association: str(comment.author_association), url: str(comment.html_url) || undefined,
   }
 }
 
-function reviewComment(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
+function reviewComment(p: Record<string, unknown>, ctx: EventCtx): GithubEventView | undefined {
   if (str(p.action) !== 'created') return undefined
   const pr = rec(p.pull_request)
   const comment = rec(p.comment)
@@ -261,18 +244,18 @@ function reviewComment(p: Record<string, unknown>, ctx: EventCtx): EventView | u
   })
 }
 
-function pullRequestReview(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
+function pullRequestReview(p: Record<string, unknown>, ctx: EventCtx): GithubEventView | undefined {
   if (str(p.action) !== 'submitted') return undefined
   const review = rec(p.review)
   const pr = rec(p.pull_request)
   if (!review || !pr) return undefined
   return normalizeGithubThread({
-    kind: 'review', state: str(review.state) || 'submitted',
+    kind: 'review', state: str(review.state), fallbackState: 'submitted',
     ...threadCommentFields(p, ctx, pr, review), ...pullHead(pr),
   })
 }
 
-function discussionComment(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
+function discussionComment(p: Record<string, unknown>, ctx: EventCtx): GithubEventView | undefined {
   if (str(p.action) !== 'created') return undefined
   const discussion = rec(p.discussion)
   const comment = rec(p.comment)
@@ -281,15 +264,15 @@ function discussionComment(p: Record<string, unknown>, ctx: EventCtx): EventView
   return {
     type: 'discussion_comment.created',
     subject: `${ctx.repo}:discussion#${number ?? ''}`,
-    title: clip(str(discussion.title) || 'discussion comment', TITLE_MAX),
-    ...actor(str(rec(comment.user)?.login), ctx.sender),
-    ...githubAuthorRole(str(comment.author_association)),
-    ...link(comment.html_url),
-    summary: clip(str(comment.body), SUMMARY_MAX),
+    title: str(discussion.title) || 'discussion comment',
+    actor: str(rec(comment.user)?.login) || ctx.sender,
+    association: str(comment.author_association),
+    url: str(comment.html_url) || undefined,
+    summary: str(comment.body),
   }
 }
 
-function push(p: Record<string, unknown>, ctx: EventCtx, repository: Record<string, unknown>): EventView | undefined {
+function push(p: Record<string, unknown>, ctx: EventCtx, repository: Record<string, unknown>): GithubEventView | undefined {
   const ref = str(p.ref)
   const defaultBranch = str(repository.default_branch)
   if (!defaultBranch || ref !== `refs/heads/${defaultBranch}`) return undefined
@@ -297,72 +280,50 @@ function push(p: Record<string, unknown>, ctx: EventCtx, repository: Record<stri
   if (commits.length === 0) return undefined
   const head = rec(p.head_commit)
   const firstLine = (value: unknown) => str(value).split(/\r?\n/)[0] ?? ''
-  const messages = commits.map(row => clip(firstLine(rec(row)?.message), 80)).filter(Boolean)
+  const messages = commits.map(row => clipText(firstLine(rec(row)?.message), 80)).filter(Boolean)
   const n = commits.length
   const headTitle = head ? firstLine(head.message) : ''
   return {
     type: 'push',
     subject: `${ctx.repo}@${ref}`,
-    title: clip(headTitle || `${n} commit${n === 1 ? '' : 's'} to ${defaultBranch}`, TITLE_MAX),
-    ...actor(str(rec(p.pusher)?.name), ctx.sender),
-    ...link(str(p.compare) || str(head?.url)),
-    summary: clip(`${n} commit${n === 1 ? '' : 's'}${messages.length ? `: ${messages.slice(0, 5).join(' · ')}` : ''}`, SUMMARY_MAX),
+    title: headTitle || `${n} commit${n === 1 ? '' : 's'} to ${defaultBranch}`,
+    actor: str(rec(p.pusher)?.name) || ctx.sender,
+    url: str(p.compare) || str(head?.url) || undefined,
+    summary: `${n} commit${n === 1 ? '' : 's'}${messages.length ? `: ${messages.slice(0, 5).join(' · ')}` : ''}`,
   }
 }
 
-function workflowRun(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
+function workflowRun(p: Record<string, unknown>, ctx: EventCtx): GithubEventView | undefined {
   if (str(p.action) !== 'completed') return undefined
   const run = rec(p.workflow_run)
   if (!run) return undefined
   const conclusion = str(run.conclusion)
   if (!conclusion || NOISY_CONCLUSIONS.includes(conclusion)) return undefined
-  const name = str(run.name) || 'workflow'
-  const branch = str(run.head_branch)
-  const parts = [`conclusion ${conclusion}`]
-  const head = shortSha(run.head_sha)
-  if (head) parts.push(`head ${head}`)
-  const number = num(run.run_number)
-  if (number !== undefined) parts.push(`run #${number}`)
-  const headRepo = str(rec(run.head_repository)?.full_name).toLowerCase()
-  return {
-    type: 'workflow_run.completed',
-    subject: `${ctx.repo}:workflow:${name}${branch ? `@${branch}` : ''}`,
-    title: clip(`${name} ${conclusion}`, TITLE_MAX),
-    ...actor(str(rec(run.actor)?.login), ctx.sender),
-    ...link(run.html_url),
-    summary: clip(parts.join(' · '), SUMMARY_MAX),
-    ...(branch ? { headRef: branch } : {}),
-    ...(headRepo ? { headRepo } : {}),
-  }
+  return normalizeGithubCi({
+    kind: 'workflow', repo: ctx.repo, name: str(run.name) || 'workflow', conclusion,
+    headSha: str(run.head_sha), runNumber: num(run.run_number),
+    headRef: str(run.head_branch) || undefined, headRepo: str(rec(run.head_repository)?.full_name) || undefined,
+    actor: str(rec(run.actor)?.login) || ctx.sender, url: str(run.html_url) || undefined,
+  })
 }
 
-function checkSuite(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
+function checkSuite(p: Record<string, unknown>, ctx: EventCtx): GithubEventView | undefined {
   if (str(p.action) !== 'completed') return undefined
   const suite = rec(p.check_suite)
   if (!suite) return undefined
   const conclusion = str(suite.conclusion)
   if (!conclusion || NOISY_CONCLUSIONS.includes(conclusion)) return undefined
-  const app = str(rec(suite.app)?.name) || 'checks'
-  const branch = str(suite.head_branch)
-  const parts = [`conclusion ${conclusion}`]
-  const head = shortSha(suite.head_sha)
-  if (head) parts.push(`head ${head}`)
   // check_suite has no head_repository; the linked PR's head repo is the fork hint.
   const suitePrs = Array.isArray(suite.pull_requests) ? suite.pull_requests : []
-  const headRepo = str(rec(rec(rec(suitePrs[0])?.head)?.repo)?.full_name).toLowerCase()
-  return {
-    type: 'check_suite.completed',
-    subject: `${ctx.repo}:checks:${app}${branch ? `@${branch}` : ''}`,
-    title: clip(`${app} ${conclusion}`, TITLE_MAX),
-    ...actor(undefined, ctx.sender),
-    ...link(suite.html_url ?? suite.url),
-    summary: clip(parts.join(' · '), SUMMARY_MAX),
-    ...(branch ? { headRef: branch } : {}),
-    ...(headRepo ? { headRepo } : {}),
-  }
+  return normalizeGithubCi({
+    kind: 'checks', repo: ctx.repo, name: str(rec(suite.app)?.name) || 'checks', conclusion,
+    headSha: str(suite.head_sha), headRef: str(suite.head_branch) || undefined,
+    headRepo: str(rec(rec(rec(suitePrs[0])?.head)?.repo)?.full_name) || undefined,
+    actor: ctx.sender, url: str(suite.html_url ?? suite.url) || undefined,
+  })
 }
 
-function release(p: Record<string, unknown>, ctx: EventCtx): EventView | undefined {
+function release(p: Record<string, unknown>, ctx: EventCtx): GithubEventView | undefined {
   if (str(p.action) !== 'published') return undefined
   const row = rec(p.release)
   if (!row) return undefined
@@ -370,9 +331,9 @@ function release(p: Record<string, unknown>, ctx: EventCtx): EventView | undefin
   return {
     type: 'release.published',
     subject: `${ctx.repo}:release:${tag || str(row.name) || 'release'}`,
-    title: clip(str(row.name) || tag || 'release', TITLE_MAX),
-    ...actor(undefined, ctx.sender),
-    ...link(row.html_url),
-    summary: clip(str(row.body), SUMMARY_MAX),
+    title: str(row.name) || tag || 'release',
+    actor: ctx.sender,
+    url: str(row.html_url) || undefined,
+    summary: str(row.body),
   }
 }

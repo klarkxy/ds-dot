@@ -1,7 +1,7 @@
 // Adapted from deepseek-ai/dsh-superagent-prototype@8c32a9d (MIT).
 import { z } from 'zod'
 import type { InboxEventInput, InboxRecord, TaskLink } from '../contracts.ts'
-import { githubPullRequestState, normalizeGithubThread } from '../github-thread.ts'
+import { finalizeGithubEvent, normalizeGithubThread } from '../github-event.ts'
 import { applyLinkEvent, linkMatchesSubject, makeTaskLink, threadClosed as updateClosedLinks } from '../links.ts'
 import { normalizeGithubRepo } from '../settings.ts'
 import { changeIsTerminal, type ChangeRecord, type RunRecord } from '../work.ts'
@@ -45,23 +45,19 @@ export function buildPullInboxInput(params: {
   const merged = params.action === 'closed' && (params.pr.merged === true || Boolean(params.pr.merged_at))
   const eventAction = merged ? 'merged' : params.action
   const at = timestampMs(params.pr.merged_at ?? params.pr.closed_at ?? params.pr.updated_at ?? params.pr.created_at, params.now)
-  const view = normalizeGithubThread({
+  return finalizeGithubEvent(normalizeGithubThread({
     kind: 'pull', action: eventAction, repo, number: params.pr.number, title: params.pr.title, body: params.pr.body,
     actor: params.action === 'closed' ? (merged ? params.pr.merged_by?.login : undefined) : params.pr.user.login,
     association: params.action === 'closed' ? undefined : params.pr.author_association,
-    url: params.pr.html_url, headSha: params.pr.head.sha, baseRef: params.pr.base?.ref,
+    url: params.pr.html_url || undefined, headSha: params.pr.head.sha, baseRef: params.pr.base?.ref,
     headRef: params.pr.head.ref, headRepo: params.pr.head.repo?.full_name,
-  })
-  return {
-    ...view,
+  }), {
     source: 'github',
     sourceId: params.sourceId,
     deliveryId: `gh-poll:${deterministicKey('github-pr', repo, String(params.pr.number), eventAction, params.pr.merged_at ?? params.pr.closed_at ?? params.pr.created_at ?? '')}`,
-    url: params.pr.html_url,
     receivedAt: at,
-    pullRequestState: githubPullRequestState(view.type, at),
     originSource: 'github-poll',
-  }
+  })
 }
 
 export function agentPull(pr: GhPull, githubLogin: string | undefined, repo: string): boolean {

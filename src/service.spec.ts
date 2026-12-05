@@ -6703,6 +6703,28 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('refuses to freeze a sparse checkout omission as a deletion', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-sparse-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      writeFileSync(join(repo, 'omitted.ts'), 'original')
+      await runGit(['add', 'omitted.ts'], repo)
+      await runGit(['commit', '-m', 'add file outside sparse view'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Sparse task', goal: 'land', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const { worktree, baseSha } = h.store.work.change(id)!.isolation!
+      await expect(finishIsolated(h, id, cwd => {
+        execFileSync('git', ['sparse-checkout', 'set', '--no-cone', '/a.ts'], { cwd })
+        expect(existsSync(join(cwd, 'omitted.ts'))).toBe(false)
+        writeFileSync(join(cwd, 'a.ts'), 'accepted')
+      })).rejects.toThrow(/omitted\.ts.*skip-worktree/)
+      expect(h.store.work.change(id)?.closeout).toBeUndefined()
+      expect(await runGit(['rev-parse', 'HEAD'], worktree)).toBe(baseSha)
+      expect(await runGit(['ls-files', '-t', 'omitted.ts'], worktree)).toBe('S omitted.ts')
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('integrate verifies a legacy accepted delivery without a stored commit', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-iso-verify-')
     const h = setup(undefined, undefined, home, { git: runGit })

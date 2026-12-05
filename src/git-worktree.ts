@@ -294,6 +294,10 @@ export async function commitDelivery(input: {
   }
   const present = input.files.filter(file => file.kind !== 'deleted').map(file => file.path)
   const deleted = input.files.filter(file => file.kind === 'deleted').map(file => file.path)
+  if (deleted.length > 0) {
+    const sparse = await git(['--literal-pathspecs', 'ls-files', '-t', '--', ...deleted], worktree, { stdoutLineMatch: row => row.startsWith('S ') })
+    if (sparse) return { ok: false, message: `worktree changed since acceptance: ${sparse.slice(2)} has skip-worktree set; restore the full checkout before verifying deletions` }
+  }
   // Remove exact index entries before adding files that may replace them
   // with directories. -f so an ignored-but-delivered file is staged.
   // --literal-pathspecs keeps names like app/[id]/page.tsx exact, never globs.

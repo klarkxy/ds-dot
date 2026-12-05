@@ -5809,18 +5809,22 @@ export class DotService {
       if (!decidedVerificationId || !decidedSubjectKey) {
         throw new DotError('dot/invalid', `the human's approval of ${changeId} named no verification to close out`)
       }
-      const accepted = await this.acceptWork(
-        changeId,
-        decidedVerificationId,
-        expectedRef,
-        decidedSubjectKey,
-        'tool',
-        { expectedInputRevision: expectedRevision, expectedVerificationId: decidedVerificationId },
-      )
-      if ('id' in accepted) return `accepted ${changeId} at ${accepted.closeout?.subjectKey ?? decidedSubjectKey}`
-      const subject = this.store.work.verification(decidedVerificationId)?.subject
-      if (accepted.code !== 'baseline' || !subject || !this.legacyDeliveryPrior(change, subject)) {
-        throw new DotError('dot/invalid', accepted.message)
+      const decided = this.store.work.verification(decidedVerificationId)
+      const legacyApproval = change.control === 'open' && !change.closeout
+        && decided?.changeId === changeId && decided.inputRef === expectedRef && decided.inputRevision === expectedRevision
+        && decided.verdict === 'accept' && decided.subjectKey === decidedSubjectKey
+        && decided.subject && this.legacyDeliveryPrior(change, decided.subject)
+      if (!legacyApproval) {
+        const accepted = await this.acceptWork(
+          changeId,
+          decidedVerificationId,
+          expectedRef,
+          decidedSubjectKey,
+          'tool',
+          { expectedInputRevision: expectedRevision, expectedVerificationId: decidedVerificationId },
+        )
+        if (!('id' in accepted)) throw new DotError('dot/invalid', accepted.message)
+        return `accepted ${changeId} at ${accepted.closeout?.subjectKey ?? decidedSubjectKey}`
       }
       if (!jsonArray(args.checks)?.length) {
         throw new DotError('dot/invalid', 'The approved delivery uses old worktree paths. Retry closeout with fresh checks to prepare a corrected delivery for human review.')

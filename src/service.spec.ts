@@ -6194,7 +6194,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it('offers a corrected verification for an approved legacy subdirectory delivery', async () => {
+  it.each([false, true])('offers a corrected verification for an approved legacy subdirectory delivery (rework: %s)', async rework => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-subdir-')
     const h = setup(undefined, undefined, home, { git: runGit })
     const dir = join(repo, 'src')
@@ -6236,12 +6236,26 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         expected_input_revision: current.currentRevision,
       }
       await expect(h.service.manageTask(args)).rejects.toThrow(/Retry closeout with fresh checks/)
-      const pending = await h.service.manageTask({ ...args, checks })
+      let expectedSha = legacy.saved[0]!.sha256
+      let passingChecks = checks
+      if (rework) {
+        const failed = await h.service.manageTask({ ...args, checks: [{ ...checks[0]!, verdict: 'fail' }] })
+        expect(JSON.parse(failed)).toMatchObject({ verdict: 'rework' })
+        const started = await h.service.manageTask({
+          action: 'dispatch', task_id: id, role: 'rework', message: 'address the failed check', access: 'write',
+        })
+        const reworkId = /started (run-\d+)/.exec(started)![1]!
+        writeFileSync(join(change.cwd, 'file.ts'), 'reworked')
+        await h.service.manageTask({ action: 'finish', task_id: id, run_id: reworkId })
+        expectedSha = createHash('sha256').update('reworked').digest('hex')
+        passingChecks = [{ ...checks[0]!, evidenceRefs: [`run:${reworkId}`] }]
+      }
+      const pending = await h.service.manageTask({ ...args, checks: passingChecks })
       expect(pending).toMatch(/pending \S+/)
       expect(h.store.work.change(id)?.closeout).toBeUndefined()
       const corrected = h.store.work.latestVerification(id)!
       expect(corrected.id).not.toBe(old.id)
-      expect(corrected.subject?.changes).toEqual([{ path: 'file.ts', kind: 'modified', sha256: legacy.saved[0]!.sha256 }])
+      expect(corrected.subject?.changes).toEqual([{ path: 'file.ts', kind: 'modified', sha256: expectedSha }])
       await h.service.answerWorkReview(/pending (\S+)/.exec(pending)![1]!, true)
       await expect(h.service.manageTask(args)).resolves.toContain(`accepted ${id}`)
       expect(h.store.work.change(id)?.closeout?.verificationId).toBe(corrected.id)

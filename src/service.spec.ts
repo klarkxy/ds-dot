@@ -3844,6 +3844,31 @@ describe('DotService work dispatch', () => {
     } finally { await h.service.dispose(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
   })
 
+  it.skipIf(process.platform !== 'win32')('captures deletion of a file reserved by its 8.3 name', async ({ skip }) => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-short-delete-home-'))
+    const dir = mkdtempSync(join(tmpdir(), 'dot-short-delete-'))
+    const h = setup(undefined, undefined, home)
+    try {
+      const name = 'Long Report Filename.txt'
+      const full = join(dir, name)
+      writeFileSync(full, 'before')
+      const alias = execFileSync('cmd.exe', ['/c', `for %I in ("${full}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).trim()
+      if (!alias || !alias.split(/[\\/]/).at(-1)?.includes('~')) return skip()
+      expect(realpathSync.native(alias)).toBe(realpathSync.native(full))
+      const change = await h.service.createWorkChange({ title: 'Delete report', cwd: dir, goal: 'delete' })
+      const reserved = await h.service.reserveWorkRun({
+        changeId: change.id, root: { workspaceRoot: dir },
+        writeScope: { kind: 'paths', paths: [{ path: alias, type: 'file' }] },
+      })
+      if (!reserved.ok) throw new Error(reserved.message)
+      expect(await h.service.captureWorkBaseline(reserved.run.id)).toMatchObject({ applied: true })
+      rmSync(full)
+      const subject = await h.service.captureWorkSubject(change.id)
+      expect(subject.changes).toEqual([{ path: name, kind: 'deleted' }])
+      expect(readSnapshot(join(home, 'artifacts', subject.artifactRef)).manifest.deleted).toEqual([name])
+    } finally { await h.service.dispose(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
+  })
+
   it('keeps a later review baseline from hiding the pre-work change', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dot-attr-home-'))
     const h = setup(undefined, undefined, home)

@@ -687,6 +687,15 @@ function scopePaths(scope: WriteScope, cwd: string, platform: NodeJS.Platform): 
   return scope.paths.map(item => api.normalize(absoluteScopePath(cwd, item.path, platform)))
 }
 
+function expandShortScopeNames(scope: WriteScope, root: string, platform: NodeJS.Platform): WriteScope {
+  if (scope.kind !== 'paths' || platform !== 'win32' || process.platform !== 'win32') return scope
+  return { kind: 'paths', paths: scope.paths.map(item => {
+    const absolute = path.win32.normalize(absoluteScopePath(root, item.path, platform))
+    const spelling = onDiskPath(absolute, platform)
+    return spelling.toLowerCase() === absolute.toLowerCase() ? item : { ...item, path: spelling }
+  }) }
+}
+
 export function scopeWrites(scope: WriteScope): boolean {
   return scope.kind === 'workspace-exclusive' || scope.paths.length > 0
 }
@@ -1345,8 +1354,9 @@ export class WorkBook {
       const cwd = taskPath(input.cwd ?? change.cwd, this.platform)
       const hint = input.root ?? {}
       const identity = workspaceIdentity(cwd, hint, this.platform)
+      const writeScope = expandShortScopeNames(input.writeScope, identity.workspaceRoot, this.platform)
       const uncertainBoundary = identity.uncertainBoundary || (input.writeScope.kind === 'workspace-exclusive' && hint.workspaceRoot === undefined && hint.gitCommonDir === undefined)
-      const candidate: Occupant = { id: 'next', cwd, workspaceRoot: identity.workspaceRoot, exclusiveRoot: identity.exclusiveRoot, uncertainBoundary, writeScope: input.writeScope }
+      const candidate: Occupant = { id: 'next', cwd, workspaceRoot: identity.workspaceRoot, exclusiveRoot: identity.exclusiveRoot, uncertainBoundary, writeScope }
       const blockers = this.blockerIds(candidate, input.external ?? [])
       if (blockers.length > 0) return { ok: false, code: 'conflict', message: `blocked by ${blockers.join(', ')}`, blockers }
       const at = input.at ?? Date.now()
@@ -1360,7 +1370,7 @@ export class WorkBook {
         id, changeId: change.id, kind: input.kind ?? 'work', inputRevision: material.revision, inputRef: material.id,
         stepRefs: [...(input.stepRefs ?? material.steps.map(step => step.stepRef))], cwd,
         workspaceRoot: identity.workspaceRoot, exclusiveRoot: identity.exclusiveRoot, uncertainBoundary,
-        writeScope: input.writeScope, baselineRefs: [], requestedSessionId: `session-${id}`, creation: 'intent',
+        writeScope, baselineRefs: [], requestedSessionId: `session-${id}`, creation: 'intent',
         access: input.kind === 'review' ? 'read' : scopeWrites(input.writeScope) ? 'write' : 'read',
         deliveries: [delivery], phase: 'reserved', ...(input.reworkOf ? { reworkOf: input.reworkOf } : {}),
         ...input.kind !== 'review' && scopeWrites(input.writeScope) && input.taskPermission ? { taskPermission: input.taskPermission } : {},

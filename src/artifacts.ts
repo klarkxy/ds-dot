@@ -1136,18 +1136,11 @@ export function gitlinkOverBaselineFiles(manifest: SnapshotManifest): string | u
   const root = physicalPath(manifest.root)
   const index = readSnapshotGitIndex(root, process.platform)
   if (!index?.gitlinks.size) return undefined
-  const checked = new Set<string>()
   for (const entry of manifest.saved) {
     if (entry.node) continue
     for (let slash = entry.path.lastIndexOf('/'); slash > 0; slash = entry.path.lastIndexOf('/', slash - 1)) {
       const parent = entry.path.slice(0, slash)
-      const key = foldRel(parent)
-      if (!index.gitlinks.has(key) || checked.has(key)) continue
-      checked.add(key)
-      const target = join(root, parent)
-      if (!scopeParentClear(root, target, index, process.platform)) continue
-      const stat = lstatSync(target, { throwIfNoEntry: false })
-      if (!stat || (stat.isDirectory() && !linkAt(target) && existsSync(join(target, '.git')))) return parent
+      if (index.gitlinks.has(foldRel(parent))) return parent
     }
   }
   return undefined

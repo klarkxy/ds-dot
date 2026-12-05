@@ -128,11 +128,19 @@ export interface ScopeCapture<File = SnapshotSource> {
 }
 
 export class SnapshotError extends Error {
-  constructor(message: string) { super(message); this.name = 'SnapshotError' }
+  constructor(message: string, options?: ErrorOptions) { super(message, options); this.name = 'SnapshotError' }
 }
 
 export class SnapshotSourceError extends SnapshotError {}
 export class SnapshotScopeLinkError extends SnapshotError {}
+
+export class SnapshotGitIndexError extends SnapshotError {
+  constructor(root: string, readonly code: number, readonly stderr: Buffer, cause: unknown) {
+    const detail = stderr.toString().trim()
+    const repair = /index file (?:corrupt|smaller than expected|open failed)|bad index file|(?:cannot|could not|unable to|failed to) read (?:the )?index/i.test(detail)
+    super(`cannot read the Git index at ${root} (exit ${code})${detail ? `: ${detail}` : ''}${repair ? '; repair the repository' : ''}`, { cause })
+  }
+}
 
 export function sha256(body: Uint8Array): string {
   return createHash('sha256').update(body).digest('hex')
@@ -917,14 +925,63 @@ function snapshotGitIndex(root: Buffer, index: Buffer, symlinks: boolean, platfo
   return { root: root.toString().replace(/\r?\n$/, ''), gitlinks, placeholders: symlinks ? new Set() : links, symlinks: links, conflicts }
 }
 
+const workTreeProbe = ['rev-parse', '--is-inside-work-tree', '--show-toplevel'] as const
+const indexGitOptions = (cwd: string) => ({ ...gitOptions, cwd, env: { ...process.env, LC_ALL: 'C' } })
+
+type GitIndexCommandFailure = {
+  readonly status?: number | null
+  readonly code?: string | number | null
+  readonly stdout?: Buffer
+  readonly stderr?: Buffer
+}
+
+function gitExitCode(error: GitIndexCommandFailure): number | undefined {
+  if (typeof error.code === 'number') return error.code
+  if (error.code == null && typeof error.status === 'number') return error.status
+}
+
+function outsideSnapshotWorkTree(root: string, error: GitIndexCommandFailure): boolean {
+  if ((error.code === 'ENOENT' || error.code === 'ENOTDIR') && !statSync(root, { throwIfNoEntry: false })?.isDirectory()) return true
+  return gitExitCode(error) !== undefined
+    && (/^fatal: (?:not a git repository\b|invalid gitfile format:|gitfile does not point to a valid repository:)/.test(error.stderr?.toString() ?? '')
+      || /^false\r?\n$/.test(error.stdout?.toString() ?? ''))
+}
+
+function snapshotWorkTree(probe: Buffer): Buffer | undefined {
+  const eol = probe.indexOf(10)
+  const inside = probe.subarray(0, eol === -1 ? probe.length : eol).toString().trim()
+  if (inside === 'false') return
+  if (inside !== 'true' || eol === -1 || !probe.subarray(eol + 1).toString().replace(/\r?\n$/, '')) {
+    throw new SnapshotError('Git did not report a work-tree root')
+  }
+  return probe.subarray(eol + 1)
+}
+
+function throwSnapshotGitIndexError(root: string, error: unknown): never {
+  const failure = error as GitIndexCommandFailure
+  const code = gitExitCode(failure)
+  if (code === undefined) throw error
+  throw new SnapshotGitIndexError(root, code, failure.stderr ?? Buffer.alloc(0), error)
+}
+
 function readSnapshotGitIndex(root: string, platform: NodeJS.Platform): SnapshotGitIndex | undefined {
+  const git = (...args: string[]) => execFileSync('git', args, { ...indexGitOptions(root), stdio: ['ignore', 'pipe', 'pipe'] })
+  let probe: Buffer
   try {
-    const git = (...args: string[]) => execFileSync('git', args, { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] })
-    const top = git('rev-parse', '--show-toplevel')
-    let symlinks = true
-    try { symlinks = git('config', '--bool', 'core.symlinks').toString().trim() !== 'false' } catch { /* unset */ }
-    return snapshotGitIndex(top, git('ls-files', '--stage', '-z'), symlinks, platform)
-  } catch { return undefined }
+    probe = git(...workTreeProbe)
+  } catch (error) {
+    if (outsideSnapshotWorkTree(root, error as GitIndexCommandFailure)) return
+    throw error
+  }
+  const top = snapshotWorkTree(probe)
+  if (!top) return
+  let stage: Buffer
+  try { stage = git('ls-files', '--stage', '-z') } catch (error) { throwSnapshotGitIndexError(root, error) }
+  let symlinks = true
+  try { symlinks = git('config', '--bool', 'core.symlinks').toString().trim() !== 'false' } catch (error) {
+    if (gitExitCode(error as GitIndexCommandFailure) !== 1 || (error as GitIndexCommandFailure).stderr?.length) throw error
+  }
+  return snapshotGitIndex(top, stage, symlinks, platform)
 }
 
 export function isSnapshotSymlinkPlaceholder(root: string, target: string): boolean {
@@ -1316,13 +1373,23 @@ async function linkReasonAsync(target: string): Promise<string> {
 
 /** Non-blocking async directory walk matching {@link scanScope} semantics. */
 export async function scanScopeAsync(root: string, scope: string, type: 'file' | 'directory', platform: NodeJS.Platform = process.platform, filter?: SnapshotFilter): Promise<ScopeScan> {
+  const git = async (...args: string[]) => (await gitExec('git', args, indexGitOptions(root))).stdout
+  let probe: Buffer | undefined
+  try { probe = await git(...workTreeProbe) } catch (error) {
+    if (!outsideSnapshotWorkTree(root, error as GitIndexCommandFailure)) throw error
+  }
+  const top = probe && snapshotWorkTree(probe)
   let index: SnapshotGitIndex | undefined
-  try {
-    const git = async (...args: string[]) => (await gitExec('git', args, { ...gitOptions, cwd: root })).stdout
-    const top = await git('rev-parse', '--show-toplevel')
-    const [stage, symlinks] = await Promise.all([git('ls-files', '--stage', '-z'), git('config', '--bool', 'core.symlinks').then(value => value.toString().trim() !== 'false', () => true)])
+  if (top) {
+    const [stage, symlinks] = await Promise.all([
+      git('ls-files', '--stage', '-z').catch(error => throwSnapshotGitIndexError(root, error)),
+      git('config', '--bool', 'core.symlinks').then(value => value.toString().trim() !== 'false', (error: GitIndexCommandFailure) => {
+        if (gitExitCode(error) !== 1 || error.stderr?.length) throw error
+        return true
+      }),
+    ])
     index = snapshotGitIndex(top, stage, symlinks, platform)
-  } catch { /* non-Git workspace */ }
+  }
   const parentGap = scopeParentGap(root, scope, index, platform, filter)
   if (parentGap) throw new SnapshotError(parentGap)
   let scopeStat: Awaited<ReturnType<typeof lstatAsync>> | undefined

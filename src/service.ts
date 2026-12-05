@@ -5,7 +5,6 @@
  * entry wires host events into it; the preset child plugin exposes its
  * operations as model tools.
  */
-import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
@@ -16,7 +15,7 @@ import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCom
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, gitlinkOverBaselineFiles, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, deliveryWriter, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotIndexedLinkPaths, snapshotScopeTarget, baselineCaptures, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
+import { captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotIndexedLinkPaths, snapshotScopeTarget, baselineCaptures, wipeArtifacts, SnapshotError, SnapshotGitIndexError, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -205,14 +204,6 @@ function githubSenderLine(record: InboxRecord): string {
 
 function realpathIfResolvable(path: string): string | undefined {
   try { return realpathSync(path) } catch { return undefined }
-}
-
-function isInsideGitWorkTree(root: string): boolean {
-  try {
-    return execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
-      cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000,
-    }).trim() === 'true'
-  } catch { return false }
 }
 
 function pathSpellings(path: string): readonly string[] {
@@ -5015,10 +5006,6 @@ export class DotService {
     const explicit = run.writeScope.kind === 'paths'
       ? run.writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, this.scopeTarget(run.workspaceRoot, scope.path, root)) }))
       : []
-    const indexedLinks = snapshotIndexedLinkPaths(root)
-    if (indexedLinks === undefined && isInsideGitWorkTree(root)) {
-      throw new DotError('dot/invalid', `cannot read the Git index at ${root}; repair the repository before capturing a baseline`)
-    }
     const ignored = [...await gitIgnoredPathsAsync(root)].sort()
     const gitProtected = [...new Set(explicit.filter(item => item.type === 'file' && item.rel !== '').map(item => item.rel))].sort()
     const gitOpenDirs = [...new Set(explicit.filter(item => item.type === 'directory' && item.rel !== '').map(item => item.rel))].sort()
@@ -5031,7 +5018,8 @@ export class DotService {
       const absolute = this.scopeTarget(run.workspaceRoot, scope.path, root)
       let captured: Awaited<ReturnType<typeof captureScopeAsync>>
       try { captured = await captureScopeAsync(root, absolute, scope.type, process.platform, undefined, filter) } catch (error) {
-        throw new DotError('dot/invalid', error instanceof Error ? error.message : 'scope could not be read')
+        if (!(error instanceof SnapshotError) || error instanceof SnapshotGitIndexError) throw error
+        throw new DotError('dot/invalid', error.message)
       }
       const conflict = captured.exclusions.find(item => isUnmergedLinkReason(item.reason))
       if (conflict) throw new DotError('dot/invalid', `${conflict.reason} at ${conflict.path}; resolve the Git conflict before capturing a baseline`)
@@ -5051,7 +5039,7 @@ export class DotService {
     const id = this.nextBaselineArtifact(run.id, this.store.work.revision)
     this.pendingArtifacts.add(id)
     try {
-      const nonGit = indexedLinks === undefined && exclusions.some(item => isLinkReason(item.reason))
+      const nonGit = exclusions.some(item => isLinkReason(item.reason)) && snapshotIndexedLinkPaths(root) === undefined
       await saveSnapshot(join(this.options.homeDir, 'artifacts', id), files, attempt?.failOn, { root, ...(nonGit ? { nonGit: true } : {}), empty: files.length === 0, exclusions, gitIgnored: ignored, gitProtected, gitOpenDirs }, true)
       return await this.publishWorkBaseline(runId, this.store.work.revision, id)
     } catch (error) {
@@ -5077,7 +5065,6 @@ export class DotService {
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
     const look = this.subjectLook()
     const writer = deliveryWriter(runs)
-    if (writer) this.checkWriteScopeLinks(writer.workspaceRoot, writer.writeScope)
     for (const run of runs) {
       if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
       for (const ref of run.baselineRefs) {
@@ -5085,6 +5072,7 @@ export class DotService {
         if (gap) throw new DotError('dot/invalid', gap)
       }
     }
+    if (writer) this.checkWriteScopeLinks(writer.workspaceRoot, writer.writeScope)
     const writeScope = deliveryScope(runs)
     const scopes = writeScope.kind === 'workspace-exclusive' ? [{ path: root, type: 'directory' as const }] : writeScope.paths
     const scopeRoot = change.cwd
@@ -5139,7 +5127,8 @@ export class DotService {
         for (const item of collected.exclusions) exclusions.set(`${foldRel(item.path)}|${item.reason}`, item)
       }
     } catch (error) {
-      throw new DotError('dot/invalid', error instanceof Error ? error.message : 'delivery scope could not be read')
+      if (!(error instanceof SnapshotError) || error instanceof SnapshotGitIndexError) throw error
+      throw new DotError('dot/invalid', error.message)
     }
     const captured = { files: [...files.values()], exclusions: [...exclusions.values()], empty: files.size === 0 }
     let outOfScopePaths: string[] = []
@@ -5460,13 +5449,16 @@ export class DotService {
           return `baseline ${ref.artifactRef} is missing or incomplete`
         }
         if (manifest.recordsGitlinks && !manifest.nonGit) return
-        const indexedLinks = snapshotIndexedLinkPaths(ref.workspaceRoot)
-        if (indexedLinks === undefined && !(manifest.nonGit && isInsideGitWorkTree(ref.workspaceRoot))) return
         const scoped = scopePathMatcher(run.writeScope, ref.workspaceRoot, process.platform, item => absoluteScopePath(ref.workspaceRoot, item.path))
-        if (manifest.exclusions?.some(item => isLinkReason(item.reason) && scoped(item.path))
-          || (!manifest.recordsGitlinks && indexedLinks?.some(scoped))) {
-          const baseline = manifest.recordsGitlinks ? 'non-Git' : 'pre-upgrade'
-          return `this task cannot be closed on its ${baseline} baseline ${ref.artifactRef}; finish or discard it manually, then dispatch a new task`
+        const hasLinkExclusion = manifest.exclusions?.some(item => isLinkReason(item.reason) && scoped(item.path))
+        const baseline = manifest.recordsGitlinks ? 'non-Git' : 'pre-upgrade'
+        const recovery = `this task cannot be closed on its ${baseline} baseline ${ref.artifactRef}; finish or discard it manually, then dispatch a new task`
+        try {
+          const indexedLinks = snapshotIndexedLinkPaths(ref.workspaceRoot)
+          if (indexedLinks && (hasLinkExclusion || (!manifest.recordsGitlinks && indexedLinks.some(scoped)))) return recovery
+        } catch (error) {
+          if (!(error instanceof SnapshotGitIndexError)) throw error
+          return hasLinkExclusion ? recovery : error.message
         }
       },
       body: (workspaceRoot, path, node, filter) => {

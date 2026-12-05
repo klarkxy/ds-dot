@@ -6645,7 +6645,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each(['excluded', 'placeholder', 'native-index-mode', 'gitlink', 'full-format', 'out-of-scope', 'no-links'])('handles a legacy Git baseline (%s)', async kind => {
+  it.each(['excluded', 'placeholder', 'native-index-mode', 'gitlink', 'full-format', 'out-of-scope', 'no-links', 'corrupt-index', 'corrupt-index-with-link'])('handles a legacy Git baseline (%s)', async kind => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-symlink-cut-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6673,14 +6673,22 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
           ...legacy,
           recordsGitlinks: undefined,
-          exclusions: [...(legacy.exclusions ?? []), ...(kind === 'excluded' ? [{ path: 'alias.ts', reason: 'symlink:a.ts' }] : [])],
+          exclusions: [...(legacy.exclusions ?? []), ...(kind === 'excluded' || kind === 'corrupt-index-with-link' ? [{ path: 'alias.ts', reason: 'symlink:a.ts' }] : [])],
         }))
+        if (kind.startsWith('corrupt-index')) {
+          const index = execFileSync('git', ['rev-parse', '--git-path', 'index'], { cwd, encoding: 'utf8' }).trim()
+          writeFileSync(resolve(cwd, index), 'corrupt index')
+        }
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       }
       if (kind === 'full-format') await runGit(['config', 'remote.origin.promisor', 'true'], repo)
       const result = finishIsolated(h, id, write, kind === 'out-of-scope' ? JSON.stringify([{ path: 'a.ts', type: 'file' }]) : undefined)
       if (kind === 'out-of-scope' || kind === 'no-links') {
         await expect(result).resolves.toMatch(/^run-/)
+        return
+      }
+      if (kind === 'corrupt-index') {
+        await expect(result).rejects.toThrow(/cannot read the Git index/)
         return
       }
       const refusal = /cannot be closed on its pre-upgrade baseline.*finish or discard it manually, then dispatch a new task/
@@ -6694,6 +6702,25 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       }
     } finally { await h.service.dispose(); cleanup() }
   })
+  it('refuses closeout when a Git baseline has a symlink placeholder and the index becomes unreadable', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-placeholder-index-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      await runGit(['config', 'core.symlinks', 'false'], repo)
+      const blob = await runGit(['hash-object', '-w', '--stdin'], repo, { input: Buffer.from('a.ts') })
+      await runGit(['update-index', '--add', '--cacheinfo', `120000,${blob},alias.ts`], repo)
+      writeFileSync(join(repo, 'alias.ts'), 'a.ts')
+      await runGit(['commit', '-m', 'Track the link'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      await expect(finishIsolated(h, id, cwd => {
+        writeFileSync(join(cwd, 'alias.ts'), 'other.ts')
+        writeFileSync(join(cwd, '.git', 'index'), 'corrupt index')
+      })).rejects.toThrow(/cannot read the Git index/)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.each([false, true])('checks a pre-upgrade directory baseline after Git is initialized (indexed link: %s)', async link => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-directory-')
     const h = setup(undefined, undefined, home, { git: runGit })

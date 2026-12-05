@@ -438,9 +438,6 @@ export function subjectMaterial(
   const manifest = look.read(subject.artifactRef)
   if (!manifest) return `delivery snapshot ${subject.artifactRef} is missing or incomplete`
   if (!samePhysicalPath(manifest.root, subject.workspaceRoot, platform)) return `delivery snapshot root is not ${subject.workspaceRoot}`
-  const writer = deliveryWriter(runs)
-  const scopeLinkGap = writer && look.writeScopeLinkGap?.(writer)
-  if (scopeLinkGap) return scopeLinkGap
   const scoped = scopePathMatcher(subject.writeScope, subject.workspaceRoot, platform)
   if (subject.writeScope && scopeKey(subject.writeScope, subject.workspaceRoot, platform) !== scopeKey(deliveryScope(runs), subject.workspaceRoot, platform)) return 'delivery scope does not match the writer runs'
   if (manifest.saved.some(entry => !scoped(entry.path)) || manifest.deleted.some(name => !scoped(name))) return 'snapshot contains a path outside the delivery scope'
@@ -478,6 +475,9 @@ export function subjectMaterial(
       if (gap) return gap
     }
   }
+  const writer = deliveryWriter(runs)
+  const scopeLinkGap = writer && look.writeScopeLinkGap?.(writer)
+  if (scopeLinkGap) return scopeLinkGap
   for (const ref of evidenceRefs) {
     const gap = evidenceRefGap(ref)
     if (gap) return gap

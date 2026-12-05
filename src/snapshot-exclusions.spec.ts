@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
   baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync, snapshotScopeTarget,
-  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES,
+  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SnapshotError, SNAPSHOT_MAX_FILE_BYTES,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
 import { DotService } from './service.ts'
@@ -112,6 +112,22 @@ it.skipIf(!gitAvailable)('reconfirms snapshot leaves against the same workspace 
     const run = { cwd: root, workspaceRoot: root, writeScope: { kind: 'workspace-exclusive' as const } }
     expect(baselineCaptures(run, manifest)).toEqual({ ok: true })
   } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
+})
+
+it.skipIf(!gitAvailable)('fails both scans when Git reports a corrupt index', async () => {
+  const root = initGitRepo()
+  try {
+    writeFileSync(join(root, '.git', 'index'), 'corrupt index')
+    for (const scan of [scanScope, scanScopeAsync]) {
+      const result = Promise.resolve().then(() => scan(root, root, 'directory'))
+      await expect(result).rejects.toBeInstanceOf(SnapshotError)
+      await expect(result).rejects.toMatchObject({
+        code: 128,
+        stderr: expect.any(Buffer),
+        message: expect.stringMatching(/index file smaller than expected; repair the repository$/),
+      })
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
 it.skipIf(!gitAvailable)('scans a nonempty plain directory replacing an indexed gitlink', async () => {
@@ -1059,7 +1075,7 @@ describe('snapshot capture without git support', () => {
     }
   })
 
-  it.skipIf(!gitAvailable)('silently falls back when git cannot be executed', () => {
+  it.skipIf(!gitAvailable)('does not fall back when git cannot be executed', async () => {
     const root = initGitRepo()
     const empty = tmp('dot-excl-nopath-')
     const saved = new Map<string, string | undefined>()
@@ -1073,9 +1089,8 @@ describe('snapshot capture without git support', () => {
       writeFileSync(join(root, 'dist', 'keep.txt'), 'keep')
       // An unset PATH falls back to the system default on POSIX; an empty directory hides git everywhere.
       for (const key of saved.keys()) process.env[key] = empty
-      const captured = captureScope(root, root, 'directory')
-      expect(captured.files.map(file => file.path).sort()).toEqual(['.gitignore', 'dist/keep.txt'])
-      expect(captured.gitIgnored).toEqual([])
+      expect(() => captureScope(root, root, 'directory')).toThrow(expect.objectContaining({ code: 'ENOENT' }))
+      await expect(captureScopeAsync(root, root, 'directory')).rejects.toMatchObject({ code: 'ENOENT' })
     } finally {
       for (const key of saved.keys()) delete process.env[key]
       for (const [key, value] of saved) if (value !== undefined) process.env[key] = value

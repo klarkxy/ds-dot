@@ -987,13 +987,19 @@ export function unchangedLegacyGitlink(manifest: SnapshotManifest, root: string,
   const oid = index?.gitlinks.get(foldRel(rel))
   if (!index || !oid || !scopeParentClear(root, target, index, process.platform)) return false
   const stat = lstatSync(target, { throwIfNoEntry: false })
-  if (!stat?.isDirectory() || linkAt(target) || readdirSync(target).length !== 0) return false
+  if (stat && (!stat.isDirectory() || linkAt(target) || readdirSync(target).length !== 0)) return false
+  const indexPath = relativePath(index.root, target)
+  if (!stat) {
+    const flags = execFileSync('git', ['--literal-pathspecs', 'ls-files', '-t', '-z', '--', indexPath],
+      { ...gitOptions, cwd: index.root, stdio: ['ignore', 'pipe', 'ignore'] }).toString()
+    if (foldRel(flags) !== foldRel(`S ${indexPath}\0`)) return false
+  }
   const fromBaseline = relativePath(manifest.root, target)
   if (!pathIsInside(manifest.root, target, process.platform) || manifest.saved.some(file => foldRel(file.path) === foldRel(fromBaseline))
     || manifest.deleted.some(file => foldRel(file) === foldRel(fromBaseline))) return false
   const commonDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\r?\n$/, '')
   if (canonicalPath(realpathSync.native(commonDir)) !== canonicalPath(realpathSync.native(baseline.commonDir))) return false
-  const gitPath = foldRel(relativePath(index.root, target))
+  const gitPath = foldRel(indexPath)
   if (baseline.status.split('\0').some(record => foldRel(record.slice(3)) === gitPath)) return false
   const tree = execFileSync('git', [...gitObjectArgs(baseline.commonDir), 'ls-tree', '-r', '-z', '--full-tree', baseline.head],
     { ...gitOptions, stdio: ['ignore', 'pipe', 'ignore'] })

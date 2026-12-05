@@ -941,9 +941,9 @@ export function snapshotGitlinkPaths(root: string): ReadonlySet<string> {
   return new Set(readSnapshotGitIndex(root, process.platform)?.gitlinks.keys())
 }
 
-export function snapshotIndexedLinkPaths(root: string): readonly string[] {
+export function snapshotIndexedLinkPaths(root: string): readonly string[] | undefined {
   const index = readSnapshotGitIndex(root, process.platform)
-  return index ? [...index.gitlinks.keys(), ...index.symlinks, ...index.conflicts.keys()] : []
+  return index && [...index.gitlinks.keys(), ...index.symlinks, ...index.conflicts.keys()]
 }
 
 function linkBody(root: string, target: string, body: Buffer, platform: NodeJS.Platform): Buffer | undefined {

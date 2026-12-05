@@ -6696,6 +6696,31 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.skipIf(process.platform === 'win32')('closes a pre-upgrade non-Git baseline with an unchanged symlink', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dot-legacy-plain-'))
+    const home = mkdtempSync(join(tmpdir(), 'dot-legacy-plain-home-'))
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      writeFileSync(join(dir, 'a.ts'), 'base')
+      symlinkSync('a.ts', join(dir, 'alias.ts'))
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit', dir, isolation: 'none', human_review: true,
+      })) as { id: string }
+      await expect(finishIsolated(h, id, cwd => {
+        const run = h.store.work.listRuns().find(item => item.changeId === id)!
+        const artifact = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
+        const manifest = readSnapshot(artifact).manifest
+        expect(manifest.exclusions).toContainEqual({ path: 'alias.ts', reason: 'symlink:a.ts' })
+        writeFileSync(join(artifact, 'manifest.json'), JSON.stringify({ ...manifest, recordsGitlinks: undefined }))
+        writeFileSync(join(cwd, 'a.ts'), 'edited')
+      })).resolves.toMatch(/^run-/)
+    } finally {
+      await h.service.dispose()
+      rmSync(dir, { recursive: true, force: true })
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('excludes unsafe symlink placeholders without aborting baseline capture or delivery', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-unsafe-placeholder-')
     const h = setup(undefined, undefined, home, { git: runGit })

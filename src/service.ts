@@ -5442,9 +5442,11 @@ export class DotService {
           return `baseline ${ref.artifactRef} is missing or incomplete`
         }
         if (manifest.recordsGitlinks) return
+        const indexedLinks = snapshotIndexedLinkPaths(ref.workspaceRoot)
+        if (!indexedLinks) return
         const scoped = scopePathMatcher(run.writeScope, ref.workspaceRoot, process.platform, item => absoluteScopePath(ref.workspaceRoot, item.path))
         if (manifest.exclusions?.some(item => isLinkReason(item.reason) && scoped(item.path))
-          || snapshotIndexedLinkPaths(ref.workspaceRoot).some(scoped)) {
+          || indexedLinks.some(scoped)) {
           return `this task cannot be closed on its pre-upgrade baseline ${ref.artifactRef}; finish or discard it manually, then dispatch a new task`
         }
       },

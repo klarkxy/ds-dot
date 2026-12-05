@@ -6440,6 +6440,37 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.each(['symlink', 'gitlink'])('refuses delivery capture with an unmerged %s', async kind => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-unmerged-delivery-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      await runGit(['config', 'core.symlinks', 'false'], repo)
+      const head = await runGit(['rev-parse', 'HEAD'], repo)
+      const blob = await runGit(['hash-object', '-w', '--stdin'], repo, { input: Buffer.from('a.ts') })
+      const [mode, oid] = kind === 'symlink' ? ['120000', blob] : ['160000', head]
+      await runGit(['update-index', '--add', '--cacheinfo', `${mode},${oid},leaf`], repo)
+      if (kind === 'symlink') writeFileSync(join(repo, 'leaf'), 'a.ts')
+      else mkdirSync(join(repo, 'leaf'))
+      await runGit(['commit', '-m', 'Track leaf'], repo)
+      const change = await h.service.createWorkChange({ title: 'Edit', cwd: repo, goal: 'edit' })
+      const reserved = await h.service.reserveWorkRun({ changeId: change.id, root: { workspaceRoot: repo }, writeScope: { kind: 'workspace-exclusive' } })
+      if (!reserved.ok) throw new Error(reserved.message)
+      expect(await h.service.captureWorkBaseline(reserved.run.id)).toMatchObject({ applied: true })
+      await runGit(['update-index', '--force-remove', '--', 'leaf'], repo)
+      rmSync(join(repo, 'leaf'), { recursive: true })
+      const subject = await h.service.captureWorkSubject(change.id)
+      expect(subject.changes).toContainEqual({ path: 'leaf', kind: 'deleted' })
+      await runGit(['update-index', '--index-info'], repo, { input: Buffer.from(`${mode} ${oid} 2\tleaf\n`) })
+      await expect(h.service.captureWorkSubject(change.id)).rejects.toThrow(/unmerged .* at leaf/)
+      expect(subjectMaterial(subject, subject.baselineRefs, h.store.work.listRuns(), [], {
+        read: ref => readSnapshot(join(home, 'artifacts', ref)).manifest,
+        live: (root, _scope, filter) => artifacts.scanScope(root, root, 'directory', process.platform, filter).files,
+        boundaries: (root, _scope, filter) => artifacts.scanScope(root, root, 'directory', process.platform, filter).exclusions,
+        body: () => undefined,
+      })).toBe(`unmerged ${kind} at leaf`)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.skipIf(process.platform === 'win32').each([false, true])('accepts a delivery with a legacy excluded symlink (retargeted: %s)', async retarget => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-symlink-')
     const h = setup(undefined, undefined, home, { git: runGit })

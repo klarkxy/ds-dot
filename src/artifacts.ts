@@ -715,6 +715,10 @@ export function isLinkReason(reason: string): boolean {
   return reason === 'symlink' || reason.startsWith('symlink:')
 }
 
+export function isUnmergedLinkReason(reason: string): boolean {
+  return reason === 'unmerged gitlink' || reason === 'unmerged symlink'
+}
+
 /** True when `rel` sits at or under a recorded ignored-directory tree. */
 export function ignoreCovered(exclusions: readonly SnapshotExclusion[], rel: string, platform: NodeJS.Platform = process.platform): boolean {
   return exclusions.some(item => isIgnoredDirectoryReason(item.reason) && relUnder(item.path, rel, platform))
@@ -1076,6 +1080,16 @@ function appendAbsentGitlinks(root: string, scope: string, index: SnapshotGitInd
   }
 }
 
+function appendUnmergedLinks(root: string, scope: string, index: SnapshotGitIndex | undefined, platform: NodeJS.Platform, exclusions: SnapshotExclusion[]): void {
+  if (!index?.conflicts.size) return
+  const recorded = new Set(exclusions.filter(item => isUnmergedLinkReason(item.reason)).map(item => foldRel(item.path, platform)))
+  for (const [rel, conflict] of index.conflicts) {
+    if (!recorded.has(rel) && pathIsInside(scope, join(root, ...rel.split('/')), platform)) {
+      exclusions.push({ path: rel, reason: `unmerged ${conflict}` })
+    }
+  }
+}
+
 /** Rebase at an alias of the workspace root, not at a link below it. */
 export function snapshotScopeTarget(root: string, scope: string, platform: NodeJS.Platform = process.platform, outputRoot = root, allowSymlinkLeaf = false): string {
   const absolute = absoluteScopePath(root, scope, platform)
@@ -1130,7 +1144,11 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
   const legacy = legacyLink(filter, scopeRel, node, platform)
   if (legacy) return { files: [], exclusions: [legacy] }
   if (node) return { files: [scopeRel], nodes: new Map([[scopeRel, node]]), exclusions: [] }
-  if (!stat) return { files: [], exclusions: [] }
+  if (!stat) {
+    const exclusions: SnapshotExclusion[] = []
+    if (type === 'directory') appendUnmergedLinks(root, scope, index, platform, exclusions)
+    return { files: [], exclusions }
+  }
   if (linked) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   if (type === 'file') {
     if (!lstatSync(scope).isFile()) throw new SnapshotError(`${scope} is not a file`)
@@ -1198,6 +1216,7 @@ export function scanScope(root: string, scope: string, type: 'file' | 'directory
   }
   walk(scope)
   appendAbsentGitlinks(root, scope, index, platform, active, files, nodes)
+  appendUnmergedLinks(root, scope, index, platform, exclusions)
   return { files, ...(nodes.size ? { nodes } : {}), exclusions, gitIgnored: source.ignored, gitProtected: source.protected, gitOpenDirs: source.openDirs }
 }
 
@@ -1245,7 +1264,11 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   const legacy = legacyLink(filter, scopeRel, node, platform)
   if (legacy) return { files: [], exclusions: [legacy] }
   if (node) return { files: [scopeRel], nodes: new Map([[scopeRel, node]]), exclusions: [] }
-  if (!scopeStat) return { files: [], exclusions: [] }
+  if (!scopeStat) {
+    const exclusions: SnapshotExclusion[] = []
+    if (type === 'directory') appendUnmergedLinks(root, scope, index, platform, exclusions)
+    return { files: [], exclusions }
+  }
   if (linked) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   if (type === 'file') {
     if (!scopeStat.isFile()) throw new SnapshotError(`${scope} is not a file`)
@@ -1314,6 +1337,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
   }
   await walk(scope)
   appendAbsentGitlinks(root, scope, index, platform, active, files, nodes)
+  appendUnmergedLinks(root, scope, index, platform, exclusions)
   return { files, ...(nodes.size ? { nodes } : {}), exclusions, gitIgnored: source.ignored, gitProtected: source.protected, gitOpenDirs: source.openDirs }
 }
 

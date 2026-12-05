@@ -15,7 +15,7 @@ import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCom
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopeContainsPath, insideLegacyGitlink, unchangedLegacyGitlinkPaths, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotScopeTarget, baselineCaptures, unchangedLegacyGitlink, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
+import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotScopeTarget, baselineCaptures, unchangedLegacyGitlink, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -5096,6 +5096,8 @@ export class DotService {
         const cover = defaultIgnoreCover(rel, process.platform, scope.type)
         if (cover) throw new Error(`explicit ${scope.type} target ${rel} is a default-ignored path/file (${cover}) and is not supported by delivery capture`)
         const collected = await captureScopeAsync(root, target, scope.type, process.platform, undefined, filter)
+        const conflict = collected.exclusions.find(item => isUnmergedLinkReason(item.reason))
+        if (conflict) throw new Error(`${conflict.reason} at ${conflict.path}`)
         for (const file of collected.files) files.set(foldRel(file.path), file)
         for (const item of collected.exclusions) exclusions.set(`${foldRel(item.path)}|${item.reason}`, item)
       }

@@ -4,7 +4,7 @@
  */
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import { snapshotDigest, snapshotScopeTarget, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
+import { isUnmergedLinkReason, snapshotDigest, snapshotScopeTarget, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
 import { absoluteScopePath, canonicalPath, pathsOverlap, relativePhysicalPath, samePhysicalPath, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WriteScope } from './work.ts'
 
 export interface DeliveryChange {
@@ -476,6 +476,8 @@ export function subjectMaterial(
     if (gap) return gap
   }
   const deliveryLinks = snapshotExclusions.filter(item => isLinkReason(item.reason))
+  const conflict = snapshotExclusions.find(item => isUnmergedLinkReason(item.reason) && scoped(item.path))
+  if (conflict) return `${conflict.reason} at ${conflict.path}`
   const deliveredSymlinks = new Set(manifest.saved.filter(entry => entry.node === 'symlink').map(entry => pathKey(entry.path, platform)))
   const filter = { ignored: manifest.gitIgnored ?? [], protected: manifest.gitProtected ?? [], openDirs: manifest.gitOpenDirs ?? [], legacyLinks: deliveryLinks }
   const live = look.live(subject.workspaceRoot, subject.writeScope, filter)
@@ -487,6 +489,8 @@ export function subjectMaterial(
   if (look.boundaries) {
     const liveBounds = look.boundaries(subject.workspaceRoot, subject.writeScope, filter)
     if (!liveBounds) return 'workspace could not be read'
+    const conflict = liveBounds.find(item => isUnmergedLinkReason(item.reason))
+    if (conflict) return `${conflict.reason} at ${conflict.path}`
     const liveLinks = liveBounds.filter(item => isLinkReason(item.reason) && scoped(item.path))
     if (!sameExclusionSet(deliveryLinks, liveLinks, platform)) return 'source link appeared or changed'
   }

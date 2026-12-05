@@ -1246,7 +1246,7 @@ export class GithubPoller {
       if (nowFailures.length === 0) continue
 
       const headRef = pr.head.ref
-      const headRepo = pr.head.repo?.full_name || repo
+      const headRepo = pr.head.repo?.full_name ?? repo
       const summary = ciSummary(snapshot, `${repo}#${target.number} (${headRef})`, pr.html_url)
       const outcome = await this.deps.adapter.receive(buildPollCiInput({
         repo,

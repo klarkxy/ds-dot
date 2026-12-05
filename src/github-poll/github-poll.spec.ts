@@ -561,7 +561,7 @@ describe('gh transport cache and probe invalidation', () => {
 })
 
 describe('GitHub CI delivery', () => {
-  it.each([false, true])('routes CI on an @ branch across forks and poll (blank PR fields: %s)', async blankPr => {
+  it.each(['fork', 'blank', 'missing'])('routes CI on an @ branch across forks and poll (PR head repo: %s)', async headRepoCase => {
     const repo = 'acme/widgets'
     const branch = 'topic@canary'
     const forks = ['Fork-One/widgets', 'Fork-Two/widgets']
@@ -577,9 +577,11 @@ describe('GitHub CI delivery', () => {
       else if (path === `repos/${repo}/commits/${encodeURIComponent(branch)}`) body = { sha: 'base-sha' }
       else if (path === `repos/${repo}/pulls/1` || path === `repos/${repo}/pulls/2`) {
         const number = Number(path.at(-1))
+        const headRepo = number === 1 || headRepoCase === 'fork' ? { full_name: forks[number - 1] }
+          : headRepoCase === 'blank' ? { full_name: '' } : null
         body = {
-          number, state: 'open', html_url: blankPr && number === 2 ? '' : `https://github.com/${repo}/pull/${number}`,
-          user: { login: 'alice' }, head: { ref: blankPr && number === 2 ? 'other@canary' : branch, sha: `fork-${number}-sha`, repo: { full_name: blankPr && number === 2 ? '' : forks[number - 1] } },
+          number, state: 'open', html_url: `https://github.com/${repo}/pull/${number}`,
+          user: { login: 'alice' }, head: { ref: number === 2 && headRepoCase === 'missing' ? 'other@canary' : branch, sha: `fork-${number}-sha`, repo: headRepo },
         }
       } else if (path?.includes('/check-runs?')) {
         body = { check_runs: [{ name: 'build', status: 'completed', conclusion: failing ? 'failure' : 'success' }] }
@@ -626,16 +628,18 @@ describe('GitHub CI delivery', () => {
       expect(rows).toHaveLength(3)
       for (const [i, headRepo] of [repo, ...links.map(link => link.headRepo)].entries()) {
         const row = rows.find(row => row.deliveryIds.includes(ids[i]!))
-        const headRef = blankPr && i === 2 ? 'other@canary' : branch
+        const headRef = i === 2 && headRepoCase === 'missing' ? 'other@canary' : branch
         expect(row).toMatchObject({
           type: 'check_suite.completed', subject: `${repo}:checks:ci@${headRef}`, headRef,
-          headRepo: blankPr && i === 2 ? repo : headRepo,
           deliveryIds: [ids[i]], receivedAt: now,
         })
-        if (blankPr && i === 2) expect(row).not.toHaveProperty('url')
+        if (i === 2 && headRepoCase === 'blank') expect(row).not.toHaveProperty('headRepo')
+        else expect(row).toHaveProperty('headRepo', i === 2 && headRepoCase === 'missing' ? repo : headRepo)
       }
       for (const [i, link] of links.entries()) {
-        if (!(blankPr && i === 1)) expect(h.store.links.find(l => l.id === link.id)?.lastEvent?.url).toBe(`https://github.com/${repo}/pull/${i + 1}/checks`)
+        if (headRepoCase === 'fork' || headRepoCase === 'blank' && i === 1) {
+          expect(h.store.links.find(l => l.id === link.id)?.lastEvent?.url).toBe(`https://github.com/${repo}/pull/${i + 1}/checks`)
+        }
         expect(h.service.githubPollCursorStore.getPrCiBaseline(repo, i + 1)).toMatchObject({ revision: 2, updatedAt: now })
       }
       expect(h.store.links.find(l => l.id === suffixLink.id)?.lastEvent).toBeUndefined()

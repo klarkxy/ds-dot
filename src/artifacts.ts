@@ -1146,26 +1146,8 @@ export function gitlinkOverBaselineFiles(manifest: SnapshotManifest): string | u
   return undefined
 }
 
-export function legacyBaselineLink(manifest: SnapshotManifest, scope: WriteScope, scopeRoot: string): string | undefined {
-  if (manifest.recordsGitlinks || !manifest.root) return undefined
-  const root = physicalPath(manifest.root)
-  const scopes = scope.kind === 'workspace-exclusive' ? undefined : scope.paths.map(item => ({
-    ...item, path: join(root, relativePath(scopeRoot, absoluteScopePath(scopeRoot, item.path))),
-  }))
-  const inScope = (rel: string) => scopes === undefined || scopes.some(scope => {
-    const target = join(root, rel)
-    return scope.type === 'directory' ? pathIsInside(scope.path, target, process.platform) : sameRel(scope.path, target, process.platform)
-  })
-  const exclusion = manifest.exclusions?.find(item => item.reason.startsWith('symlink:') && inScope(item.path))
-  if (exclusion) return exclusion.path
-  try {
-    const rows = execFileSync('git', ['ls-files', '--stage', '-z'], { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString()
-    for (const row of rows.split('\0')) {
-      if (!row.startsWith('120000 ') && !row.startsWith('160000 ')) continue
-      const rel = row.slice(row.indexOf('\t') + 1)
-      if (inScope(rel)) return rel
-    }
-  } catch { /* no current Git index */ }
+export function isLegacyGitBaseline(manifest: SnapshotManifest): boolean {
+  return !manifest.recordsGitlinks && (!!manifest.gitBaseline || (!!manifest.root && snapshotRepoPrefix(manifest.root) !== undefined))
 }
 
 export function readSnapshotRegular(root: string, rel: string): Buffer | undefined {

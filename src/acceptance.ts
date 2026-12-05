@@ -100,7 +100,7 @@ export interface SubjectLook {
   live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | undefined
   body(workspaceRoot: string, path: string, node?: SnapshotNode): Uint8Array | undefined
   writeScopeLinkGap?(run: RunRecord): string | undefined
-  baselineLinkGap?(baseline: BaselineRef, run: RunRecord): string | undefined
+  baselineLinkGap?(baseline: BaselineRef): string | undefined
   /** Scan-time exclusions currently in the workspace. Undefined means the tree could not be read. */
   boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | undefined
 }
@@ -460,7 +460,7 @@ export function subjectMaterial(
   for (const run of runs) {
     if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
     for (const ref of run.baselineRefs) {
-      const gap = look.baselineLinkGap?.(ref, run)
+      const gap = look.baselineLinkGap?.(ref)
       if (gap) return gap
     }
   }

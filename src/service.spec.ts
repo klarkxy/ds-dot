@@ -6650,8 +6650,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       }
       const result = finishIsolated(h, id, write, kind === 'out-of-scope' ? JSON.stringify([{ path: 'a.ts', type: 'file' }]) : undefined)
-      if (kind === 'out-of-scope' || kind === 'no-links') await expect(result).resolves.toMatch(/^run-/)
-      else await expect(result).rejects.toThrow(/re-run from a fresh baseline/)
+      await expect(result).rejects.toThrow(/re-run from a fresh baseline/)
     } finally { await h.service.dispose(); cleanup() }
   })
   it('excludes unsafe symlink placeholders without aborting baseline capture or delivery', async () => {
@@ -6876,7 +6875,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         } else symlinkSync('target.ts', join(cwd, 'src', 'alias.ts'))
       }, JSON.stringify([{ path: gitlink ? 'src/nested' : 'src', type: 'directory' }]))
       if (kind === 'native' || kind === 'ignored-native' || kind === 'legacy-native') {
-        await expect(closeout).rejects.toThrow(/scope the link's parent directory instead/)
+        await expect(closeout).rejects.toThrow(kind === 'legacy-native' ? /re-run from a fresh baseline/ : /scope the link's parent directory instead/)
         return
       }
       await closeout
@@ -6963,7 +6962,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each(['present', 'removed', 'sparse'])('checks the current index for a pending legacy delivery that omitted a gitlink (directory: %s)', async state => {
+  it.each(['present', 'removed', 'sparse'])('refuses a pending legacy Git delivery (gitlink: %s)', async state => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-pending-gitlink-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6997,8 +6996,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const closeout = finishIsolated(h, id, cwd => {
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       })
-      if (state === 'removed') await expect(closeout).resolves.toMatch(/^run-/)
-      else await expect(closeout).rejects.toThrow(/re-run from a fresh baseline/)
+      await expect(closeout).rejects.toThrow(/re-run from a fresh baseline/)
     } finally { await h.service.dispose(); cleanup() }
   })
 

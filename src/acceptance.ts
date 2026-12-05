@@ -3,6 +3,7 @@
  * Snapshots stay in the artifact store. This module only names and compares them.
  */
 import { createHash } from 'node:crypto'
+import path from 'node:path'
 import type { SnapshotFilter } from './artifacts.ts'
 import { absoluteScopePath, canonicalPath, pathsOverlap, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WriteScope } from './work.ts'
 
@@ -259,11 +260,11 @@ function effectiveExclusions(snapshot: SubjectSnapshot): readonly SubjectExclusi
 }
 
 /** A path-scoped file baseline covers that file; a directory or workspace lock covers its tree. */
-function linkCoveredByRun(run: RunRecord, linkRel: string, platform: NodeJS.Platform): boolean {
+function linkCoveredByRun(run: RunRecord, linkRel: string, root: string, platform: NodeJS.Platform): boolean {
   if (run.writeScope.kind === 'workspace-exclusive') return true
   let linkAbs: string
   try {
-    linkAbs = absoluteScopePath(run.workspaceRoot, linkRel, platform)
+    linkAbs = absoluteScopePath(root, linkRel, platform)
   } catch {
     return false
   }
@@ -281,6 +282,14 @@ function linkCoveredByRun(run: RunRecord, linkRel: string, platform: NodeJS.Plat
   })
 }
 
+export function rebaseSnapshotPath(value: string, fromRoot: string, toRoot: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (samePlace(fromRoot, toRoot, platform)) return value
+  const api = platform === 'win32' ? path.win32 : path.posix
+  const rel = api.relative(toRoot, absoluteScopePath(fromRoot, value, platform))
+  if (rel === '..' || rel.startsWith(`..${api.sep}`) || api.isAbsolute(rel)) return undefined
+  return rel.split(api.sep).join('/')
+}
+
 /**
  * The earliest writer baseline that names a path is its pre-work content.
  * A review run may reuse that same artifact; sharing the id does not erase the writer evidence.
@@ -290,21 +299,24 @@ export function writerPrior(
   baselines: readonly BaselineRef[],
   runs: readonly RunRecord[],
   read: (ref: string) => SubjectSnapshot | undefined,
+  root: string | undefined,
   platform: NodeJS.Platform = process.platform,
-): { readonly files: readonly { readonly path: string; readonly sha256: string; readonly artifactRef: string }[]; readonly missing?: string } {
+): { readonly files: readonly { readonly path: string; readonly sha256: string; readonly artifactRef: string; readonly artifactPath: string }[]; readonly missing?: string } {
   const writers = new Set(runs.filter(run => run.kind !== 'review').flatMap(run => run.baselineRefs.map(ref => ref.artifactRef)))
   const reviewOnly = new Set(runs.filter(run => run.kind === 'review').flatMap(run => run.baselineRefs.map(ref => ref.artifactRef)).filter(id => !writers.has(id)))
-  const files: { path: string; sha256: string; artifactRef: string }[] = []
+  const files: { path: string; sha256: string; artifactRef: string; artifactPath: string }[] = []
   const seen = new Set<string>()
   for (const ref of baselines) {
     const snapshot = read(ref.artifactRef)
     if (!snapshot) return { files, missing: ref.artifactRef }
     if (reviewOnly.has(ref.artifactRef)) continue
     for (const entry of snapshot.saved) {
-      const key = pathKey(entry.path, platform)
+      const rel = root === undefined ? entry.path : rebaseSnapshotPath(entry.path, ref.workspaceRoot, root, platform)
+      if (rel === undefined) continue
+      const key = pathKey(rel, platform)
       if (seen.has(key)) continue
       seen.add(key)
-      files.push({ path: entry.path, sha256: entry.sha256, artifactRef: ref.artifactRef })
+      files.push({ path: rel, sha256: entry.sha256, artifactRef: ref.artifactRef, artifactPath: entry.path })
     }
   }
   return { files }
@@ -435,8 +447,12 @@ export function subjectMaterial(
       const baseline = look.read(ref.artifactRef)
       const recorded = declaredExclusions(baseline)
       if (!baseline || recorded === undefined) continue
-      const scopedDelivery = deliveryLinks.filter(item => linkCoveredByRun(run, item.path, platform))
-      const scopedBaseline = recorded.filter(item => isLinkReason(item.reason) && linkCoveredByRun(run, item.path, platform))
+      const scopedDelivery = deliveryLinks.filter(item => linkCoveredByRun(run, item.path, subject.workspaceRoot, platform))
+      const scopedBaseline = recorded.flatMap(item => {
+        if (!isLinkReason(item.reason) || !linkCoveredByRun(run, item.path, ref.workspaceRoot, platform)) return []
+        const rel = rebaseSnapshotPath(item.path, ref.workspaceRoot, subject.workspaceRoot, platform)
+        return rel === undefined ? [] : [{ ...item, path: rel }]
+      })
       if (!sameExclusionSet(scopedBaseline, scopedDelivery, platform)) return 'source link appeared or changed'
     }
   }
@@ -444,11 +460,12 @@ export function subjectMaterial(
     const baseline = look.read(ref.artifactRef)
     if (!baseline) continue
     for (const entry of baseline.saved) {
-      if (!scoped(entry.path)) continue
-      if (ignoreCoveredAt(snapshotIndex, entry.path, platform)) continue
-      if (deliveryLinks.some(item => sameRel(item.path, entry.path, platform))) return `${entry.path} became a link`
-      const key = foldRel(entry.path, platform)
-      if (!savedByPath.has(key) && !deletedSet.has(key)) return `baseline file ${entry.path} is missing from the delivery`
+      const rel = rebaseSnapshotPath(entry.path, ref.workspaceRoot, subject.workspaceRoot, platform)
+      if (rel === undefined || !scoped(rel)) continue
+      if (ignoreCoveredAt(snapshotIndex, rel, platform)) continue
+      if (deliveryLinks.some(item => sameRel(item.path, rel, platform))) return `${rel} became a link`
+      const key = foldRel(rel, platform)
+      if (!savedByPath.has(key) && !deletedSet.has(key)) return `baseline file ${rel} is missing from the delivery`
     }
   }
   const liveSet = new Set(live.map(rel => foldRel(rel, platform)))
@@ -471,7 +488,7 @@ export function subjectMaterial(
     if (liveSet.has(foldRel(entry.path, platform))) continue
     return `snapshot file ${entry.path} is gone from the workspace`
   }
-  const prior = writerPrior(baselines, runs, ref => look.read(ref), platform)
+  const prior = writerPrior(baselines, runs, ref => look.read(ref), subject.workspaceRoot, platform)
   if (prior.missing) return `baseline ${prior.missing} is missing or incomplete`
   return contributionGap(subject, prior.files.filter(file => scoped(file.path)), manifest, platform)
 }

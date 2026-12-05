@@ -478,6 +478,15 @@ export async function removeSettledTaskWorktree(input: {
     if (mergedInto !== undefined) {
       await git(['merge-base', '--is-ancestor', commitSha, `refs/heads/${mergedInto}`], repoRoot)
     } else if (await git(['for-each-ref', '--format=%(refname)', deliveryRef(branch)], repoRoot) !== '') return false
+    const gitDir = await realpath(await git(['rev-parse', '--absolute-git-dir'], worktree))
+    const pending = await Promise.all(
+      ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_START', 'sequencer', 'rebase-merge', 'rebase-apply']
+        .map(name => lstat(join(gitDir, name)).then(() => true, (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return false
+          throw error
+        })),
+    )
+    if (pending.some(Boolean)) return false
     return removeCleanDeliveryWorktree(repoRoot, worktree, branch, commitSha, git, canRemove)
   } catch { return false }
 }

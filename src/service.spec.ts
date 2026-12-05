@@ -6174,13 +6174,20 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const dirty = await create('Dirty cancellation')
       writeFileSync(join(dirty.worktree, 'untracked.ts'), 'keep')
       const committed = await create('Unintegrated cancellation')
-      await runGit(['commit', '--allow-empty', '-m', 'Do not remove unintegrated commit'], committed.worktree)
+      writeFileSync(join(committed.worktree, 'a.ts'), 'patch parent')
+      await runGit(['commit', '-am', 'Do not remove unintegrated commit'], committed.worktree)
+      writeFileSync(join(committed.worktree, 'a.ts'), 'patch payload')
+      await runGit(['commit', '-am', 'Patch for another checkout'], committed.worktree)
+      const paused = await create('Paused patch series')
+      const patch = await runGit(['format-patch', '-1', '--stdout'], committed.worktree, { raw: true })
+      await expect(runGit(['am'], paused.worktree, { input: Buffer.from(patch) })).rejects.toThrow(/patch does not apply/)
+      expect(await runGit(['status', '--porcelain'], paused.worktree)).toBe('')
       const flagged = await create('Index-hidden cancellation')
       await runGit(['update-index', '--assume-unchanged', 'a.ts'], flagged.worktree)
       writeFileSync(join(flagged.worktree, 'a.ts'), 'keep')
       const ambiguous = await create('Different branch')
       await runGit(['switch', '-c', 'not-dot-owned'], ambiguous.worktree)
-      for (const task of [dirty, committed, flagged, ambiguous]) {
+      for (const task of [dirty, committed, paused, flagged, ambiguous]) {
         expect(await original.store.work.prepareCancel(task.id)).toMatchObject({ ok: true })
       }
       const pending = await create('Accepted, not integrated')
@@ -6196,6 +6203,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       restarted = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
       restarted.service.startReminders()
       await vi.waitFor(() => expect(existsSync(merged.worktree)).toBe(false), { timeout: 10_000 })
+      expect(await runGit(['am', '--show-current-patch'], paused.worktree)).toContain('+patch payload')
       for (const worktree of [dirty.worktree, committed.worktree, flagged.worktree, ambiguous.worktree, pending.worktree, unmanaged]) {
         expect(existsSync(worktree)).toBe(true)
       }

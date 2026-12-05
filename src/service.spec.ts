@@ -6618,36 +6618,40 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each(['excluded', 'placeholder', 'out-of-scope'])('handles a legacy symlink baseline (%s)', async kind => {
+  it.each(['excluded', 'placeholder', 'native-index-mode', 'gitlink', 'out-of-scope', 'no-links'])('handles a legacy Git baseline (%s)', async kind => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-symlink-cut-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
-      await runGit(['config', 'core.symlinks', 'false'], repo)
+      await runGit(['config', 'core.symlinks', kind === 'native-index-mode' ? 'true' : 'false'], repo)
       const blob = await runGit(['hash-object', '-w', '--stdin'], repo, { input: Buffer.from('a.ts') })
-      await runGit(['update-index', '--add', '--cacheinfo', `120000,${blob},alias.ts`], repo)
-      await runGit(['commit', '-m', 'Track the link'], repo)
+      const head = await runGit(['rev-parse', 'HEAD'], repo)
+      if (kind === 'out-of-scope') {
+        await runGit(['update-index', '--add', '--cacheinfo', `120000,${blob},alias.ts`], repo)
+        await runGit(['commit', '-m', 'Track the link outside the write scope'], repo)
+      }
       const { id } = JSON.parse(await h.service.manageTask({
         action: 'create', title: 'Upgrade', goal: 'edit', dir: repo, isolation: 'worktree', human_review: true,
       })) as { id: string }
       const write = (cwd: string) => {
         const run = h.store.work.listRuns().find(item => item.changeId === id)!
         const dir = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
-        const { recordsGitlinks: _, ...legacy } = readSnapshot(dir).manifest
-        const { saved } = saveSnapshot(join(home, 'artifacts', 'fixture'), [{ path: 'alias.ts', body: Buffer.from('a.ts') }])
-        if (kind === 'placeholder') {
-          mkdirSync(join(dir, 'blobs'), { recursive: true })
-          writeFileSync(join(dir, 'blobs', saved[0]!.sha256), 'a.ts')
+        const legacy = readSnapshot(dir).manifest
+        expect(legacy.gitBaseline).toBeDefined()
+        if (kind === 'placeholder' || kind === 'native-index-mode') {
+          writeFileSync(join(cwd, 'alias.ts'), 'a.ts')
+          execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blob},alias.ts`], { cwd })
         }
+        if (kind === 'gitlink') execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${head},module`], { cwd })
         writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
           ...legacy,
-          saved: [...legacy.saved.filter(file => file.path !== 'alias.ts'), ...(kind === 'placeholder' ? saved : [])],
-          exclusions: [...(legacy.exclusions ?? []), ...(kind === 'placeholder' ? [] : [{ path: 'alias.ts', reason: 'symlink:a.ts' }])],
+          recordsGitlinks: undefined,
+          exclusions: [...(legacy.exclusions ?? []), ...(kind === 'excluded' ? [{ path: 'alias.ts', reason: 'symlink:a.ts' }] : [])],
         }))
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       }
       const result = finishIsolated(h, id, write, kind === 'out-of-scope' ? JSON.stringify([{ path: 'a.ts', type: 'file' }]) : undefined)
-      if (kind === 'out-of-scope') await expect(result).resolves.toMatch(/^run-/)
-      else await expect(result).rejects.toThrow(/symlink alias.ts.*re-run from a fresh baseline/)
+      if (kind === 'out-of-scope' || kind === 'no-links') await expect(result).resolves.toMatch(/^run-/)
+      else await expect(result).rejects.toThrow(/re-run from a fresh baseline/)
     } finally { await h.service.dispose(); cleanup() }
   })
   it('excludes unsafe symlink placeholders without aborting baseline capture or delivery', async () => {
@@ -6961,7 +6965,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each(['present', 'removed', 'sparse'])('refuses a pending legacy delivery that omitted a gitlink (directory: %s)', async state => {
+  it.each(['present', 'removed', 'sparse'])('checks the current index for a pending legacy delivery that omitted a gitlink (directory: %s)', async state => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-pending-gitlink-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6995,7 +6999,8 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const closeout = finishIsolated(h, id, cwd => {
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       })
-      await expect(closeout).rejects.toThrow(/re-run from a fresh baseline/)
+      if (state === 'removed') await expect(closeout).resolves.toMatch(/^run-/)
+      else await expect(closeout).rejects.toThrow(/re-run from a fresh baseline/)
     } finally { await h.service.dispose(); cleanup() }
   })
 

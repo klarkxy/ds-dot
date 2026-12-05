@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
   baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync, snapshotScopeTarget,
-  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES, omittedBaselineGitlink,
+  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES, legacyBaselineLink,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
 import { DotService } from './service.ts'
@@ -87,7 +87,7 @@ function initGitRepo(): string {
   return root
 }
 
-it.skipIf(!gitAvailable)('detects an omitted legacy gitlink through a checkout alias', async () => {
+it.skipIf(!gitAvailable)('detects a gitlink in scope of a legacy baseline through a checkout alias', async () => {
   const root = initGitRepo()
   const home = tmp('dot-legacy-gitlink-alias-')
   const alias = join(home, 'alias')
@@ -102,7 +102,7 @@ it.skipIf(!gitAvailable)('detects an omitted legacy gitlink through a checkout a
     symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir')
     const manifest = await saveStreamingSnapshot(artifact, [], undefined, { root: alias }, true)
     expect(manifest.gitBaseline).toBeDefined()
-    expect(omittedBaselineGitlink({ ...manifest, recordsGitlinks: undefined }, { kind: 'workspace-exclusive' }, alias)).toBe('module')
+    expect(legacyBaselineLink({ ...manifest, recordsGitlinks: undefined }, { kind: 'workspace-exclusive' }, alias)).toBe('module')
   } finally {
     rmSync(home, { recursive: true, force: true })
     rmSync(root, { recursive: true, force: true })

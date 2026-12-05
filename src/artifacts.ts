@@ -1153,59 +1153,26 @@ export function gitlinkOverBaselineFiles(manifest: SnapshotManifest): string | u
   return undefined
 }
 
-export function omittedBaselineGitlink(manifest: SnapshotManifest, scope: WriteScope, scopeRoot: string): string | undefined {
-  const baseline = manifest.gitBaseline
-  if (!baseline || !manifest.root || manifest.recordsGitlinks) return undefined
-  const root = physicalPath(manifest.root)
-  const scopes = scope.kind === 'workspace-exclusive'
-    ? [root] : scope.paths.map(item => snapshotScopeTarget(scopeRoot, item.path, process.platform, root))
-  const git = (...args: string[]) => execFileSync('git', args, { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString()
-  const prefix = git('rev-parse', '--show-prefix').replace(/\r?\n$/, '')
-  const recorded = new Set([...manifest.saved.map(file => file.path), ...manifest.deleted].map(rel => foldRel(rel)))
-  const active = activeSnapshotFilter(snapshotFilter({ ignored: manifest.gitIgnored, protected: manifest.gitProtected, openDirs: manifest.gitOpenDirs }), process.platform)
-  const tree = git(...gitObjectArgs(baseline.commonDir), 'ls-tree', '-r', '-z', '--full-tree', baseline.head)
-  for (const row of tree.split('\0')) {
-    if (!row.startsWith('160000 commit ')) continue
-    const name = row.slice(row.indexOf('\t') + 1)
-    if (!foldRel(name).startsWith(foldRel(prefix))) continue
-    const rel = name.slice(prefix.length)
-    if (recorded.has(foldRel(rel)) || ignoreCovered(manifest.exclusions ?? [], rel)) continue
-    const target = join(root, ...rel.split('/'))
-    if (!scopes.some(scope => isSameOrChildPath(scope, target) || isSameOrChildPath(target, scope))) continue
-    if (!active.protectedExact.has(foldRel(rel)) && (ignoredCovers(active, rel, process.platform)
-      || defaultIgnoreCover(rel, process.platform, 'directory') || ignoredFileName(basename(rel)))) continue
-    return rel
-  }
-  return undefined
-}
-
-export function legacyBaselineSymlink(manifest: SnapshotManifest, scope: WriteScope, scopeRoot: string): string | undefined {
+export function legacyBaselineLink(manifest: SnapshotManifest, scope: WriteScope, scopeRoot: string): string | undefined {
   if (manifest.recordsGitlinks || !manifest.root) return undefined
   const root = physicalPath(manifest.root)
-  const inScope = (rel: string) => {
+  const scopes = scope.kind === 'workspace-exclusive' ? undefined : scope.paths.map(item => ({
+    ...item, path: join(root, relativePath(scopeRoot, absoluteScopePath(scopeRoot, item.path))),
+  }))
+  const inScope = (rel: string) => scopes === undefined || scopes.some(scope => {
     const target = join(root, rel)
-    return scope.kind === 'workspace-exclusive' || scope.paths.some(item => {
-      const absolute = absoluteScopePath(scopeRoot, item.path)
-      return sameRel(absolute, target, process.platform) || (item.type === 'directory' && pathIsInside(absolute, target, process.platform))
-    })
-  }
-  const exclusion = manifest.exclusions?.find(item => isLinkReason(item.reason) && inScope(item.path))
+    return scope.type === 'directory' ? pathIsInside(scope.path, target, process.platform) : sameRel(scope.path, target, process.platform)
+  })
+  const exclusion = manifest.exclusions?.find(item => item.reason.startsWith('symlink:') && inScope(item.path))
   if (exclusion) return exclusion.path
-  const files = manifest.saved.filter(entry => !entry.node && inScope(entry.path))
-  if (!files.length) return undefined
-  const prefix = snapshotRepoPrefix(root)
-  if (prefix === undefined) return undefined
-  const key = (rel: string) => foldRel(prefix + rel)
-  const index = readSnapshotGitIndex(root, process.platform)
-  const baseline = manifest.gitBaseline
-  const modes = new Set<string>()
-  if (baseline) {
-    const tree = execFileSync('git', [...gitObjectArgs(baseline.commonDir), 'ls-tree', '-r', '-z', '--full-tree', baseline.head], { ...gitOptions, stdio: ['ignore', 'pipe', 'ignore'] })
-    for (const row of tree.toString().split('\0')) {
-      if (row.startsWith('120000 blob ')) modes.add(foldRel(row.slice(row.indexOf('\t') + 1)))
+  try {
+    const rows = execFileSync('git', ['ls-files', '--stage', '-z'], { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString()
+    for (const row of rows.split('\0')) {
+      if (!row.startsWith('120000 ') && !row.startsWith('160000 ')) continue
+      const rel = row.slice(row.indexOf('\t') + 1)
+      if (inScope(rel)) return rel
     }
-  }
-  return files.find(entry => modes.has(key(entry.path)) || index?.placeholders.has(foldRel(entry.path)))?.path
+  } catch { /* no current Git index */ }
 }
 
 export function readSnapshotRegular(root: string, rel: string): Buffer | undefined {

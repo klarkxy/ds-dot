@@ -5030,7 +5030,7 @@ export class DotService {
     const id = this.nextBaselineArtifact(run.id, this.store.work.revision)
     this.pendingArtifacts.add(id)
     try {
-      await saveSnapshot(join(this.options.homeDir, 'artifacts', id), files, attempt?.failOn, { root, empty: files.length === 0, exclusions, gitIgnored: ignored, gitProtected, gitOpenDirs })
+      await saveSnapshot(join(this.options.homeDir, 'artifacts', id), files, attempt?.failOn, { root, empty: files.length === 0, exclusions, gitIgnored: ignored, gitProtected, gitOpenDirs }, true)
       return await this.publishWorkBaseline(runId, this.store.work.revision, id)
     } catch (error) {
       if (error instanceof SnapshotSourceError) throw new DotError('dot/invalid', error.message)

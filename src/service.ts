@@ -15,7 +15,7 @@ import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCom
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, gitlinkOverBaselineFiles, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, deliveryWriter, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotIndexedLinkPaths, snapshotScopeTarget, baselineCaptures, wipeArtifacts, SnapshotError, SnapshotGitIndexError, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
+import { captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotGitlinkPaths, snapshotIndexedLinkPaths, snapshotScopeTarget, snapshotSymlinkPlaceholderPaths, baselineCaptures, wipeArtifacts, SnapshotError, SnapshotGitIndexError, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -5417,6 +5417,7 @@ export class DotService {
 
   private subjectLook(): SubjectLook {
     const root = join(this.options.homeDir, 'artifacts')
+    const placeholdersByRoot = new Map<string, ReadonlySet<string> | undefined>()
     const scan = (workspaceRoot: string, scope: import('./work.ts').WriteScope | undefined, filter: import('./artifacts.ts').SnapshotFilter) => {
       const liveRoot = existsSync(workspaceRoot) ? physicalPath(workspaceRoot) : workspaceRoot
       if (!scope || scope.kind === 'workspace-exclusive') return scanScope(liveRoot, liveRoot, 'directory', process.platform, filter)
@@ -5432,13 +5433,17 @@ export class DotService {
         } catch { return undefined }
       },
       live: (workspaceRoot, scope, filter) => {
-        try { return [...scan(workspaceRoot, scope, filter).files] } catch { return undefined }
+        try { return [...scan(workspaceRoot, scope, filter).files] } catch (error) {
+          return error instanceof SnapshotGitIndexError ? error : undefined
+        }
       },
       boundaries: (workspaceRoot, scope, filter) => {
-        try { return [...scan(workspaceRoot, scope, filter).exclusions] } catch { return undefined }
+        try { return [...scan(workspaceRoot, scope, filter).exclusions] } catch (error) {
+          return error instanceof SnapshotGitIndexError ? error : undefined
+        }
       },
-      writeScopeLinkGap: run => {
-        try { this.checkWriteScopeLinks(run.workspaceRoot, run.writeScope) } catch (error) { return messageOf(error) }
+      writeScopeLinkGap: (workspaceRoot, scope, approvedSymlinks) => {
+        try { this.checkWriteScopeLinks(workspaceRoot, scope, approvedSymlinks) } catch (error) { return messageOf(error) }
       },
       baselineLinkGap: (ref, run) => {
         if (artifactName(ref.artifactRef) !== ref.artifactRef) return `baseline ${ref.artifactRef} is not a single relative id`
@@ -5463,7 +5468,12 @@ export class DotService {
       },
       body: (workspaceRoot, path, node, filter) => {
         try {
-          return node ? readSnapshotNode(workspaceRoot, path, node, filter) : readSnapshotRegular(workspaceRoot, path)
+          if (node) return readSnapshotNode(workspaceRoot, path, node, filter)
+          if (!placeholdersByRoot.has(workspaceRoot)) {
+            placeholdersByRoot.set(workspaceRoot, snapshotSymlinkPlaceholderPaths(workspaceRoot))
+          }
+          if (placeholdersByRoot.get(workspaceRoot)?.has(foldRel(path))) return undefined
+          return readSnapshotRegular(workspaceRoot, path)
         } catch { return undefined }
       },
     }
@@ -6532,10 +6542,17 @@ export class DotService {
     }
   }
 
-  private checkWriteScopeLinks(root: string, scope: WriteScope): void {
+  private checkWriteScopeLinks(root: string, scope: WriteScope, approvedSymlinks?: ReadonlySet<string>): void {
     if (scope.kind !== 'paths') return
-    for (const item of scope.paths) {
-      const target = this.scopeTarget(root, item.path)
+    const targets = approvedSymlinks
+      ? this.deliveryTargets(root, scope.paths, root)
+      : scope.paths.map(item => [item, this.scopeTarget(root, item.path)] as const)
+    const dirs = approvedSymlinks?.size
+      ? [...targets].filter(([item]) => item.type === 'directory').map(([, target]) => target)
+      : []
+    for (const [item, target] of targets) {
+      if (item.type === 'file' && approvedSymlinks?.has(foldRel(relativePath(root, target)))
+        && dirs.some(dir => dir !== target && isSameOrChildPath(dir, target))) continue
       if (isSnapshotSymlinkPlaceholder(root, target)) {
         throw new DotError('dot/invalid', `refusing an explicit symlink scope at ${target}; scope the link's parent directory instead`)
       }

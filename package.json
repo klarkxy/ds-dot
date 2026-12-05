@@ -93,7 +93,8 @@
     "build": "tsdown",
     "watch": "tsdown --watch",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --test .agents/skills/dsh-web-acceptance/scripts/dsh-qa-harness.test.js && vitest run",
+    "check:docs": "node scripts/check-docs.mjs",
+    "test": "node --test .agents/skills/dsh-web-acceptance/scripts/dsh-qa-harness.test.js && vitest run && node scripts/check-docs.mjs",
     "prepare": "tsdown"
   },
   "dependencies": {

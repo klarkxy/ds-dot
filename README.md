@@ -34,7 +34,7 @@ Check running sessions and tell me if anything is waiting on my approval.
 Remind me every weekday at 9:00 AM to check overnight builds.
 ```
 
-For illustrated guides, [17 live DSH recordings](https://klarkxy.github.io/ds-dot/#clips), and starter prompts, visit **[Dorothy’s Notebook](https://klarkxy.github.io/ds-dot/)**.
+For illustrated guides, [21 live DSH recordings](https://klarkxy.github.io/ds-dot/#clips), and starter prompts, visit **[Dorothy’s Notebook](https://klarkxy.github.io/ds-dot/)**.
 
 ## Development
 
@@ -49,7 +49,7 @@ pnpm watch
 Run checks before opening a PR:
 
 ```sh
-pnpm typecheck && pnpm test && node scripts/check-docs.mjs && pnpm build
+pnpm typecheck && pnpm test && pnpm run check:docs && pnpm build
 ```
 
 ## Documentation & License

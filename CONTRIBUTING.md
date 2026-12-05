@@ -8,10 +8,10 @@ dsh plugin --profile web add link:/path/to/ds-dot
 pnpm watch
 ```
 
-Run the local CI gate before pushing:
+Run the local CI gate before pushing (`pnpm test` includes `pnpm run check:docs`):
 
 ```sh
-pnpm typecheck && pnpm test && node scripts/check-docs.mjs && pnpm build
+pnpm typecheck && pnpm test && pnpm build
 ```
 
 ## Branching & PR workflow
@@ -29,7 +29,7 @@ A PR counts as a frontend change when it alters what a user sees or does in Doro
 - Otherwise write `No frontend changes` in the PR body.
 
 ### GitHub Pages & docs sync
-- For user-facing feature PRs, update Dorothy’s Notebook (`docs/app.js`, merging into an overlapping post when possible rather than creating fragmented duplicates) and keep `README.md`, `docs/README.zh-CN.md`, `docs/README.ja.md`, and `docs/reference.md` in sync.
+- For user-facing feature PRs, update Dorothy’s Notebook (`docs/posts/<slug>.json`, `docs/recordings/<id>.json`, and `docs/content/catalog.jsonl`, merging into an overlapping post when possible rather than creating fragmented duplicates) and keep `README.md`, `docs/README.zh-CN.md`, `docs/README.ja.md`, and `docs/reference.md` in sync.
 - Pure bug fixes without visible behavior changes, internal refactors, and test-only PRs are exempt (`N/A` in the PR checklist).
 
 ## Releases

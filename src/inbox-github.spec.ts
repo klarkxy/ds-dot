@@ -4,6 +4,8 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { InboxEventInput } from './contracts.ts'
+import { PullSchema, buildPullInboxInput } from './github-poll/pull-lifecycle.ts'
+import { CommentSchema, IssueSchema, buildCommentInboxInput, buildIssueInboxInput, commentTriggerId, deterministicKey, issueTriggerId } from './github-poll/triggers.ts'
 import { INBOX_PERSIST_ATTEMPTS, installInboxIngress, normalizeGithub, type VerifiedWebhookDelivery, type WebhookRule, type WebhookRuntimeLike } from './inbox-github.ts'
 
 const REPO = { full_name: 'acme/widgets', default_branch: 'main', html_url: 'https://gh/acme/widgets' }
@@ -29,6 +31,89 @@ function pullRequestPayload(over: Record<string, unknown> = {}): Record<string, 
     ...over,
   }
 }
+
+describe('thread normalization across webhook and poll', () => {
+  const repo = 'Acme/Widgets'
+  const repository = { ...REPO, full_name: repo }
+  const sourceId = 'primary-github'
+  const created_at = '2026-11-29T00:00:00Z'
+  const now = Date.parse(created_at)
+  const sender = { login: 'alice' }
+  const issue = IssueSchema.parse({
+    id: 12, number: 12, title: '  Ship\nfeature  ', state: 'open', html_url: 'https://gh/issue/12',
+    user: sender, author_association: ' Member ', body: ' first\nline ', created_at,
+  })
+  const pr = PullSchema.parse({
+    ...issue, html_url: 'https://gh/pr/12', head: { ref: 'topic@canary', sha: 'abc123def456', repo: { full_name: 'Fork/Widgets' } },
+    base: { ref: 'main' },
+  })
+  const comment = CommentSchema.parse({
+    id: 78, user: sender, html_url: 'https://gh/comment/78', body: 'a\ncomment',
+    author_association: 'contributor', created_at, path: 'src/main.ts', line: null, original_line: 19, state: 'APPROVED',
+  })
+  const settings = { repo, sourceId, now }
+  const head = { headRef: pr.head.ref, headRepo: pr.head.repo!.full_name }
+  const canonicalHead = { ...head, headRepo: 'fork/widgets' }
+  const thread = { ...settings, number: pr.number, title: pr.title, comment }
+  const pullId = (action: string, time: string) =>
+    `gh-poll:${deterministicKey('github-pr', 'acme/widgets', '12', action, time)}`
+
+  it.each([
+    {
+      name: 'issues', payload: { action: 'opened', issue },
+      poll: buildIssueInboxInput({ ...settings, issue, action: 'opened' }),
+      pollId: issueTriggerId(repo, issue.number, 'opened'),
+      expected: { type: 'issues.opened', actorRole: 'MEMBER', summary: 'first line' },
+    },
+    {
+      name: 'pull_request', payload: { action: 'opened', pull_request: pr },
+      poll: buildPullInboxInput({ ...settings, pr, action: 'opened' }),
+      pollId: pullId('opened', created_at),
+      expected: { type: 'pull_request.opened', actorRole: 'MEMBER', ...canonicalHead, pullRequestState: { state: 'open', type: 'pull_request.opened' } },
+    },
+    {
+      name: 'issue_comment', payload: { action: 'created', issue, comment },
+      poll: buildCommentInboxInput({ ...thread, kind: 'conversation' }),
+      pollId: commentTriggerId(comment, issue.number),
+      expected: { type: 'issue_comment.created', actorRole: 'CONTRIBUTOR', summary: 'a comment' },
+    },
+    {
+      name: 'pull_request_review_comment', payload: { action: 'created', pull_request: pr, comment },
+      poll: buildCommentInboxInput({ ...thread, ...head, kind: 'inline' }),
+      pollId: commentTriggerId(comment, pr.number),
+      expected: { type: 'pull_request_review_comment.created', actorRole: 'CONTRIBUTOR', summary: 'src/main.ts:19 — a comment', ...canonicalHead },
+    },
+    {
+      name: 'pull_request_review', payload: { action: 'submitted', pull_request: pr, review: { ...comment, state: 'approved' } },
+      poll: buildCommentInboxInput({ ...thread, ...head, kind: 'review' }),
+      pollId: commentTriggerId(comment, pr.number),
+      expected: { type: 'pull_request_review.approved', actorRole: 'CONTRIBUTOR', summary: 'state approved — a comment', ...canonicalHead },
+    },
+  ])('normalizes $name consistently without changing transport identity', ({ name, payload, poll, pollId, expected }) => {
+    const hook = normalizeGithub(delivery(name, { repository, sender, ...payload }))!
+    expect(hook).toMatchObject({ ...expected, subject: 'acme/widgets#12', title: 'Ship feature', actor: 'alice' })
+    const { receivedAt, deliveryId, originSource, pullRequestState, ...view } = hook
+    const { receivedAt: pollAt, deliveryId: pollDeliveryId, originSource: pollOrigin, pullRequestState: pollState, ...pollView } = poll!
+    expect(pollView).toEqual(view)
+    expect(pullRequestState).toEqual(pollState && { ...pollState, at: receivedAt })
+    if (pollState) expect(pollState.at).toBe(now)
+    expect({ receivedAt, deliveryId, originSource }).toEqual({ receivedAt: 1700, deliveryId: 'd-1', originSource: 'inbox-github' })
+    expect({ pollAt, pollDeliveryId, pollOrigin }).toEqual({ pollAt: now, pollDeliveryId: pollId, pollOrigin: 'github-poll' })
+  })
+
+  it('does not invent a closer or borrow the PR author role for a closure', () => {
+    const closed = { ...pr, closed_at: created_at, state: 'closed' }
+    const hook = normalizeGithub(delivery('pull_request', {
+      repository, sender: { login: 'maintainer' }, action: 'closed', pull_request: closed,
+    }))
+    const poll = buildPullInboxInput({ ...settings, pr: closed, action: 'closed' })
+    expect(hook).toMatchObject({ actor: 'maintainer', pullRequestState: { state: 'closed', at: 1700 } })
+    expect(hook?.actorRole).toBeUndefined()
+    expect(poll).toMatchObject({ deliveryId: pullId('closed', created_at), pullRequestState: { state: 'closed', at: now } })
+    expect(poll).not.toHaveProperty('actor')
+    expect(poll).not.toHaveProperty('actorRole')
+  })
+})
 
 describe('normalizeGithub', () => {
   it('keeps an opened pull request with its head sha', () => {

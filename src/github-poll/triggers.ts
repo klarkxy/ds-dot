@@ -1,11 +1,11 @@
 // Adapted from deepseek-ai/dsh-superagent-prototype@8c32a9d (MIT).
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { GITHUB_AUTHOR_ASSOCIATIONS, type GithubAuthorAssociation, type InboxEventInput } from '../contracts.ts'
+import type { InboxEventInput } from '../contracts.ts'
+import { normalizeGithubThread } from '../github-thread.ts'
 import { normalizeGithubRepo } from '../settings.ts'
 
-export const GITHUB_TITLE_MAX = 200
-export const GITHUB_SUMMARY_MAX = 500
+export { GITHUB_SUMMARY_MAX, clipText } from '../github-thread.ts'
 
 export const UserSchema = z.object({
   login: z.string().min(1),
@@ -52,20 +52,6 @@ export function sameName(left: string | undefined, right: string | undefined): b
   return left.trim().toLowerCase() === right.trim().toLowerCase()
 }
 
-
-export function githubAuthorAssociation(value: string | null | undefined): GithubAuthorAssociation | undefined {
-  const upper = value?.trim().toUpperCase()
-  return GITHUB_AUTHOR_ASSOCIATIONS.includes(upper as GithubAuthorAssociation) ? upper as GithubAuthorAssociation : undefined
-}
-
-export function flattenText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim()
-}
-
-export function clipText(text: string, max: number): string {
-  const flat = flattenText(text)
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`
-}
 
 export function isHumanLogin(user: Pick<GhUser, 'login' | 'type'> | undefined): boolean {
   if (!user?.login) return false
@@ -173,18 +159,16 @@ export function buildIssueInboxInput(params: {
 }): InboxEventInput {
   const repo = normalizeGithubRepo(params.repo)
   const at = timestampMs(params.issue.updated_at ?? params.issue.created_at, params.now)
-  const body = params.action === 'opened' ? (params.issue.body ?? '') : ''
   return {
+    ...normalizeGithubThread({
+      kind: 'issue', action: params.action, repo, number: params.issue.number, title: params.issue.title,
+      body: params.issue.body, url: params.issue.html_url,
+      actor: params.action === 'closed' ? undefined : params.issue.user.login,
+      association: params.action === 'closed' ? undefined : params.issue.author_association,
+    }),
     source: 'github',
     sourceId: params.sourceId,
     deliveryId: issueTriggerId(repo, params.issue.number, params.action),
-    type: `issues.${params.action}`,
-    subject: `${repo}#${params.issue.number}`,
-    title: clipText(params.issue.title || `issue ${params.action}`, GITHUB_TITLE_MAX),
-    ...(params.action === 'closed' ? {} : { actor: params.issue.user.login }),
-    ...(params.action !== 'closed' && githubAuthorAssociation(params.issue.author_association) ? { actorRole: githubAuthorAssociation(params.issue.author_association) } : {}),
-    ...(params.issue.html_url ? { url: params.issue.html_url } : {}),
-    summary: clipText(body, GITHUB_SUMMARY_MAX),
     receivedAt: at,
     originSource: 'github-poll',
   }
@@ -205,35 +189,22 @@ export function buildCommentInboxInput(params: {
   const text = commentText(params.comment, params.kind)
   if (!text) return undefined
   const at = timestampMs(params.comment.submitted_at ?? params.comment.updated_at ?? params.comment.created_at, params.now)
-  const state = (params.comment.state ?? 'commented').trim().toLowerCase()
-  const type = params.kind === 'review'
-    ? `pull_request_review.${state}`
+  const event = params.kind === 'review'
+    ? { kind: params.kind, state: params.comment.state ?? 'commented' }
     : params.kind === 'inline'
-      ? 'pull_request_review_comment.created'
-      : 'issue_comment.created'
-  const line = params.comment.line ?? params.comment.original_line ?? undefined
-  const summaryRaw = params.kind === 'inline' && params.comment.path
-    ? `${params.comment.path}${line != null ? `:${line}` : ''} — ${params.comment.body ?? ''}`
-    : params.kind === 'review'
-      ? `state ${state}${params.comment.body ? ` — ${params.comment.body}` : ''}`
-      : params.comment.body ?? text
+      ? { kind: params.kind, path: params.comment.path, line: params.comment.line ?? params.comment.original_line }
+      : { kind: params.kind, fallbackTitle: 'comment' }
   return {
+    ...normalizeGithubThread({
+      ...event, repo, number: params.number, title: params.title,
+      body: params.kind === 'conversation' ? params.comment.body ?? text : params.comment.body,
+      actor: params.comment.user.login, association: params.comment.author_association, url: params.comment.html_url,
+      headRef: params.headRef || undefined, headRepo: params.headRepo,
+    }),
     source: 'github',
     sourceId: params.sourceId,
     deliveryId: commentTriggerId(params.comment, params.number),
-    type,
-    subject: `${repo}#${params.number}`,
-    title: clipText(
-      params.title || (params.kind === 'review' ? `review ${state}` : params.kind === 'inline' ? 'review comment' : 'comment'),
-      GITHUB_TITLE_MAX,
-    ),
-    actor: params.comment.user.login,
-    ...(githubAuthorAssociation(params.comment.author_association) ? { actorRole: githubAuthorAssociation(params.comment.author_association) } : {}),
-    ...(params.comment.html_url ? { url: params.comment.html_url } : {}),
-    summary: clipText(summaryRaw, GITHUB_SUMMARY_MAX),
     receivedAt: at,
-    ...(params.headRef ? { headRef: params.headRef } : {}),
-    ...(params.headRepo ? { headRepo: params.headRepo.toLowerCase() } : {}),
     originSource: 'github-poll',
   }
 }

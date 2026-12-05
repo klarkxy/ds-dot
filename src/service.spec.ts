@@ -6803,6 +6803,26 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('refuses dispatch to an explicit symlink placeholder in a subdirectory task', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-subdir-placeholder-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const sub = join(repo, 'sub')
+      mkdirSync(sub)
+      writeFileSync(join(sub, 'alias.ts'), '../a.ts')
+      await runGit(['config', 'core.symlinks', 'false'], repo)
+      const blob = await runGit(['hash-object', '-w', 'sub/alias.ts'], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `120000,${blob},sub/alias.ts`], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit', dir: sub, isolation: 'none',
+      })) as { id: string }
+      await expect(h.service.manageTask({
+        action: 'dispatch', task_id: id, instruction: 'edit', access: 'write',
+        paths: [{ path: 'alias.ts', type: 'file' }],
+      })).rejects.toThrow(/scope the link's parent directory instead/)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.each(['placeholder', 'file-replacement', 'absent-gitlink', ...(process.platform === 'win32' ? [] : ['native', 'ignored-native', 'legacy-native'])])('checks %s from a directory-scoped writer after an earlier file-scoped run', async kind => {
     const { repo, home, cleanup } = makeSpecRepo('dot-directory-scope-later-change')
     const h = setup(undefined, undefined, home, { git: runGit })

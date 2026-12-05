@@ -913,25 +913,27 @@ function snapshotGitIndex(root: Buffer, index: Buffer, symlinks: boolean, platfo
   return { root: root.toString().replace(/\r?\n$/, ''), gitlinks, placeholders, conflicts }
 }
 
-function readSnapshotGitIndex(root: string, platform: NodeJS.Platform): SnapshotGitIndex | undefined {
+function readSnapshotGitIndex(root: string, platform: NodeJS.Platform, fullName = false): SnapshotGitIndex | undefined {
   try {
     const git = (...args: string[]) => execFileSync('git', args, { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] })
     const top = git('rev-parse', '--show-toplevel')
     let symlinks = true
     try { symlinks = git('config', '--bool', 'core.symlinks').toString().trim() !== 'false' } catch { /* unset */ }
-    return snapshotGitIndex(top, git('ls-files', '--stage', '-z'), symlinks, platform)
+    return snapshotGitIndex(top, git('ls-files', '--stage', '-z', ...(fullName ? ['--full-name'] : [])), symlinks, platform)
   } catch { return undefined }
 }
 
-export function snapshotRepoPrefix(root: string): string | undefined {
+function snapshotRepoPrefix(root: string): string | undefined {
   try {
     return execFileSync('git', ['rev-parse', '--show-prefix'], { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\r?\n$/, '')
   } catch { return undefined }
 }
 
 export function isSnapshotSymlinkPlaceholder(root: string, target: string): boolean {
-  const index = readSnapshotGitIndex(root, process.platform)
-  return index?.placeholders.has(foldRel(relativePath(index.root, target))) ?? false
+  const prefix = snapshotRepoPrefix(root)
+  if (prefix === undefined) return false
+  const rel = relativePath(physicalPath(root), target)
+  return readSnapshotGitIndex(root, process.platform, true)?.placeholders.has(foldRel(prefix + rel)) ?? false
 }
 
 export function snapshotGitlinkPaths(root: string): ReadonlySet<string> {
@@ -1203,7 +1205,7 @@ export function legacyBaselineSymlink(manifest: SnapshotManifest, scope: WriteSc
       if (row.startsWith('120000 blob ')) modes.add(foldRel(row.slice(row.indexOf('\t') + 1)))
     }
   }
-  return files.find(entry => modes.has(key(entry.path)) || index?.placeholders.has(key(entry.path)))?.path
+  return files.find(entry => modes.has(key(entry.path)) || index?.placeholders.has(foldRel(entry.path)))?.path
 }
 
 export function readSnapshotRegular(root: string, rel: string): Buffer | undefined {

@@ -5092,7 +5092,8 @@ export class DotService {
         for (const item of manifest.exclusions ?? []) {
           const rel = rebase(item.path)
           if (rel === undefined) continue
-          if (item.reason === 'ignored file') baselineIgnoredFiles.add(foldRel(rel))
+          if (isLinkReason(item.reason)) baselineSaved.push(rel)
+          else if (item.reason === 'ignored file') baselineIgnoredFiles.add(foldRel(rel))
           else if (item.reason === 'ignored directory') baselineIgnoredDirs.add(foldRel(rel))
         }
       } catch { /* writerPrior below reports the missing or incomplete baseline */ }

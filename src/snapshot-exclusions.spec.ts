@@ -109,7 +109,7 @@ it.skipIf(!gitAvailable)('detects an omitted legacy gitlink through a checkout a
   }
 })
 
-it.skipIf(!gitAvailable)('reconfirms legacy snapshot leaves against the same workspace', async () => {
+it.skipIf(!gitAvailable)('reconfirms snapshot leaves against the same workspace through a workspace alias', async () => {
   const root = initGitRepo()
   const home = tmp('dot-excl-reconfirm-')
   const workspaceAlias = join(home, 'workspace')
@@ -125,8 +125,11 @@ it.skipIf(!gitAvailable)('reconfirms legacy snapshot leaves against the same wor
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Track leaves')
     mkdirSync(join(root, 'module'))
     symlinkSync(root, workspaceAlias, process.platform === 'win32' ? 'junction' : 'dir')
-    const manifest = await saveStreamingSnapshot(join(home, 'artifacts', 'base-1'), [{ path: 'module', body: Buffer.from(head), node: 'gitlink' }], undefined, {
-      root: workspaceAlias, exclusions: [{ path: 'alias', reason: 'symlink:target' }],
+    const manifest = await saveStreamingSnapshot(join(home, 'artifacts', 'base-1'), [
+      { path: 'module', body: Buffer.from(head), node: 'gitlink' },
+      { path: 'alias', body: Buffer.from('target'), node: 'symlink' },
+    ], undefined, {
+      root: workspaceAlias,
     }, true)
     const run = { cwd: root, workspaceRoot: root, writeScope: { kind: 'workspace-exclusive' as const } }
     expect(baselineCaptures(run, manifest)).toEqual({ ok: true })

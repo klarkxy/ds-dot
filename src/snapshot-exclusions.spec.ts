@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
   baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync, snapshotScopeTarget,
-  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES, unchangedLegacyGitlink,
+  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES, omittedBaselineGitlink,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
 import { DotService } from './service.ts'
@@ -87,7 +87,7 @@ function initGitRepo(): string {
   return root
 }
 
-it.skipIf(!gitAvailable)('verifies an omitted legacy gitlink through a checkout alias', async () => {
+it.skipIf(!gitAvailable)('detects an omitted legacy gitlink through a checkout alias', async () => {
   const root = initGitRepo()
   const home = tmp('dot-legacy-gitlink-alias-')
   const alias = join(home, 'alias')
@@ -102,7 +102,7 @@ it.skipIf(!gitAvailable)('verifies an omitted legacy gitlink through a checkout 
     symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir')
     const manifest = await saveStreamingSnapshot(artifact, [], undefined, { root: alias }, true)
     expect(manifest.gitBaseline).toBeDefined()
-    expect(unchangedLegacyGitlink(manifest, alias, 'module')).toBe(true)
+    expect(omittedBaselineGitlink(manifest, { kind: 'workspace-exclusive' }, alias)).toBe('module')
   } finally {
     rmSync(home, { recursive: true, force: true })
     rmSync(root, { recursive: true, force: true })
@@ -125,7 +125,7 @@ it.skipIf(!gitAvailable)('reconfirms legacy snapshot leaves against the same wor
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Track leaves')
     mkdirSync(join(root, 'module'))
     symlinkSync(root, workspaceAlias, process.platform === 'win32' ? 'junction' : 'dir')
-    const manifest = await saveStreamingSnapshot(join(home, 'artifacts', 'base-1'), [], undefined, {
+    const manifest = await saveStreamingSnapshot(join(home, 'artifacts', 'base-1'), [{ path: 'module', body: Buffer.from(head), node: 'gitlink' }], undefined, {
       root: workspaceAlias, exclusions: [{ path: 'alias', reason: 'symlink:target' }],
     }, true)
     const run = { cwd: root, workspaceRoot: root, writeScope: { kind: 'workspace-exclusive' as const } }

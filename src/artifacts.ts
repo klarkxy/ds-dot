@@ -638,7 +638,6 @@ export function baselineCaptures(run: { readonly cwd: string; readonly workspace
       if (manifest.deleted.some(item => sameRel(item, rel, platform))) return { ok: false, reason: `deleted path still exists: ${rel}` }
       const saved = manifest.saved.find(item => sameRel(item.path, rel, platform))
       const node = live.nodes?.get(rel)
-      if (!saved && platform === process.platform && node?.node === 'gitlink' && unchangedLegacyGitlink(manifest, liveRoot, rel)) continue
       if (!saved) return { ok: false, reason: `omitted ${rel}` }
       if (node?.node !== saved.node) return { ok: false, reason: `content mismatch ${rel}` }
       const body = node?.body ?? readSnapshotRegular(liveRoot, rel)
@@ -1028,45 +1027,30 @@ export function readSnapshotNode(root: string, rel: string, node: SnapshotNode):
   return actual && 'node' in actual && actual.node === node ? actual.body : undefined
 }
 
-export function unchangedLegacyGitlink(manifest: SnapshotManifest, root: string, rel: string): boolean {
+export function omittedBaselineGitlink(manifest: SnapshotManifest, scope: WriteScope, scopeRoot: string): string | undefined {
   const baseline = manifest.gitBaseline
-  if (!baseline) return false
-  const target = join(root, ...rel.split('/'))
-  const index = readSnapshotGitIndex(root, process.platform)
-  const oid = index?.gitlinks.get(foldRel(rel))
-  if (!index || !oid || !scopeParentClear(root, target, index, process.platform)) return false
-  const stat = lstatSync(target, { throwIfNoEntry: false })
-  if (stat) {
-    if (!stat.isDirectory() || linkAt(target)) return false
-    if (existsSync(join(target, '.git'))) {
-      if (gitlinkBody(target, oid)?.toString() !== oid) return false
-    } else if (readdirSync(target).length !== 0) return false
+  if (!baseline || !manifest.root) return undefined
+  const root = physicalPath(manifest.root)
+  const scopes = scope.kind === 'workspace-exclusive'
+    ? [root] : scope.paths.map(item => snapshotScopeTarget(scopeRoot, item.path, process.platform, root))
+  const git = (...args: string[]) => execFileSync('git', args, { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString()
+  const prefix = git('rev-parse', '--show-prefix').replace(/\r?\n$/, '')
+  const recorded = new Set([...manifest.saved.map(file => file.path), ...manifest.deleted].map(rel => foldRel(rel)))
+  const active = activeSnapshotFilter(snapshotFilter({ ignored: manifest.gitIgnored, protected: manifest.gitProtected, openDirs: manifest.gitOpenDirs }), process.platform)
+  const tree = git(...gitObjectArgs(baseline.commonDir), 'ls-tree', '-r', '-z', '--full-tree', baseline.head)
+  for (const row of tree.split('\0')) {
+    if (!row.startsWith('160000 commit ')) continue
+    const name = row.slice(row.indexOf('\t') + 1)
+    if (!foldRel(name).startsWith(foldRel(prefix))) continue
+    const rel = name.slice(prefix.length)
+    if (recorded.has(foldRel(rel)) || ignoreCovered(manifest.exclusions ?? [], rel)) continue
+    const target = join(root, ...rel.split('/'))
+    if (!scopes.some(scope => isSameOrChildPath(scope, target) || isSameOrChildPath(target, scope))) continue
+    if (!active.protectedExact.has(foldRel(rel)) && (ignoredCovers(active, rel, process.platform)
+      || defaultIgnoreCover(rel, process.platform, 'directory') || ignoredFileName(basename(rel)))) continue
+    return rel
   }
-  const physicalIndexRoot = unwrap(realpathSync.native(index.root))
-  const physicalTarget = stat ? unwrap(realpathSync.native(target))
-    : join(unwrap(realpathSync.native(root)), rel)
-  if (!pathIsInside(physicalIndexRoot, physicalTarget, process.platform)) return false
-  const indexPath = relativePath(physicalIndexRoot, physicalTarget)
-  if (!stat) {
-    const flags = execFileSync('git', ['--literal-pathspecs', 'ls-files', '-t', '-z', '--', indexPath],
-      { ...gitOptions, cwd: index.root, stdio: ['ignore', 'pipe', 'ignore'] }).toString()
-    if (foldRel(flags) !== foldRel(`S ${indexPath}\0`)) return false
-  }
-  const baselineRoot = physicalPath(manifest.root)
-  const fromBaseline = relativePath(baselineRoot, physicalTarget)
-  if (!pathIsInside(baselineRoot, physicalTarget, process.platform) || manifest.saved.some(file => foldRel(file.path) === foldRel(fromBaseline))
-    || manifest.deleted.some(file => foldRel(file) === foldRel(fromBaseline))) return false
-  const commonDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { ...gitOptions, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\r?\n$/, '')
-  if (canonicalPath(realpathSync.native(commonDir)) !== canonicalPath(realpathSync.native(baseline.commonDir))) return false
-  const gitPath = foldRel(indexPath)
-  if (baseline.status.split('\0').some(record => foldRel(record.slice(3)) === gitPath)) return false
-  const tree = execFileSync('git', [...gitObjectArgs(baseline.commonDir), 'ls-tree', '-r', '-z', '--full-tree', baseline.head],
-    { ...gitOptions, stdio: ['ignore', 'pipe', 'ignore'] })
-  const rows = tree.toString().split('\0').filter(record => {
-    const tab = record.indexOf('\t')
-    return tab >= 0 && foldRel(record.slice(tab + 1)) === gitPath
-  })
-  return rows.length === 1 && rows[0]!.startsWith(`160000 commit ${oid}\t`)
+  return undefined
 }
 
 export function readSnapshotRegular(root: string, rel: string): Buffer | undefined {

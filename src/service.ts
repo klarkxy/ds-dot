@@ -14,8 +14,8 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCommand, taskPushRemote, type TaskMerge } from './approval-risk.ts'
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
-import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopePathMatcher, insideLegacyGitlink, unchangedLegacyGitlinkPaths, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotScopeTarget, baselineCaptures, unchangedLegacyGitlink, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
+import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopePathMatcher, type DeliverySubject, type SubjectLook } from './acceptance.ts'
+import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, isSnapshotSymlinkPlaceholder, isUnmergedLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, readSnapshotFile, readSnapshotNode, readSnapshotRegular, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotScopeTarget, baselineCaptures, omittedBaselineGitlink, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile, type SnapshotNode } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -5057,6 +5057,14 @@ export class DotService {
     if (!change) throw new DotError('dot/invalid', `unknown change ${changeId}`)
     const root = existsSync(change.cwd) ? physicalPath(change.cwd) : change.cwd
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
+    const look = this.subjectLook()
+    for (const run of runs) {
+      if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
+      for (const ref of run.baselineRefs) {
+        const gap = look.baselineGitlinkGap?.(ref, run)
+        if (gap) throw new DotError('dot/invalid', gap)
+      }
+    }
     const writeScope = deliveryScope(runs)
     const scopes = writeScope.kind === 'workspace-exclusive' ? [{ path: root, type: 'directory' as const }] : writeScope.paths
     const scopeRoot = change.cwd
@@ -5108,9 +5116,7 @@ export class DotService {
     } catch (error) {
       throw new DotError('dot/invalid', error instanceof Error ? error.message : 'delivery scope could not be read')
     }
-    const look = this.subjectLook()
-    const legacyGitlinks = unchangedLegacyGitlinkPaths([...files.values()].filter(file => 'node' in file && file.node === 'gitlink').map(file => file.path), runs, root, look)
-    const captured = { files: [...files.values()].filter(file => !legacyGitlinks.has(foldRel(file.path))), exclusions: [...exclusions.values()], empty: files.size === legacyGitlinks.size }
+    const captured = { files: [...files.values()], exclusions: [...exclusions.values()], empty: files.size === 0 }
     let outOfScopePaths: string[] = []
     try {
       const outside = await scanScopeAsync(root, root, 'directory', process.platform, filter)
@@ -5131,7 +5137,7 @@ export class DotService {
     const deliveredSymlinks = new Set(captured.files.filter(file => 'node' in file && file.node === 'symlink').map(file => foldRel(file.path)))
     const prior = writerPrior(change.baselineRefs, runs, look.read, root, process.platform, deliveredSymlinks)
     if (prior.missing) throw new DotError('dot/invalid', `baseline ${prior.missing} is missing or incomplete`)
-    const before = new Map(prior.files.filter(file => scoped(file.path) && !insideLegacyGitlink(legacyGitlinks, file.path)).map(file => [foldRel(file.path), file]))
+    const before = new Map(prior.files.filter(file => scoped(file.path)).map(file => [foldRel(file.path), file]))
     const deleted = [...before.values()]
       .filter(entry => !captured.files.some(file => foldRel(file.path) === foldRel(entry.path)))
       .filter(entry => !ignoreCovered(captured.exclusions, entry.path) && !captured.exclusions.some(item => isLinkReason(item.reason) && foldRel(item.path) === foldRel(entry.path)))
@@ -5419,9 +5425,13 @@ export class DotService {
       boundaries: (workspaceRoot, scope, filter) => {
         try { return [...scan(workspaceRoot, scope, filter).exclusions] } catch { return undefined }
       },
-      unchangedLegacyGitlink: (baseline, workspaceRoot, path) => {
-        if (!artifactName(baseline.artifactRef) || artifactName(baseline.artifactRef) !== baseline.artifactRef) return false
-        try { return unchangedLegacyGitlink(readManifest(join(root, baseline.artifactRef)), workspaceRoot, path) } catch { return false }
+      baselineGitlinkGap: (ref, run) => {
+        if (artifactName(ref.artifactRef) !== ref.artifactRef) return `baseline ${ref.artifactRef} is not a single relative id`
+        try {
+          const manifest = readManifest(join(root, ref.artifactRef))
+          const omitted = omittedBaselineGitlink(manifest, run.writeScope, ref.workspaceRoot)
+          if (omitted) return `baseline ${ref.artifactRef} omitted gitlink ${omitted}; re-run from a fresh baseline`
+        } catch { return `baseline ${ref.artifactRef} is missing or incomplete` }
       },
       body: (workspaceRoot, path, node) => {
         try {
@@ -6358,7 +6368,6 @@ export class DotService {
       throw new DotError('dot/invalid', `these paths are a write scope, so access must be "write", not "${input.access ?? 'read'}". Example: access "write", paths ${WRITE_PATHS_EXAMPLE}. The run was not started.`)
     }
     let scope = selected ? selected.writeScope : plannedScope(role, input.access, paths, change.cwd)
-    if (role !== 'review') this.checkWriteScopeLinks(change.cwd, scope)
     // Changes older than the self-checkout guard can still name dot's live
     // checkout; their write runs stop here, before any reservation is taken.
     if (role !== 'review' && this.selfRunBlocked(change, selected, scope)) {
@@ -6366,6 +6375,7 @@ export class DotService {
         ? `${change.id} targets dot's own live checkout in its write scope, so no write run starts on it.`
         : `${change.id} targets dot's own live checkout without isolation, so no write run starts on it. Create a new task for this work; it runs in a git worktree.`)
     }
+    if (role !== 'review') this.checkWriteScopeLinks(change.cwd, scope)
     let report = await this.scopeReport(change.cwd, change.id, selected ? occupantOf(selected) : plannedOccupant(change.cwd, scope, this.rootHint(change.cwd)))
     let isolationNote = ''
     if (role !== 'review' && scopeWrites(scope) && report.humanRunning && !change.isolation) {

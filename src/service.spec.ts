@@ -6440,8 +6440,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each(['native', 'placeholder'])('refuses explicit %s symlink write scopes at dispatch', async (kind, { skip }) => {
-    if (kind === 'native' && process.platform === 'win32') return skip()
+  it.each(process.platform === 'win32' ? ['placeholder'] : ['native', 'placeholder'])('refuses explicit %s symlink write scopes at dispatch', async kind => {
     const { repo, home, cleanup } = makeSpecRepo('dot-scoped-symlink-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6739,7 +6738,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it('does not report legacy submodule checkout files as deleted when the gitlink is unchanged', async () => {
+  it('requires a fresh baseline when a legacy snapshot saved checkout files but omitted the gitlink', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-module-children-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6751,7 +6750,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const { id } = JSON.parse(await h.service.manageTask({
         action: 'create', title: 'Upgrade', goal: 'edit the file', dir: repo, isolation: 'none', human_review: true,
       })) as { id: string }
-      await finishIsolated(h, id, cwd => {
+      await expect(finishIsolated(h, id, cwd => {
         const run = h.store.work.listRuns().find(item => item.changeId === id)!
         const artifact = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
         const manifest = readSnapshot(artifact).manifest
@@ -6762,14 +6761,11 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
           ...manifest, saved: [...manifest.saved.filter(file => file.path !== 'module'), { ...before, path: 'module/a.ts' }],
         }))
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
-      })
-      const change = h.store.work.change(id)!
-      const verification = h.store.work.verification(change.closeout!.verificationId)
-      expect(verification?.subject?.changes.map(item => item.path)).toEqual(['a.ts'])
+      })).rejects.toThrow(/re-run from a fresh baseline/)
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.each(['present', 'removed', 'sparse'])('checks a pending legacy delivery that omitted an uninitialized gitlink (directory: %s)', async state => {
+  it.each(['present', 'removed', 'sparse'])('refuses a pending legacy delivery that omitted a gitlink (directory: %s)', async state => {
     const { repo, home, cleanup } = makeSpecRepo('dot-legacy-pending-gitlink-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6792,17 +6788,18 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       const capture = h.service.captureWorkSubject.bind(h.service)
       vi.spyOn(h.service, 'captureWorkSubject').mockImplementationOnce(async changeId => {
         const subject = await capture(changeId)
+        omitModule(h.store.work.listRuns().find(run => run.changeId === changeId)!.baselineRefs[0]!.artifactRef)
         omitModule(subject.artifactRef)
-        if (state === 'removed') rmSync(join(repo, 'module'), { recursive: true })
+        if (state === 'removed') {
+          await runGit(['update-index', '--force-remove', '--', 'module'], repo)
+          rmSync(join(repo, 'module'), { recursive: true })
+        }
         return { ...subject, changes: subject.changes.filter(file => file.path !== 'module'), protectedDirty: subject.protectedDirty.filter(path => path !== 'module') }
       })
       const closeout = finishIsolated(h, id, cwd => {
-        const run = h.store.work.listRuns().find(item => item.changeId === id)!
-        omitModule(run.baselineRefs[0]!.artifactRef)
         writeFileSync(join(cwd, 'a.ts'), 'task edit')
       })
-      if (state === 'removed') await expect(closeout).rejects.toThrow('live file module is not in the delivery')
-      else await closeout
+      await expect(closeout).rejects.toThrow(/re-run from a fresh baseline/)
     } finally { await h.service.dispose(); cleanup() }
   })
 

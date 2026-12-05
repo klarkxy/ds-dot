@@ -6544,11 +6544,13 @@ export class DotService {
 
   private checkWriteScopeLinks(root: string, scope: WriteScope, approvedSymlinks?: ReadonlySet<string>): void {
     if (scope.kind !== 'paths') return
+    const targets = approvedSymlinks
+      ? this.deliveryTargets(root, scope.paths, root)
+      : scope.paths.map(item => [item, this.scopeTarget(root, item.path)] as const)
     const dirs = approvedSymlinks?.size
-      ? scope.paths.filter(item => item.type === 'directory').map(item => this.scopeTarget(root, item.path))
+      ? [...targets].filter(([item]) => item.type === 'directory').map(([, target]) => target)
       : []
-    for (const item of scope.paths) {
-      const target = this.scopeTarget(root, item.path)
+    for (const [item, target] of targets) {
       if (item.type === 'file' && approvedSymlinks?.has(foldRel(relativePath(root, target)))
         && dirs.some(dir => dir !== target && isSameOrChildPath(dir, target))) continue
       if (isSnapshotSymlinkPlaceholder(root, target)) {

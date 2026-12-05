@@ -6340,6 +6340,31 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('accepts a deleted placeholder still indexed under an earlier file scope', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-approved-deleted-placeholder-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      await runGit(['config', 'core.symlinks', 'false'], repo)
+      mkdirSync(join(repo, 'src'))
+      writeFileSync(join(repo, 'src', 'alias.ts'), '../a.ts')
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      const first = await h.service.manageTask({
+        action: 'dispatch', task_id: id, instruction: 'edit', access: 'write',
+        paths: [{ path: 'src/alias.ts', type: 'file' }],
+      })
+      await h.service.manageTask({ action: 'finish', task_id: id, run_id: /started (run-\d+)/.exec(first)![1]! })
+      const blob = await runGit(['hash-object', '-w', 'src/alias.ts'], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `120000,${blob},src/alias.ts`], repo)
+      await finishIsolated(h, id, cwd => rmSync(join(cwd, 'src', 'alias.ts')), JSON.stringify([{ path: 'src', type: 'directory' }]))
+      const verified = h.store.work.verification(h.store.work.change(id)!.closeout!.verificationId)!
+      const manifest = readSnapshot(join(home, 'artifacts', verified.subject!.artifactRef)).manifest
+      expect(manifest.deleted).toContain('src/alias.ts')
+      expect(await runGit(['ls-files', '--stage', 'src/alias.ts'], repo)).toMatch(/^120000 /)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('surfaces index repair guidance when accepting an approved workspace-exclusive delivery', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-approved-index-')
     const h = setup(undefined, undefined, home, { git: runGit })

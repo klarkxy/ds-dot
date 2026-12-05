@@ -22,7 +22,7 @@ import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReserv
 import { detectWorkspaceRoot } from './git-root.ts'
 import { dshHomeDir } from './dsh-home.ts'
 import { expandHome } from './read-guard.ts'
-import { commitDelivery, committedDeliveryPaths, createTaskWorktree, deliveryRef, listTaskWorktrees, mergeInto, removeCleanDeliveryWorktree, removeTaskWorktree, runGit, sanitizeRemoteDisplay, taskWorktreeRoot, type GitRunner, type TaskWorktree } from './git-worktree.ts'
+import { commitDelivery, committedDeliveryPaths, createTaskWorktree, deliveryRef, listTaskWorktrees, mergeInto, removeCleanDeliveryWorktree, removeSettledTaskWorktree, removeTaskWorktree, runGit, sanitizeRemoteDisplay, taskWorktreeRoot, type GitRunner, type TaskWorktree } from './git-worktree.ts'
 import { clearSelfUpgradeJournal, defaultSelfBuild, insideOrEqual, libHashOf, realpathOrResolve, restoreSelfUpgradeLib, writeSelfUpgradeJournal, type SelfBackup, type SelfInstall, type SelfUpgradeMarker } from './self-root.ts'
 import {
   WRITE_PATHS_EXAMPLE, artifactName, constraintList, jsonArray,
@@ -1968,6 +1968,8 @@ export class DotService {
     }
   }
 
+  private startedWorktreeCleanup = false
+
   /**
    * Let reminders come due. Called once dot's preset is registered: a reminder
    * that fires earlier could not reopen dot's session and would take it for lost.
@@ -1979,6 +1981,45 @@ export class DotService {
     this.startSettlingRetries()
     void this.resolveSelfUpgrade().catch(error => this.options.log?.(`dsh-dot: self-upgrade marker check failed: ${messageOf(error)}`))
     void this.reconcile().catch(error => this.options.log?.(`dsh-dot: reconciliation failed: ${messageOf(error)}`))
+    if (!this.startedWorktreeCleanup) {
+      this.startedWorktreeCleanup = true
+      void this.track(() => this.cleanStartupWorktrees()).catch(error => this.options.log?.(`dsh-dot: startup worktree cleanup failed: ${messageOf(error)}`))
+    }
+  }
+
+  private async cleanStartupWorktrees(): Promise<void> {
+    const book = this.store.work
+    const git: GitRunner = (args, cwd, opts) => this.git()(args, cwd, { ...opts, timeoutMs: 5000 })
+    for (const change of book.listChanges()) {
+      if (this.closing || this.resetting || book.recoveryError) return
+      const isolation = change.isolation
+      if (!isolation) continue
+      const mergedInto = isolation.state === 'merged' && change.closeout ? isolation.mergedInto : undefined
+      const cancelled = isolation.state === 'active' && change.control === 'cancelled' && !change.closeout && !isolation.commitSha
+      const commitSha = mergedInto ? isolation.commitSha : cancelled ? isolation.baseSha : undefined
+      if (!commitSha) continue
+      const canRemove = () => {
+        if (this.closing || this.resetting || book.recoveryError) return false
+        const current = book.change(change.id)
+        const currentIsolation = current?.isolation
+        if (!current || !currentIsolation || current.control !== change.control || current.closeout?.at !== change.closeout?.at ||
+          currentIsolation.state !== isolation.state || currentIsolation.branch !== isolation.branch || currentIsolation.worktree !== isolation.worktree ||
+          currentIsolation.repoRoot !== isolation.repoRoot || currentIsolation.baseSha !== isolation.baseSha ||
+          currentIsolation.commitSha !== isolation.commitSha || currentIsolation.mergedInto !== isolation.mergedInto) return false
+        const runs = book.listRuns()
+        const own = runs.filter(run => run.changeId === change.id)
+        if (!changeIsTerminal(change, own) || own.some(run => run.closeReason === 'force-released' || this.host.isRunning(run.sessionId ?? run.requestedSessionId))) return false
+        if (runs.some(run => !runIsTerminal(run) && isSameOrChildPath(isolation.worktree, run.cwd))) return false
+        return !book.listChanges().some(other => other.id !== change.id && (
+          (other.isolation && canonicalPath(other.isolation.worktree) === canonicalPath(isolation.worktree))
+          || (isSameOrChildPath(isolation.worktree, other.cwd) && !changeIsTerminal(other, runs.filter(run => run.changeId === other.id)))
+        ))
+      }
+      if (!canRemove()) continue
+      await removeSettledTaskWorktree({
+        homeDir: this.options.homeDir, ...isolation, commitSha, mergedInto,
+      }, git, canRemove)
+    }
   }
 
   /**

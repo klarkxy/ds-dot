@@ -6154,6 +6154,57 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await restarted?.service.dispose(); await original.service.dispose(); cleanup() }
   })
 
+  it('only removes clean, owned and settled startup worktrees', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-iso-startup-preserve-')
+    const { domain } = memoryDomain({})
+    const original = setup(undefined, undefined, home, {
+      store: new DotStore(domain),
+      git: (args, cwd, opts) => args[0] === 'worktree' && args[1] === 'remove'
+        ? Promise.reject(new Error('interrupted before cleanup'))
+        : runGit(args, cwd, opts),
+    })
+    let restarted: ReturnType<typeof setup> | undefined
+    try {
+      const create = async (title: string) => {
+        const { id } = JSON.parse(await original.service.manageTask({
+          action: 'create', title, goal: 'land', dir: repo, isolation: 'worktree', human_review: true,
+        })) as { id: string }
+        return { id, ...original.store.work.change(id)!.isolation! }
+      }
+      const dirty = await create('Dirty cancellation')
+      writeFileSync(join(dirty.worktree, 'untracked.ts'), 'keep')
+      const committed = await create('Unintegrated cancellation')
+      await runGit(['commit', '--allow-empty', '-m', 'Do not remove unintegrated commit'], committed.worktree)
+      const flagged = await create('Index-hidden cancellation')
+      await runGit(['update-index', '--assume-unchanged', 'a.ts'], flagged.worktree)
+      writeFileSync(join(flagged.worktree, 'a.ts'), 'keep')
+      const ambiguous = await create('Different branch')
+      await runGit(['switch', '-c', 'not-dot-owned'], ambiguous.worktree)
+      for (const task of [dirty, committed, flagged, ambiguous]) {
+        expect(await original.store.work.prepareCancel(task.id)).toMatchObject({ ok: true })
+      }
+      const pending = await create('Accepted, not integrated')
+      await finishIsolated(original, pending.id, cwd => writeFileSync(join(cwd, 'pending.ts'), 'keep'))
+      const merged = await create('Merged, cleanup interrupted')
+      await finishIsolated(original, merged.id, cwd => writeFileSync(join(cwd, 'merged.ts'), 'landed'))
+      expect(await original.service.integrateWork(merged.id, 'merge')).toMatchObject({ ok: true })
+      expect(existsSync(merged.worktree)).toBe(true)
+      const unmanaged = join(home, 'worktrees', 'abc123')
+      await runGit(['worktree', 'add', '-b', 'dot/task-abc123', unmanaged], repo)
+      await original.service.dispose()
+
+      restarted = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
+      restarted.service.startReminders()
+      await vi.waitFor(() => expect(existsSync(merged.worktree)).toBe(false))
+      for (const worktree of [dirty.worktree, committed.worktree, flagged.worktree, ambiguous.worktree, pending.worktree, unmanaged]) {
+        expect(existsSync(worktree)).toBe(true)
+      }
+      expect(readFileSync(join(flagged.worktree, 'a.ts'), 'utf-8')).toBe('keep')
+      expect(readFileSync(join(repo, 'merged.ts'), 'utf-8')).toBe('landed')
+      expect(await runGit(['rev-parse', '--verify', merged.branch], repo)).toBe(restarted.store.work.change(merged.id)?.isolation?.commitSha)
+    } finally { await restarted?.service.dispose(); await original.service.dispose(); cleanup() }
+  })
+
   it('captures relative write paths under the isolated task subdirectory, not the worktree root', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-human-subdir-')
     const h = setup(undefined, undefined, home, { git: runGit })

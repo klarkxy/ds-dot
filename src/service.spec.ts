@@ -6191,7 +6191,7 @@ function makeSpecRepo(prefix: string): { repo: string; home: string; cleanup: ()
 }
 
 /** Drive an isolated change through a writer run and an accepted closeout. */
-async function finishIsolated(h: ReturnType<typeof setup>, changeId: string, write: (cwd: string) => void, paths?: string): Promise<string> {
+async function finishIsolated(h: ReturnType<typeof setup>, changeId: string, write: (cwd: string) => void, paths?: string, beforeAccept?: (cwd: string) => void): Promise<string> {
   const cwd = h.store.work.change(changeId)!.cwd
   const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: changeId, instruction: 'edit', access: 'write', ...(paths !== undefined ? { paths } : {}) })
   const runId = /(?:started|reserved) (run-\d+)/.exec(dispatched)![1]!
@@ -6204,6 +6204,7 @@ async function finishIsolated(h: ReturnType<typeof setup>, changeId: string, wri
   })
   const pendingId = /pending (\S+)/.exec(asked)![1]!
   await h.service.answerWorkReview(pendingId, true)
+  beforeAccept?.(cwd)
   // The human answer approves the closeout; it lands when the call is retried.
   const args = { action: 'closeout', task_id: changeId, expected_input_ref: current.currentInputRef, expected_input_revision: current.currentRevision,
     checks: [{ requirementRef: 'goal', applicability: 'applicable', verdict: 'pass', evidenceRefs: [`run:${runId}`], note: 'the edit is present' }] }
@@ -6245,6 +6246,39 @@ it.each([false, true])('checks writer dispatch without Git on PATH (ancestor .gi
 })
 
 describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_000 }, () => {
+  it.skipIf(process.platform === 'win32')('guides rescoping when an approved file scope becomes a symlink', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-approved-link-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      await expect(finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'a.ts'), 'edited'),
+        JSON.stringify([{ path: 'a.ts', type: 'file' }]), cwd => {
+          rmSync(join(cwd, 'a.ts'))
+          writeFileSync(join(cwd, 'target.ts'), 'target')
+          symlinkSync('target.ts', join(cwd, 'a.ts'))
+        })).rejects.toThrow(/scope the link's parent directory instead/)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
+  it('surfaces index repair guidance when accepting an approved workspace-exclusive delivery', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-approved-index-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      const reserved = await h.service.reserveWorkRun({ changeId: id, root: { workspaceRoot: repo }, writeScope: { kind: 'workspace-exclusive' } })
+      if (!reserved.ok) throw new Error(reserved.message)
+      await expect(finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'a.ts'), 'edited'), undefined, cwd => {
+        const { artifactRef } = h.store.work.run(reserved.run.id)!.baselineRefs[0]!
+        expect(readSnapshot(join(home, 'artifacts', artifactRef)).manifest.recordsGitlinks).toBe(true)
+        writeFileSync(join(cwd, '.git', 'index'), 'corrupt index')
+      })).rejects.toThrow(/cannot read the Git index.*repair the repository/)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('cleans up a settled cancelled worktree left behind across restart', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-iso-startup-')
     const { domain } = memoryDomain({})

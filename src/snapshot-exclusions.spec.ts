@@ -1061,6 +1061,26 @@ describe.skipIf(!gitAvailable)('gitignore snapshot capture', () => {
 })
 
 describe('snapshot capture without git support', () => {
+  it.skipIf(!gitAvailable).each([false, true])('captures with Git tracing enabled (work tree: %s)', async inWorkTree => {
+    const root = inWorkTree ? initGitRepo() : tmp('dot-excl-trace-')
+    try {
+      if (inWorkTree) {
+        const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+        git('config', '--local', 'core.symlinks', 'true')
+        git('config', '--local', '--unset-all', 'core.symlinks')
+      }
+      writeFileSync(join(root, 'keep.txt'), 'keep')
+      vi.stubEnv('GIT_CONFIG_GLOBAL', join(root, 'missing-config'))
+      vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+      vi.stubEnv('GIT_TRACE', '1')
+      expect(scanScope(root, root, 'directory').files).toContain('keep.txt')
+      expect((await scanScopeAsync(root, root, 'directory')).files).toContain('keep.txt')
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('keeps non-git directory behavior unchanged', () => {
     const root = tmp('dot-excl-nogit-')
     try {

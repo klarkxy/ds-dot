@@ -5432,10 +5432,14 @@ export class DotService {
         } catch { return undefined }
       },
       live: (workspaceRoot, scope, filter) => {
-        try { return [...scan(workspaceRoot, scope, filter).files] } catch { return undefined }
+        try { return [...scan(workspaceRoot, scope, filter).files] } catch (error) {
+          return error instanceof SnapshotGitIndexError ? error : undefined
+        }
       },
       boundaries: (workspaceRoot, scope, filter) => {
-        try { return [...scan(workspaceRoot, scope, filter).exclusions] } catch { return undefined }
+        try { return [...scan(workspaceRoot, scope, filter).exclusions] } catch (error) {
+          return error instanceof SnapshotGitIndexError ? error : undefined
+        }
       },
       writeScopeLinkGap: run => {
         try { this.checkWriteScopeLinks(run.workspaceRoot, run.writeScope) } catch (error) { return messageOf(error) }

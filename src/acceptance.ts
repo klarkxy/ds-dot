@@ -4,7 +4,7 @@
  */
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import { isUnmergedLinkReason, snapshotDigest, snapshotScopeTarget, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
+import { isUnmergedLinkReason, snapshotDigest, snapshotScopeTarget, SnapshotGitIndexError, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
 import { absoluteScopePath, canonicalPath, pathsOverlap, relativePhysicalPath, samePhysicalPath, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WritePath, type WriteScope } from './work.ts'
 
 export interface DeliveryChange {
@@ -97,12 +97,12 @@ export interface SubjectSnapshot {
 export interface SubjectLook {
   read(ref: string): SubjectSnapshot | undefined
   /** Relative paths in the workspace now. Undefined means the tree could not be read. */
-  live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | undefined
+  live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | SnapshotGitIndexError | undefined
   body(workspaceRoot: string, path: string, node: SnapshotNode | undefined, filter: SnapshotFilter): Uint8Array | undefined
   writeScopeLinkGap?(run: RunRecord): string | undefined
   baselineLinkGap?(baseline: BaselineRef, run: RunRecord): string | undefined
   /** Scan-time exclusions currently in the workspace. Undefined means the tree could not be read. */
-  boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | undefined
+  boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | SnapshotGitIndexError | undefined
 }
 
 /**
@@ -438,9 +438,7 @@ export function subjectMaterial(
   const manifest = look.read(subject.artifactRef)
   if (!manifest) return `delivery snapshot ${subject.artifactRef} is missing or incomplete`
   if (!samePhysicalPath(manifest.root, subject.workspaceRoot, platform)) return `delivery snapshot root is not ${subject.workspaceRoot}`
-  const scoped = scopePathMatcher(subject.writeScope, subject.workspaceRoot, platform)
   if (subject.writeScope && scopeKey(subject.writeScope, subject.workspaceRoot, platform) !== scopeKey(deliveryScope(runs), subject.workspaceRoot, platform)) return 'delivery scope does not match the writer runs'
-  if (manifest.saved.some(entry => !scoped(entry.path)) || manifest.deleted.some(name => !scoped(name))) return 'snapshot contains a path outside the delivery scope'
   const snapshotExclusions = effectiveExclusions(manifest)
   const snapshotIndex = indexExclusions(snapshotExclusions, platform)
   if (!sameExclusionSet(subject.exclusions, snapshotExclusions, platform)) return 'delivery exclusions do not match the snapshot'
@@ -478,6 +476,8 @@ export function subjectMaterial(
   const writer = deliveryWriter(runs)
   const scopeLinkGap = writer && look.writeScopeLinkGap?.(writer)
   if (scopeLinkGap) return scopeLinkGap
+  const scoped = scopePathMatcher(subject.writeScope, subject.workspaceRoot, platform)
+  if (manifest.saved.some(entry => !scoped(entry.path)) || manifest.deleted.some(name => !scoped(name))) return 'snapshot contains a path outside the delivery scope'
   for (const ref of evidenceRefs) {
     const gap = evidenceRefGap(ref)
     if (gap) return gap
@@ -492,9 +492,11 @@ export function subjectMaterial(
   if (conflict) return `${conflict.reason} at ${conflict.path}`
   const filter = { ignored: manifest.gitIgnored ?? [], protected: manifest.gitProtected ?? [], openDirs: manifest.gitOpenDirs ?? [] }
   const live = look.live(subject.workspaceRoot, subject.writeScope, filter)
+  if (live instanceof SnapshotGitIndexError) return live.message
   if (!live) return 'workspace could not be read'
   if (look.boundaries) {
     const liveBounds = look.boundaries(subject.workspaceRoot, subject.writeScope, filter)
+    if (liveBounds instanceof SnapshotGitIndexError) return liveBounds.message
     if (!liveBounds) return 'workspace could not be read'
     const conflict = liveBounds.find(item => isUnmergedLinkReason(item.reason))
     if (conflict) return `${conflict.reason} at ${conflict.path}`

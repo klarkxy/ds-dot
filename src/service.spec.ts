@@ -6723,7 +6723,12 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it.skipIf(process.platform === 'win32').each([false, true])('checks a new non-Git baseline after git init (symlink: %s)', async link => {
+  it.skipIf(process.platform === 'win32').each([
+    { link: false, git: 'readable' },
+    { link: true, git: 'readable' },
+    { link: true, git: 'corrupt-index' },
+    { link: true, git: 'absent' },
+  ])('checks a new non-Git baseline (symlink: $link, Git: $git)', async ({ link, git }) => {
     const dir = mkdtempSync(join(tmpdir(), 'dot-init-git-'))
     const home = mkdtempSync(join(tmpdir(), 'dot-init-git-home-'))
     const h = setup(undefined, undefined, home, { git: runGit })
@@ -6734,10 +6739,15 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
         action: 'create', title: 'Initialize Git', goal: 'edit', dir, isolation: 'none', human_review: true,
       })) as { id: string }
       const closeout = finishIsolated(h, id, cwd => {
-        execFileSync('git', ['init', '-q'], { cwd })
+        if (git !== 'absent') execFileSync('git', ['init', '-q'], { cwd })
+        if (git === 'corrupt-index') {
+          writeFileSync(join(cwd, '.git', 'index'), 'corrupt index')
+          expect(execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, encoding: 'utf8' }).trim()).toBe('true')
+          expect(() => execFileSync('git', ['ls-files', '--stage'], { cwd, stdio: 'ignore' })).toThrow()
+        }
         writeFileSync(join(cwd, 'a.ts'), 'edited')
       })
-      if (link) await expect(closeout).rejects.toThrow(/finish or discard it manually, then dispatch a new task/)
+      if (link && git !== 'absent') await expect(closeout).rejects.toThrow(/finish or discard it manually, then dispatch a new task/)
       else await expect(closeout).resolves.toMatch(/^run-/)
     } finally {
       await h.service.dispose()

@@ -206,6 +206,18 @@ function realpathIfResolvable(path: string): string | undefined {
   try { return realpathSync(path) } catch { return undefined }
 }
 
+function gitMarkerMayExist(root: string): boolean {
+  try {
+    let dir = physicalPath(root)
+    for (;;) {
+      if (lstatSync(join(dir, '.git'), { throwIfNoEntry: false })) return true
+      const parent = dirname(dir)
+      if (parent === dir) return false
+      dir = parent
+    }
+  } catch { return true }
+}
+
 function pathSpellings(path: string): readonly string[] {
   const resolved = resolve(expandHome(path))
   const real = realpathIfResolvable(resolved)
@@ -5448,10 +5460,10 @@ export class DotService {
         }
         if (manifest.recordsGitlinks && !manifest.nonGit) return
         const indexedLinks = snapshotIndexedLinkPaths(ref.workspaceRoot)
-        if (!indexedLinks) return
+        if (!indexedLinks && !(manifest.nonGit && gitMarkerMayExist(ref.workspaceRoot))) return
         const scoped = scopePathMatcher(run.writeScope, ref.workspaceRoot, process.platform, item => absoluteScopePath(ref.workspaceRoot, item.path))
         if (manifest.exclusions?.some(item => isLinkReason(item.reason) && scoped(item.path))
-          || (!manifest.recordsGitlinks && indexedLinks.some(scoped))) {
+          || (!manifest.recordsGitlinks && indexedLinks?.some(scoped))) {
           const baseline = manifest.recordsGitlinks ? 'non-Git' : 'pre-upgrade'
           return `this task cannot be closed on its ${baseline} baseline ${ref.artifactRef}; finish or discard it manually, then dispatch a new task`
         }

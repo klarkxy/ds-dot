@@ -90,7 +90,7 @@ it.skipIf(!gitAvailable)('reads the initialized gitlink HEAD asynchronously duri
   }
 })
 
-it.skipIf(!gitAvailable)('normalizes a Windows-style relative symlink target to Git slashes', () => {
+it.skipIf(!gitAvailable)('preserves the raw bytes Git stages for a Windows symlink placeholder', async () => {
   const root = initGitRepo()
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
   try {
@@ -98,7 +98,13 @@ it.skipIf(!gitAvailable)('normalizes a Windows-style relative symlink target to 
     writeFileSync(join(root, 'alias'), 'src\\target')
     const oid = git('hash-object', '-w', 'alias')
     git('update-index', '--add', '--cacheinfo', `120000,${oid},alias`)
-    expect(scanScope(root, root, 'directory', 'win32').nodes?.get('alias')?.body.toString()).toBe('src/target')
+    writeFileSync(join(root, 'alias'), 'src\\other')
+    git('add', 'alias')
+    const body = git('show', ':alias')
+    expect(body).toBe('src\\other')
+    for (const scan of [scanScope(root, root, 'directory', 'win32'), await scanScopeAsync(root, root, 'directory', 'win32')]) {
+      expect(scan.nodes?.get('alias')?.body.toString()).toBe(body)
+    }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

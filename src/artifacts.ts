@@ -910,8 +910,7 @@ function linkBody(root: string, target: string, body: Buffer, platform: NodeJS.P
       }
       return current
     }
-    if (!resolveTarget(parent, body)) return undefined
-    return platform === 'win32' ? Buffer.from(body.toString().replaceAll('\\', '/')) : body
+    return resolveTarget(parent, body) ? body : undefined
   } catch { return undefined }
 }
 
@@ -980,7 +979,7 @@ function scanLink(root: string, target: string, index: SnapshotGitIndex | undefi
     const raw = placeholder ? readSnapshotRegular(root, rel) : linked ? readLinkBytes(target) : undefined
     if (raw) {
       const body = credentialLikePath(target) ? undefined : linkBody(index.root, target, raw, platform)
-      if (body) return { node: 'symlink', body }
+      if (body) return { node: 'symlink', body: linked && platform === 'win32' ? Buffer.from(body.toString().replaceAll('\\', '/')) : body }
       if (placeholder) return { path: rel, reason: `symlink:blocked:${sha256(raw)}` }
     }
   }

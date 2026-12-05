@@ -3,10 +3,11 @@
  * tree matching. Does not change worktree exclusive locks.
  */
 import { execFileSync } from 'node:child_process'
+import * as childProcess from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
   captureScope, captureScopeAsync, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync,
@@ -16,6 +17,8 @@ import { DEFAULT_SETTINGS } from './contracts.ts'
 import { DotService } from './service.ts'
 import { DotStore } from './store.ts'
 import type { BaselineRef, RunRecord } from './work.ts'
+
+vi.mock('node:child_process', { spy: true })
 
 function tmp(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix))
@@ -45,9 +48,6 @@ function initGitRepo(): string {
   return root
 }
 
-it.skipIf(!gitAvailable)('normalizes a Windows-style relative symlink target to Git slashes', () => {
-  const root = initGitRepo()
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
 it.skipIf(!gitAvailable)('verifies an omitted legacy gitlink through a checkout alias', async () => {
   const root = initGitRepo()
   const home = tmp('dot-legacy-gitlink-alias-')
@@ -70,6 +70,29 @@ it.skipIf(!gitAvailable)('verifies an omitted legacy gitlink through a checkout 
   }
 })
 
+it.skipIf(!gitAvailable)('reads the initialized gitlink HEAD asynchronously during snapshot scans', async () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Initial')
+    const initial = git('rev-parse', 'HEAD')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'New HEAD')
+    const head = git('rev-parse', 'HEAD')
+    git('clone', '-q', root, 'module')
+    git('update-index', '--add', '--cacheinfo', `160000,${initial},module`)
+    const syncGit = vi.mocked(childProcess.execFileSync)
+    syncGit.mockClear()
+    const scan = await scanScopeAsync(root, root, 'directory')
+    expect(scan.nodes?.get('module')?.body.toString()).toBe(head)
+    expect(syncGit).not.toHaveBeenCalled()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(!gitAvailable)('normalizes a Windows-style relative symlink target to Git slashes', () => {
+  const root = initGitRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
   try {
     git('config', 'core.symlinks', 'false')
     writeFileSync(join(root, 'alias'), 'src\\target')

@@ -929,12 +929,21 @@ function scopeParentClear(root: string, target: string, index: SnapshotGitIndex 
 }
 
 function gitlinkBody(target: string, indexOid: string): Buffer | undefined {
-  const stat = lstatSync(target, { throwIfNoEntry: false })
-  if (stat && (!stat.isDirectory() || linkAt(target))) return undefined
-  if (!stat || !existsSync(join(target, '.git'))) return Buffer.from(indexOid)
+  if (!existsSync(join(target, '.git'))) return Buffer.from(indexOid)
   const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', ...args], { ...gitOptions, cwd: target, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()
   if (git('rev-parse', '--show-prefix') !== '') return undefined
   const head = git('rev-parse', '--verify', 'HEAD^{commit}')
+  return GIT_OID.test(head) ? Buffer.from(head) : undefined
+}
+
+async function gitlinkBodyAsync(target: string, indexOid: string): Promise<Buffer | undefined> {
+  try { await lstatAsync(join(target, '.git')) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Buffer.from(indexOid)
+    throw error
+  }
+  const git = async (...args: string[]) => (await gitExec('git', ['--no-replace-objects', ...args], { ...gitOptions, cwd: target })).stdout.toString().trim()
+  if (await git('rev-parse', '--show-prefix') !== '') return undefined
+  const head = await git('rev-parse', '--verify', 'HEAD^{commit}')
   return GIT_OID.test(head) ? Buffer.from(head) : undefined
 }
 
@@ -945,11 +954,27 @@ function scanNode(root: string, target: string, index: SnapshotGitIndex | undefi
   if (oid) {
     const stat = lstatSync(target, { throwIfNoEntry: false })
     if (!stat || (stat.isDirectory() && !linked)) {
-      const body = gitlinkBody(target, oid)
+      const body = stat ? gitlinkBody(target, oid) : Buffer.from(oid)
       if (!body) throw new SnapshotError(`could not read gitlink ${rel}`)
       return { node: 'gitlink', body }
     }
   }
+  return scanLink(root, target, index, linked, platform, rel, key)
+}
+
+async function scanNodeAsync(root: string, target: string, index: SnapshotGitIndex | undefined, linked: boolean, directory: boolean | undefined, platform: NodeJS.Platform): Promise<SnapshotNodeBody | SnapshotExclusion | undefined> {
+  const rel = relativePath(root, target)
+  const key = foldRel(rel, platform)
+  const oid = index?.gitlinks.get(key)
+  if (oid && !linked && directory !== false) {
+    const body = directory ? await gitlinkBodyAsync(target, oid) : Buffer.from(oid)
+    if (!body) throw new SnapshotError(`could not read gitlink ${rel}`)
+    return { node: 'gitlink', body }
+  }
+  return scanLink(root, target, index, linked, platform, rel, key)
+}
+
+function scanLink(root: string, target: string, index: SnapshotGitIndex | undefined, linked: boolean, platform: NodeJS.Platform, rel: string, key: string): SnapshotNodeBody | SnapshotExclusion | undefined {
   if (index) {
     const placeholder = !linked && index.placeholders.has(key)
     const raw = placeholder ? readSnapshotRegular(root, rel) : linked ? readLinkBytes(target) : undefined
@@ -1159,7 +1184,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
   const linked = !!scopeStat && await isLinkAsync(scope, platform)
-  const node = scanNode(root, scope, index, linked, platform)
+  const node = await scanNodeAsync(root, scope, index, linked, scopeStat?.isDirectory(), platform)
   const scopeRel = relativePath(root, scope)
   if (node && 'reason' in node) throw new SnapshotError(`refusing to follow a link at ${scope}`)
   const legacy = legacyLink(filter, scopeRel, node, platform)
@@ -1183,7 +1208,7 @@ export async function scanScopeAsync(root: string, scope: string, type: 'file' |
       const full = join(dir, entry.name)
       const rel = relativePath(root, full)
       const link = entry.isSymbolicLink() || await linkAtAsync(full, platform)
-      const special = scanNode(root, full, index, link, platform)
+      const special = await scanNodeAsync(root, full, index, link, entry.isDirectory(), platform)
       if (special && 'reason' in special) { exclusions.push(special); continue }
       const legacy = legacyLink(filter, rel, special, platform)
       if (legacy) { exclusions.push(legacy); continue }

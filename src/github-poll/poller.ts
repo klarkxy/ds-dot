@@ -1246,14 +1246,14 @@ export class GithubPoller {
       if (nowFailures.length === 0) continue
 
       const headRef = pr.head.ref
-      const headRepo = pr.head.repo?.full_name ?? repo
+      const headRepo = pr.head.repo?.full_name || repo
       const summary = ciSummary(snapshot, `${repo}#${target.number} (${headRef})`, pr.html_url)
       const outcome = await this.deps.adapter.receive(buildPollCiInput({
         repo,
         sourceId,
         deliveryId: prCiTriggerId(repo, target.number, nextRevision),
         title: `PR #${target.number} CI failure: ${nowFailures.slice(0, 3).join(', ')}`,
-        url: `${pr.html_url}/checks`,
+        ...(pr.html_url ? { url: pr.html_url + '/checks' } : {}),
         summary,
         receivedAt: nowMs,
         headRef,

@@ -33,9 +33,9 @@ export function finalizeGithubEvent(view: GithubEventView, delivery: GithubDeliv
     summary: clipText(view.summary, GITHUB_SUMMARY_MAX),
     ...(view.actor ? { actor: view.actor } : {}),
     ...(GITHUB_AUTHOR_ASSOCIATIONS.includes(role) ? { actorRole: role } : {}),
-    ...(view.url !== undefined ? { url: view.url } : {}),
+    ...(view.url ? { url: view.url } : {}),
     ...(view.headRef ? { headRef: view.headRef } : {}),
-    ...(view.headRepo !== undefined ? { headRepo: view.headRepo.toLowerCase() } : {}),
+    ...(view.headRepo ? { headRepo: view.headRepo.toLowerCase() } : {}),
     ...(pullRequestState ? { pullRequestState } : {}),
   }
 }

@@ -561,7 +561,7 @@ describe('gh transport cache and probe invalidation', () => {
 })
 
 describe('GitHub CI delivery', () => {
-  it('keeps same-named CI from two forks on an @ branch separate through webhook and poll intake', async () => {
+  it.each([false, true])('routes CI on an @ branch across forks and poll (blank PR fields: %s)', async blankPr => {
     const repo = 'acme/widgets'
     const branch = 'topic@canary'
     const forks = ['Fork-One/widgets', 'Fork-Two/widgets']
@@ -578,8 +578,8 @@ describe('GitHub CI delivery', () => {
       else if (path === `repos/${repo}/pulls/1` || path === `repos/${repo}/pulls/2`) {
         const number = Number(path.at(-1))
         body = {
-          number, state: 'open', html_url: `https://github.com/${repo}/pull/${number}`,
-          user: { login: 'alice' }, head: { ref: branch, sha: `fork-${number}-sha`, repo: { full_name: forks[number - 1] } },
+          number, state: 'open', html_url: blankPr && number === 2 ? '' : `https://github.com/${repo}/pull/${number}`,
+          user: { login: 'alice' }, head: { ref: blankPr && number === 2 ? 'other@canary' : branch, sha: `fork-${number}-sha`, repo: { full_name: blankPr && number === 2 ? '' : forks[number - 1] } },
         }
       } else if (path?.includes('/check-runs?')) {
         body = { check_runs: [{ name: 'build', status: 'completed', conclusion: failing ? 'failure' : 'success' }] }
@@ -625,13 +625,17 @@ describe('GitHub CI delivery', () => {
       const rows = h.inbox.list().filter(row => row.originSource === 'github-poll')
       expect(rows).toHaveLength(3)
       for (const [i, headRepo] of [repo, ...links.map(link => link.headRepo)].entries()) {
-        expect(rows.find(row => row.headRepo === headRepo)).toMatchObject({
-          type: 'check_suite.completed', subject: `${repo}:checks:ci@${branch}`, headRef: branch,
+        const row = rows.find(row => row.deliveryIds.includes(ids[i]!))
+        const headRef = blankPr && i === 2 ? 'other@canary' : branch
+        expect(row).toMatchObject({
+          type: 'check_suite.completed', subject: `${repo}:checks:ci@${headRef}`, headRef,
+          headRepo: blankPr && i === 2 ? repo : headRepo,
           deliveryIds: [ids[i]], receivedAt: now,
         })
+        if (blankPr && i === 2) expect(row).not.toHaveProperty('url')
       }
       for (const [i, link] of links.entries()) {
-        expect(h.store.links.find(l => l.id === link.id)?.lastEvent?.url).toBe(`https://github.com/${repo}/pull/${i + 1}/checks`)
+        if (!(blankPr && i === 1)) expect(h.store.links.find(l => l.id === link.id)?.lastEvent?.url).toBe(`https://github.com/${repo}/pull/${i + 1}/checks`)
         expect(h.service.githubPollCursorStore.getPrCiBaseline(repo, i + 1)).toMatchObject({ revision: 2, updatedAt: now })
       }
       expect(h.store.links.find(l => l.id === suffixLink.id)?.lastEvent).toBeUndefined()

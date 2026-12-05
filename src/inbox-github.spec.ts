@@ -4,11 +4,20 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { InboxEventInput } from './contracts.ts'
+import { finalizeGithubEvent } from './github-event.ts'
 import { PullSchema, buildPullInboxInput } from './github-poll/pull-lifecycle.ts'
 import { CommentSchema, IssueSchema, buildCommentInboxInput, buildIssueInboxInput, commentTriggerId, deterministicKey, issueTriggerId } from './github-poll/triggers.ts'
 import { InboxLedger, memoryInboxTable } from './inbox.ts'
 import { INBOX_PERSIST_ATTEMPTS, installInboxIngress, normalizeGithub, type VerifiedWebhookDelivery, type WebhookRule, type WebhookRuntimeLike } from './inbox-github.ts'
 import { parseInboxRecord } from './storage.ts'
+
+it('omits empty GitHub event URLs and head repositories', () => {
+  const event = finalizeGithubEvent({
+    type: 'check_suite.completed', subject: 'owner/repo', title: 'CI', summary: '', url: '', headRepo: '',
+  }, { source: 'github', sourceId: 'test', deliveryId: 'empty', receivedAt: 1, originSource: 'github-poll' })
+  expect(event).not.toHaveProperty('url')
+  expect(event).not.toHaveProperty('headRepo')
+})
 
 const REPO = { full_name: 'acme/widgets', default_branch: 'main', html_url: 'https://gh/acme/widgets' }
 

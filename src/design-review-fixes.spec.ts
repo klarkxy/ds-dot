@@ -10,8 +10,9 @@
  * 7. CJK-aware queryTerms segmentation & concurrent multi-session searchHistory.
  * 8. Locale-aware cardAnswerText, boardRev watermark on ChatFeed, and forceReleasePayload on WorkBoard.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { assessApprovalRisk } from './approval-risk.ts'
@@ -281,6 +282,25 @@ describe('3. Async snapshot capture, manifest-only reads, size guard, and orphan
       rmSync(home, { recursive: true, force: true })
     }
   })
+
+  it.each(['foreign-host', 'reused-pid'])('does not let an expired %s sweep marker prevent a snapshot', async scenario => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-art-stale-sweep-'))
+    const root = join(home, 'artifacts')
+    try {
+      mkdirSync(root)
+      const local = createHash('sha256').update(hostname()).digest('hex').slice(0, 16)
+      const host = scenario === 'reused-pid' ? local : (local === '0'.repeat(16) ? '1' : '0').repeat(16)
+      const marker = join(root, `.cas-prune-${host}-${process.pid}-00000000-0000-4000-a000-000000000000`)
+      writeFileSync(marker, '')
+      const expired = new Date(Date.now() - 60 * 60 * 1000)
+      utimesSync(marker, expired, expired)
+      const dir = join(root, 'base-1')
+      await saveSnapshot(dir, [], undefined, { root, empty: true })
+      expect(readManifest(dir)).toMatchObject({ empty: true })
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 10_000)
 
   it.each(['EPERM', 'ENOTSUP', 'EXDEV'])('publishes complete snapshots when hard links fail with %s', async code => {
     const home = mkdtempSync(join(tmpdir(), 'dot-art-no-links-'))

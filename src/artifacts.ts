@@ -11,12 +11,16 @@ import { constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import { link, lstat as lstatAsync, mkdir, open, readdir as readdirAsync, readlink as readlinkAsync, realpath as realpathAsync, rm, stat as statAsync, writeFile, type FileHandle } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import path, { dirname, join, relative, resolve } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { absoluteScopePath, canonicalPath, scopeWrites, type WriteScope } from './work.ts'
 
 /** Maximum single-file size admitted into a snapshot (64 MiB). */
 export const SNAPSHOT_MAX_FILE_BYTES = 64 * 1024 * 1024
 const activityHost = createHash('sha256').update(hostname()).digest('hex').slice(0, 16)
+const CAS_PRUNE_LEASE_MS = 4000
+const CAS_PRUNE_MARKER = /^\.cas-prune-[a-f0-9]{16}-[1-9][0-9]*-[a-f0-9-]{36}$/
+const CAS_SAVE_MARKER = /^\.cas-save-([a-f0-9]{16})-([1-9][0-9]*)-[a-f0-9-]{36}$/
 
 /**
  * Dependency, VCS, and transient build caches skipped during directory walks.
@@ -249,9 +253,9 @@ export async function saveSnapshot(dir: string, files: readonly (SnapshotFile | 
   const root = dirname(dir)
   const activity = markActivity(root, 'save')
   try {
-    const deadline = Date.now() + 5000
-    while (hasActivity(root, 'prune')) {
-      if (Date.now() >= deadline) throw new SnapshotError('snapshot cleanup is in progress; retry the capture')
+    const deadline = performance.now() + CAS_PRUNE_LEASE_MS + 1000
+    while (hasActivePrune(root)) {
+      if (performance.now() >= deadline) throw new SnapshotError('snapshot cleanup is in progress; retry the capture')
       await delay(25)
     }
     await mkdir(cas, { recursive: true })
@@ -285,10 +289,24 @@ function markActivity(root: string, kind: SnapshotActivity): string {
   return marker
 }
 
-function hasActivity(root: string, kind: SnapshotActivity): boolean {
-  const pattern = new RegExp(`^\\.cas-${kind}-([a-f0-9]{16})-([1-9][0-9]*)-[a-f0-9-]{36}$`)
+function pruneLeaseActive(marker: string): boolean {
+  const info = lstatSync(marker, { throwIfNoEntry: false })
+  return !!info?.isFile() && Math.abs(Date.now() - info.mtimeMs) < CAS_PRUNE_LEASE_MS
+}
+
+function hasActivePrune(root: string): boolean {
   for (const name of readdirSync(root)) {
-    const match = pattern.exec(name)
+    if (!CAS_PRUNE_MARKER.test(name)) continue
+    const marker = join(root, name)
+    if (pruneLeaseActive(marker)) return true
+    rmSync(marker, { force: true })
+  }
+  return false
+}
+
+function hasActiveSave(root: string): boolean {
+  for (const name of readdirSync(root)) {
+    const match = CAS_SAVE_MARKER.exec(name)
     if (!match) continue
     if (match[1] !== activityHost) return true
     try { process.kill(Number(match[2]), 0) } catch (error) {
@@ -332,17 +350,19 @@ function pruneSharedBlobs(root: string, cas: string): void {
     // Announce before looking for writers; a later writer sees this marker
     // before it can use a blob from the store.
     const activity = markActivity(root, 'prune')
+    const deadline = performance.now() + CAS_PRUNE_LEASE_MS
     try {
-      if (!hasActivity(root, 'save')) sweepSharedBlobs(root, cas)
+      if (!hasActiveSave(root)) sweepSharedBlobs(root, cas, () => performance.now() < deadline && pruneLeaseActive(activity))
     } finally {
       rmSync(activity, { force: true })
     }
   } catch { /* best-effort GC */ }
 }
 
-function sweepSharedBlobs(root: string, cas: string): void {
+function sweepSharedBlobs(root: string, cas: string, canSweep: () => boolean): void {
   const live = new Set<string>()
   for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!canSweep()) return
     if (!entry.isDirectory()) continue
     const dir = join(root, entry.name)
     const manifestPath = join(dir, 'manifest.json')
@@ -355,6 +375,7 @@ function sweepSharedBlobs(root: string, cas: string): void {
   }
   for (const entry of readdirSync(cas, { withFileTypes: true })) {
     if (entry.isFile() && /^(?:[a-f0-9]{64}|\.tmp-[a-f0-9-]{36})$/.test(entry.name) && !live.has(entry.name)) {
+      if (!canSweep()) return
       rmSync(join(cas, entry.name), { force: true })
     }
   }

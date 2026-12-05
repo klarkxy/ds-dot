@@ -4,6 +4,7 @@
  */
 import { createHash } from 'node:crypto'
 import path from 'node:path'
+import { credentialLikePath } from './approval-risk.ts'
 import { isUnmergedLinkReason, snapshotDigest, snapshotScopeTarget, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
 import { absoluteScopePath, canonicalPath, pathsOverlap, relativePhysicalPath, samePhysicalPath, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WritePath, type WriteScope } from './work.ts'
 
@@ -306,10 +307,12 @@ export function rebaseSnapshotPath(value: string, fromRoot: string, toRoot: stri
   return rel.split(api.sep).join('/')
 }
 
-function legacySymlinkBody(reason: string): Buffer | undefined {
+function legacySymlinkBody(reason: string, rel: string): Buffer | undefined {
   if (!reason.startsWith('symlink:')) return undefined
   const target = reason.slice('symlink:'.length)
   if (!target || target.startsWith('blocked:') || target.includes('\0') || path.posix.isAbsolute(target) || path.win32.isAbsolute(target) || /^[a-z]:/i.test(target)) return undefined
+  const resolved = path.posix.join(path.posix.dirname(rel), target.replaceAll('\\', '/'))
+  if (resolved === '..' || resolved.startsWith('../') || credentialLikePath(resolved) || resolved.toLowerCase().split('/').includes('.git')) return undefined
   return Buffer.from(target)
 }
 
@@ -332,12 +335,13 @@ export function writerPrior(
   read: (ref: string) => SubjectSnapshot | undefined,
   root: string | undefined,
   platform: NodeJS.Platform = process.platform,
-  deliveredSymlinks: ReadonlySet<string> = new Set(),
+  deliveryExclusions: readonly SubjectExclusion[] = [],
 ): { readonly files: readonly PriorFile[]; readonly missing?: string } {
   const writers = new Set(runs.filter(run => run.kind !== 'review').flatMap(run => run.baselineRefs.map(ref => ref.artifactRef)))
   const reviewOnly = new Set(runs.filter(run => run.kind === 'review').flatMap(run => run.baselineRefs.map(ref => ref.artifactRef)).filter(id => !writers.has(id)))
   const files: PriorFile[] = []
   const seen = new Set<string>()
+  const excludedLinks = new Set(deliveryExclusions.filter(item => isLinkReason(item.reason)).map(item => pathKey(item.path, platform)))
   for (const ref of baselines) {
     const snapshot = read(ref.artifactRef)
     if (!snapshot) return { files, missing: ref.artifactRef }
@@ -354,8 +358,8 @@ export function writerPrior(
       const rel = root === undefined ? entry.path : rebaseSnapshotPath(entry.path, ref.workspaceRoot, root, platform)
       if (rel === undefined) continue
       const key = pathKey(rel, platform)
-      if (!deliveredSymlinks.has(key) || seen.has(key)) continue
-      const body = legacySymlinkBody(entry.reason)
+      if (excludedLinks.has(key) || seen.has(key)) continue
+      const body = legacySymlinkBody(entry.reason, entry.path)
       if (!body) continue
       seen.add(key)
       files.push({ path: rel, sha256: snapshotDigest(body, 'symlink'), artifactRef: ref.artifactRef, artifactPath: entry.path, legacySymlinkBody: body })
@@ -486,7 +490,7 @@ export function subjectMaterial(
   const deliveryLinks = snapshotExclusions.filter(item => isLinkReason(item.reason))
   const conflict = snapshotExclusions.find(item => isUnmergedLinkReason(item.reason) && scoped(item.path))
   if (conflict) return `${conflict.reason} at ${conflict.path}`
-  const deliveredSymlinks = new Set(manifest.saved.filter(entry => entry.node === 'symlink').map(entry => pathKey(entry.path, platform)))
+  const excludedLinks = new Set(deliveryLinks.map(item => pathKey(item.path, platform)))
   const filter = { ignored: manifest.gitIgnored ?? [], protected: manifest.gitProtected ?? [], openDirs: manifest.gitOpenDirs ?? [], legacyLinks: deliveryLinks }
   const live = look.live(subject.workspaceRoot, subject.writeScope, filter)
   if (!live) return 'workspace could not be read'
@@ -508,7 +512,7 @@ export function subjectMaterial(
       const scopedBaseline = recorded.flatMap(item => {
         if (!isLinkReason(item.reason) || !linkCoveredByRun(run, item.path, ref.workspaceRoot, platform)) return []
         const rel = rebaseSnapshotPath(item.path, ref.workspaceRoot, subject.workspaceRoot, platform)
-        if (rel !== undefined && deliveredSymlinks.has(pathKey(rel, platform)) && legacySymlinkBody(item.reason)) return []
+        if (rel !== undefined && !excludedLinks.has(pathKey(rel, platform)) && legacySymlinkBody(item.reason, item.path)) return []
         return rel === undefined ? [] : [{ ...item, path: rel }]
       })
       if (!sameExclusionSet(scopedBaseline, scopedDelivery, platform)) return 'source link appeared or changed'
@@ -546,7 +550,7 @@ export function subjectMaterial(
     if (liveSet.has(foldRel(entry.path, platform))) continue
     return `snapshot file ${entry.path} is gone from the workspace`
   }
-  const prior = writerPrior(baselines, runs, ref => look.read(ref), subject.workspaceRoot, platform, deliveredSymlinks)
+  const prior = writerPrior(baselines, runs, ref => look.read(ref), subject.workspaceRoot, platform, deliveryLinks)
   if (prior.missing) return `baseline ${prior.missing} is missing or incomplete`
   return contributionGap(subject, prior.files.filter(file => scoped(file.path)), manifest, platform)
 }

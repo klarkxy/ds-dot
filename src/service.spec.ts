@@ -6554,6 +6554,33 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it.skipIf(process.platform === 'win32').each(['deleted', 'modified'] as const)('reports a legacy excluded symlink as %s when it stops being a link', async kind => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-symlink-replaced-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      symlinkSync('a.ts', join(repo, 'alias.ts'))
+      await runGit(['add', 'alias.ts'], repo)
+      await runGit(['commit', '-m', 'Track the link'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Upgrade', goal: 'replace the link', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => {
+        const run = h.store.work.listRuns().find(item => item.changeId === id)!
+        const dir = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
+        const manifest = readSnapshot(dir).manifest
+        writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
+          ...manifest, saved: manifest.saved.filter(file => file.path !== 'alias.ts'),
+          exclusions: [...(manifest.exclusions ?? []), { path: 'alias.ts', reason: 'symlink:a.ts' }],
+        }))
+        rmSync(join(cwd, 'alias.ts'))
+        if (kind === 'modified') writeFileSync(join(cwd, 'alias.ts'), 'regular file')
+      })
+      const change = h.store.work.change(id)!
+      expect(h.store.work.verification(change.closeout!.verificationId)?.subject?.changes)
+        .toEqual([expect.objectContaining({ path: 'alias.ts', kind })])
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it.each([false, true])('reviews and merges a modified gitlink without treating the submodule as files (initialized: %s)', async initialized => {
     const { repo, home, cleanup } = makeSpecRepo('dot-gitlink-delivery-')
     const h = setup(undefined, undefined, home, { git: runGit })

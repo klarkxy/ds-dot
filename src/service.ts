@@ -5137,8 +5137,7 @@ export class DotService {
       id = next
       attempt += 1
     }
-    const deliveredSymlinks = new Set(captured.files.filter(file => 'node' in file && file.node === 'symlink').map(file => foldRel(file.path)))
-    const prior = writerPrior(change.baselineRefs, runs, look.read, root, process.platform, deliveredSymlinks)
+    const prior = writerPrior(change.baselineRefs, runs, look.read, root, process.platform, captured.exclusions)
     if (prior.missing) throw new DotError('dot/invalid', `baseline ${prior.missing} is missing or incomplete`)
     const before = new Map(prior.files.filter(file => scoped(file.path)).map(file => [foldRel(file.path), file]))
     const deleted = [...before.values()]
@@ -5326,9 +5325,9 @@ export class DotService {
     if (cached) return cached
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
     const look = this.subjectLook()
-    const deliveredSymlinks = new Set(look.read(subject.artifactRef)?.saved.filter(entry => entry.node === 'symlink').map(entry => foldRel(entry.path)))
+    const exclusions = look.read(subject.artifactRef)?.exclusions
     const prior = this.legacyDeliveryPrior(change, subject)
-      ?? writerPrior(subject.baselineRefs, runs, look.read, subject.workspaceRoot, process.platform, deliveredSymlinks)
+      ?? writerPrior(subject.baselineRefs, runs, look.read, subject.workspaceRoot, process.platform, exclusions)
     if (this.diffPriors.size >= 8) this.diffPriors.delete(this.diffPriors.keys().next().value!)
     this.diffPriors.set(key, prior)
     return prior
@@ -5343,9 +5342,9 @@ export class DotService {
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
     const contains = scopePathMatcher(subject.writeScope, root)
     const scoped = (file: { path: string }) => contains(file.path)
-    const rebased = writerPrior(subject.baselineRefs, runs, look.read, root)
+    const rebased = writerPrior(subject.baselineRefs, runs, look.read, root, process.platform, manifest.exclusions)
     if (rebased.missing || !contributionGap(subject, rebased.files.filter(scoped), manifest)) return undefined
-    const legacy = writerPrior(subject.baselineRefs, runs, look.read, undefined)
+    const legacy = writerPrior(subject.baselineRefs, runs, look.read, undefined, process.platform, manifest.exclusions)
     if (!legacy.missing && !contributionGap(subject, legacy.files.filter(scoped), manifest)) return legacy
     return undefined
   }

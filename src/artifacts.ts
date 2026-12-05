@@ -1132,7 +1132,7 @@ export function readSnapshotNode(root: string, rel: string, node: SnapshotNode):
 }
 
 export function isLegacyGitBaseline(manifest: SnapshotManifest): boolean {
-  return !manifest.recordsGitlinks && (!!manifest.gitBaseline || (!!manifest.root && snapshotRepoPrefix(manifest.root) !== undefined))
+  return !manifest.recordsGitlinks && manifest.gitBaseline !== undefined
 }
 
 export function readSnapshotRegular(root: string, rel: string): Buffer | undefined {

@@ -6661,6 +6661,29 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       }
     } finally { await h.service.dispose(); cleanup() }
   })
+  it('closes a legacy directory baseline after Git is initialized', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-legacy-directory-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const dir = join(repo, 'plain')
+      mkdirSync(dir)
+      rmSync(join(repo, '.git'), { recursive: true })
+      writeFileSync(join(dir, 'a.ts'), 'base')
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Initialize Git', goal: 'edit', dir, isolation: 'none', human_review: true,
+      })) as { id: string }
+      await expect(finishIsolated(h, id, cwd => {
+        const run = h.store.work.listRuns().find(item => item.changeId === id)!
+        const artifact = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
+        const manifest = readSnapshot(artifact).manifest
+        expect(manifest.gitBaseline).toBeUndefined()
+        writeFileSync(join(artifact, 'manifest.json'), JSON.stringify({ ...manifest, recordsGitlinks: undefined }))
+        execFileSync('git', ['init', '-q'], { cwd })
+        writeFileSync(join(cwd, 'a.ts'), 'edited')
+      })).resolves.toMatch(/^run-/)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('excludes unsafe symlink placeholders without aborting baseline capture or delivery', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-unsafe-placeholder-')
     const h = setup(undefined, undefined, home, { git: runGit })

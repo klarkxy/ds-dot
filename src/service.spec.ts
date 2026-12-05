@@ -6982,6 +6982,33 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
+  it('verifies and freezes gitlinks with the captured delivery filter', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-gitlink-delivery-filter-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      writeFileSync(join(repo, '.gitignore'), 'module/noise.log\n')
+      await runGit(['add', '.gitignore'], repo)
+      await runGit(['commit', '-m', 'Ignore module noise'], repo)
+      const oid = await runGit(['rev-parse', 'HEAD'], repo)
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Add module', goal: 'add the pointer', dir: repo, isolation: 'worktree', human_review: true,
+      })) as { id: string }
+      const cwd = h.store.work.change(id)!.cwd
+      mkdirSync(join(cwd, 'module'))
+      writeFileSync(join(cwd, 'module', 'noise.log'), 'leave unchanged')
+      await finishIsolated(h, id, root => {
+        const run = h.store.work.listRuns().find(item => item.changeId === id)!
+        const artifact = join(home, 'artifacts', run.baselineRefs[0]!.artifactRef)
+        const manifest = readSnapshot(artifact).manifest
+        writeFileSync(join(artifact, 'manifest.json'), JSON.stringify({ ...manifest, gitIgnored: ['module/noise.log'] }))
+        writeFileSync(join(root, '.gitignore'), '')
+        execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${oid},module`], { cwd: root })
+      })
+      await expect(h.service.integrateWork(id, 'merge')).resolves.toMatchObject({ ok: true })
+      expect(await runGit(['ls-tree', 'HEAD', 'module'], repo)).toBe(`160000 commit ${oid}\tmodule`)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
   it('requires a fresh baseline when a restored gitlink hides ordinary baseline files', async () => {
     const { repo, home, cleanup } = makeSpecRepo('dot-baseline-restored-gitlink-')
     const h = setup(undefined, undefined, home, { git: runGit })

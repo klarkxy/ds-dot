@@ -4661,13 +4661,16 @@ export class DotService {
       }
       const prefix = inside === '' ? '' : `${inside.split(sep).join('/')}/`
       const legacy = this.legacyDeliveryPrior(change, subject)
-      const saved = readManifest(join(this.options.homeDir, 'artifacts', subject.artifactRef)).saved
+      const manifest = readManifest(join(this.options.homeDir, 'artifacts', subject.artifactRef))
       const files = subject.changes.map(row => ({
         ...row, path: legacy && row.kind === 'deleted' ? row.path : `${prefix}${row.path}`,
-        node: saved.find(entry => foldRel(entry.path) === foldRel(row.path))?.node,
+        node: manifest.saved.find(entry => foldRel(entry.path) === foldRel(row.path))?.node,
       }))
       const committed = await commitDelivery({
         worktree: isolation.worktree, files, baseSha: isolation.baseSha, branch: isolation.branch,
+        snapshot: { root: subject.workspaceRoot, filter: snapshotFilter({
+          ignored: manifest.gitIgnored, protected: manifest.gitProtected, openDirs: manifest.gitOpenDirs,
+        }) },
         message: `${change.title}\n\nDorothy task ${change.id}`,
       }, git)
       if (!committed.ok) return { ok: false, code: 'baseline', message: committed.message }
@@ -5450,9 +5453,9 @@ export class DotService {
           return `this task cannot be closed on its pre-upgrade baseline ${ref.artifactRef}; finish or discard it manually, then dispatch a new task`
         }
       },
-      body: (workspaceRoot, path, node) => {
+      body: (workspaceRoot, path, node, filter) => {
         try {
-          return node ? readSnapshotNode(workspaceRoot, path, node) : readSnapshotRegular(workspaceRoot, path)
+          return node ? readSnapshotNode(workspaceRoot, path, node, filter) : readSnapshotRegular(workspaceRoot, path)
         } catch { return undefined }
       },
     }

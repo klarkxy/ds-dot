@@ -98,7 +98,7 @@ export interface SubjectLook {
   read(ref: string): SubjectSnapshot | undefined
   /** Relative paths in the workspace now. Undefined means the tree could not be read. */
   live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | undefined
-  body(workspaceRoot: string, path: string, node?: SnapshotNode): Uint8Array | undefined
+  body(workspaceRoot: string, path: string, node: SnapshotNode | undefined, filter: SnapshotFilter): Uint8Array | undefined
   writeScopeLinkGap?(run: RunRecord): string | undefined
   baselineLinkGap?(baseline: BaselineRef, run: RunRecord): string | undefined
   /** Scan-time exclusions currently in the workspace. Undefined means the tree could not be read. */
@@ -537,7 +537,7 @@ export function subjectMaterial(
     if (deletedSet.has(key)) return `deleted ${rel} is still in the workspace`
     const saved = savedByPath.get(key)
     if (!saved) return `live file ${rel} is not in the delivery`
-    const body = look.body(subject.workspaceRoot, rel, saved.node)
+    const body = look.body(subject.workspaceRoot, rel, saved.node, filter)
     if (!body || snapshotDigest(body, saved.node) !== saved.sha256) return `workspace changed since the delivery snapshot: ${rel}`
   }
   for (const name of manifest.deleted) {

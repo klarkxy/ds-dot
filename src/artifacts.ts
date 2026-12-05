@@ -1120,11 +1120,11 @@ function readLinkBytes(target: string): Buffer | undefined {
   try { return readlinkSync(target, { encoding: 'buffer' }) } catch { return undefined }
 }
 
-export function readSnapshotNode(root: string, rel: string, node: SnapshotNode): Uint8Array | undefined {
+export function readSnapshotNode(root: string, rel: string, node: SnapshotNode, filter?: SnapshotFilter): Uint8Array | undefined {
   const target = join(root, ...rel.split('/'))
   const index = readSnapshotGitIndex(root, process.platform)
   if (!scopeParentClear(root, target, index, process.platform)) return undefined
-  const actual = scanNode(root, target, index, linkAt(target), process.platform)
+  const actual = scanNode(root, target, index, linkAt(target), process.platform, filter && activeSnapshotFilter(filter, process.platform))
   return actual && 'node' in actual && actual.node === node ? actual.body : undefined
 }
 

@@ -6680,7 +6680,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
     } finally { await h.service.dispose(); cleanup() }
   })
 
-  it('accepts an unstaged replacement of a gitlink with a regular file', async () => {
+  it.each(['file', 'directory'])('accepts an unstaged replacement of a gitlink with a regular %s', async kind => {
     const { repo, home, cleanup } = makeSpecRepo('dot-gitlink-replacement-')
     const h = setup(undefined, undefined, home, { git: runGit })
     try {
@@ -6692,10 +6692,29 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       })) as { id: string }
       await finishIsolated(h, id, cwd => {
         rmSync(join(cwd, 'module'), { recursive: true, force: true })
-        writeFileSync(join(cwd, 'module'), 'replacement')
+        if (kind === 'directory') mkdirSync(join(cwd, 'module'))
+        writeFileSync(join(cwd, kind === 'directory' ? 'module/file.ts' : 'module'), 'replacement')
       })
       const commit = h.store.work.change(id)!.isolation!.commitSha!
-      expect(await runGit(['ls-tree', commit, 'module'], repo)).toMatch(/^100644 blob /)
+      expect(await runGit(['ls-tree', '-r', commit, 'module'], repo)).toMatch(/^100644 blob /)
+    } finally { await h.service.dispose(); cleanup() }
+  })
+
+  it('accepts ordinary baseline files under a non-checkout directory still indexed as a gitlink', async () => {
+    const { repo, home, cleanup } = makeSpecRepo('dot-plain-gitlink-baseline-')
+    const h = setup(undefined, undefined, home, { git: runGit })
+    try {
+      const oid = await runGit(['rev-parse', 'HEAD'], repo)
+      await runGit(['update-index', '--add', '--cacheinfo', `160000,${oid},module`], repo)
+      mkdirSync(join(repo, 'module'))
+      writeFileSync(join(repo, 'module', 'file.ts'), 'ordinary baseline')
+      const { id } = JSON.parse(await h.service.manageTask({
+        action: 'create', title: 'Edit', goal: 'edit the file', dir: repo, isolation: 'none', human_review: true,
+      })) as { id: string }
+      await finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'module', 'file.ts'), 'edited'))
+      const change = h.store.work.change(id)!
+      expect(h.store.work.verification(change.closeout!.verificationId)?.subject?.changes)
+        .toEqual([expect.objectContaining({ path: 'module/file.ts', kind: 'modified' })])
     } finally { await h.service.dispose(); cleanup() }
   })
 

@@ -946,15 +946,16 @@ function scopeParentClear(root: string, target: string, index: SnapshotGitIndex 
   for (const component of rel.split('/').slice(0, -1)) {
     current = join(current, component)
     const key = foldRel(relativePath(root, current), platform)
-    if (index?.gitlinks.has(key) || index?.conflicts.has(key)) return false
+    if (index?.conflicts.has(key)) return false
     const stat = lstatSync(current, { throwIfNoEntry: false })
     if (stat && (!stat.isDirectory() || linkAt(current, platform))) return false
+    if (stat && index?.gitlinks.has(key) && existsSync(join(current, '.git'))) return false
   }
   return true
 }
 
 function gitlinkBody(target: string, indexOid: string): Buffer | undefined {
-  if (!existsSync(join(target, '.git'))) return Buffer.from(indexOid)
+  if (!existsSync(join(target, '.git'))) return readdirSync(target).length === 0 ? Buffer.from(indexOid) : undefined
   const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', ...args], { ...gitOptions, cwd: target, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()
   if (git('rev-parse', '--show-prefix') !== '') return undefined
   const head = git('rev-parse', '--verify', 'HEAD^{commit}')
@@ -963,7 +964,7 @@ function gitlinkBody(target: string, indexOid: string): Buffer | undefined {
 
 async function gitlinkBodyAsync(target: string, indexOid: string): Promise<Buffer | undefined> {
   try { await lstatAsync(join(target, '.git')) } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Buffer.from(indexOid)
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return (await readdirAsync(target)).length === 0 ? Buffer.from(indexOid) : undefined
     throw error
   }
   const git = async (...args: string[]) => (await gitExec('git', ['--no-replace-objects', ...args], { ...gitOptions, cwd: target })).stdout.toString().trim()
@@ -982,8 +983,7 @@ function scanNode(root: string, target: string, index: SnapshotGitIndex | undefi
     const stat = lstatSync(target, { throwIfNoEntry: false })
     if (!stat || (stat.isDirectory() && !linked)) {
       const body = stat ? gitlinkBody(target, oid) : Buffer.from(oid)
-      if (!body) throw new SnapshotError(`could not read gitlink ${rel}`)
-      return { node: 'gitlink', body }
+      if (body) return { node: 'gitlink', body }
     }
   }
   return scanLink(root, target, index, linked, platform, rel, key)
@@ -997,8 +997,7 @@ async function scanNodeAsync(root: string, target: string, index: SnapshotGitInd
   const oid = index?.gitlinks.get(key)?.oid
   if (oid && !linked && directory !== false) {
     const body = directory ? await gitlinkBodyAsync(target, oid) : Buffer.from(oid)
-    if (!body) throw new SnapshotError(`could not read gitlink ${rel}`)
-    return { node: 'gitlink', body }
+    if (body) return { node: 'gitlink', body }
   }
   return scanLink(root, target, index, linked, platform, rel, key)
 }
@@ -1036,13 +1035,21 @@ export function readSnapshotNode(root: string, rel: string, node: SnapshotNode):
 
 export function gitlinkOverBaselineFiles(manifest: SnapshotManifest): string | undefined {
   if (!manifest.root || !manifest.saved.some(entry => !entry.node && entry.path.includes('/'))) return undefined
-  const index = readSnapshotGitIndex(manifest.root, process.platform)
+  const root = physicalPath(manifest.root)
+  const index = readSnapshotGitIndex(root, process.platform)
   if (!index?.gitlinks.size) return undefined
+  const checked = new Set<string>()
   for (const entry of manifest.saved) {
     if (entry.node) continue
     for (let slash = entry.path.lastIndexOf('/'); slash > 0; slash = entry.path.lastIndexOf('/', slash - 1)) {
       const parent = entry.path.slice(0, slash)
-      if (index.gitlinks.has(foldRel(parent))) return parent
+      const key = foldRel(parent)
+      if (!index.gitlinks.has(key) || checked.has(key)) continue
+      checked.add(key)
+      const target = join(root, parent)
+      if (!scopeParentClear(root, target, index, process.platform)) continue
+      const node = scanNode(root, target, index, linkAt(target), process.platform)
+      if (node && 'node' in node && node.node === 'gitlink') return parent
     }
   }
   return undefined

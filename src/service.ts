@@ -2009,11 +2009,14 @@ export class DotService {
         const runs = book.listRuns()
         const own = runs.filter(run => run.changeId === change.id)
         if (!changeIsTerminal(change, own) || own.some(run => run.closeReason === 'force-released' || this.host.isRunning(run.sessionId ?? run.requestedSessionId))) return false
-        if (runs.some(run => !runIsTerminal(run) && isSameOrChildPath(isolation.worktree, run.cwd))) return false
+        const physicalWorktree = realpathOrResolve(isolation.worktree)
+        const usesWorktree = (dir: string) => dir !== '' && (
+          isSameOrChildPath(isolation.worktree, dir) || isSameOrChildPath(physicalWorktree, realpathOrResolve(dir))
+        )
+        if (runs.some(run => !runIsTerminal(run) && usesWorktree(run.cwd))) return false
         return !book.listChanges().some(other => other.id !== change.id && (
-          isSameOrChildPath(isolation.worktree, other.cwd) || (other.isolation && (
-            isSameOrChildPath(isolation.worktree, other.isolation.worktree) ||
-            isSameOrChildPath(isolation.worktree, other.isolation.repoRoot)
+          usesWorktree(other.cwd) || (other.isolation && (
+            usesWorktree(other.isolation.worktree) || usesWorktree(other.isolation.repoRoot)
           ))
         ))
       }

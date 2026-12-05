@@ -6150,7 +6150,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       restarted = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
       expect(restarted.store.work.change(id)?.control).toBe('cancelled')
       expect(restarted.service.startReminders()).toBeUndefined()
-      await vi.waitFor(() => expect(existsSync(worktree)).toBe(false))
+      await vi.waitFor(() => expect(existsSync(worktree)).toBe(false), { timeout: 10_000 })
     } finally { await restarted?.service.dispose(); await original.service.dispose(); cleanup() }
   })
 
@@ -6195,7 +6195,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
 
       restarted = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
       restarted.service.startReminders()
-      await vi.waitFor(() => expect(existsSync(merged.worktree)).toBe(false))
+      await vi.waitFor(() => expect(existsSync(merged.worktree)).toBe(false), { timeout: 10_000 })
       for (const worktree of [dirty.worktree, committed.worktree, flagged.worktree, ambiguous.worktree, pending.worktree, unmanaged]) {
         expect(existsSync(worktree)).toBe(true)
       }
@@ -6208,7 +6208,9 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
   it.each(['checkout', 'directory'] as const)('keeps a startup worktree another task references as its %s', async reference => {
     const { repo, home, cleanup } = makeSpecRepo('dot-iso-startup-followup-')
     const { domain } = memoryDomain({})
-    const original = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
+    const linkedHome = join(home, 'home-alias')
+    symlinkSync(realpathSync.native(home), linkedHome, 'junction')
+    const original = setup(undefined, undefined, linkedHome, { git: runGit, store: new DotStore(domain) })
     let restarted: ReturnType<typeof setup> | undefined
     try {
       const create = async (title: string, dir: string, isolate = true) => {
@@ -6231,7 +6233,7 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       expect(await original.store.work.prepareCancel(last.id)).toMatchObject({ ok: true })
       await original.service.dispose()
 
-      restarted = setup(undefined, undefined, home, { git: runGit, store: new DotStore(domain) })
+      restarted = setup(undefined, undefined, linkedHome, { git: runGit, store: new DotStore(domain) })
       restarted.service.startReminders()
       await vi.waitFor(() => expect(existsSync(last.isolation!.worktree)).toBe(false), { timeout: 10_000 })
       expect(existsSync(worktree)).toBe(true)

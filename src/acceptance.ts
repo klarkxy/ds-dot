@@ -259,9 +259,11 @@ function effectiveExclusions(snapshot: SubjectSnapshot): readonly SubjectExclusi
 /** A path-scoped file baseline covers that file; a directory or workspace lock covers its tree. */
 function linkCoveredByRun(run: RunRecord, linkRel: string, root: string, platform: NodeJS.Platform): boolean {
   if (run.writeScope.kind === 'workspace-exclusive') return true
+  const rebased = rebaseSnapshotPath(linkRel, root, run.workspaceRoot, platform)
+  if (rebased === undefined) return false
   let linkAbs: string
   try {
-    linkAbs = absoluteScopePath(root, linkRel, platform)
+    linkAbs = absoluteScopePath(run.workspaceRoot, rebased, platform)
   } catch {
     return false
   }
@@ -269,9 +271,9 @@ function linkCoveredByRun(run: RunRecord, linkRel: string, root: string, platfor
   return run.writeScope.paths.some(scope => {
     let scopeAbs: string
     try {
-      scopeAbs = absoluteScopePath(run.workspaceRoot, scope.path, platform)
+      scopeAbs = snapshotScopeTarget(run.workspaceRoot, scope.path, platform)
     } catch {
-      return false
+      try { scopeAbs = absoluteScopePath(run.workspaceRoot, scope.path, platform) } catch { return false }
     }
     const scopeKey = canonicalPath(scopeAbs, platform)
     if (scope.type === 'file') return scopeKey === linkKey

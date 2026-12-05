@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
+import { subjectMaterial } from './acceptance.ts'
 import type { Timer } from './batcher.ts'
 import type { RawEvent } from './chat.ts'
 import { DEFAULT_SETTINGS, PRESET_ID, RECIPE_HISTORY_MAX, REMINDER_HEAD, type DotContextView, type DotSettings } from './contracts.ts'
@@ -3867,6 +3868,36 @@ describe('DotService work dispatch', () => {
       expect(subject.changes).toEqual([{ path: name, kind: 'deleted' }])
       expect(readSnapshot(join(home, 'artifacts', subject.artifactRef)).manifest.deleted).toEqual([name])
     } finally { await h.service.dispose(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
+  })
+
+  it('accepts an unchanged link in a scoped delivery from a workspace alias', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-alias-link-home-'))
+    const h = setup(undefined, undefined, home)
+    const dir = join(home, 'Checkout')
+    const alias = join(home, 'Alias')
+    const type = process.platform === 'win32' ? 'junction' : 'dir'
+    try {
+      mkdirSync(join(dir, 'scoped'), { recursive: true })
+      mkdirSync(join(dir, 'reference'))
+      symlinkSync(dir, alias, type)
+      symlinkSync(join(dir, 'reference'), join(dir, 'scoped', 'link'), type)
+      const change = await h.service.createWorkChange({ title: 'Scoped change', cwd: alias, goal: 'edit' })
+      const reserved = await h.service.reserveWorkRun({
+        changeId: change.id, root: { workspaceRoot: alias },
+        writeScope: { kind: 'paths', paths: [{ path: 'scoped', type: 'directory' }] },
+      })
+      if (!reserved.ok) throw new Error(reserved.message)
+      expect(await h.service.captureWorkBaseline(reserved.run.id)).toMatchObject({ applied: true })
+      const subject = await h.service.captureWorkSubject(change.id)
+      const runs = h.store.work.listRuns()
+      const look = {
+        read: (id: string) => readSnapshot(join(home, 'artifacts', id)).manifest,
+        live: () => [],
+        body: () => undefined,
+      }
+      expect(subject.exclusions).toEqual([expect.objectContaining({ path: 'scoped/link' })])
+      expect(subjectMaterial(subject, subject.baselineRefs, runs, [], look)).toBeUndefined()
+    } finally { await h.service.dispose(); rmSync(home, { recursive: true, force: true }) }
   })
 
   it('keeps a later review baseline from hiding the pre-work change', async () => {

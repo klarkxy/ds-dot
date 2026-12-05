@@ -589,7 +589,8 @@ describe('GitHub CI delivery', () => {
           user: { login: 'alice' }, head: { ref: number === 2 && headRepoCase === 'missing' ? 'other@canary' : branch, sha: `fork-${number}-sha`, repo: headRepo },
         }
       } else if (path?.includes('/check-runs?')) {
-        body = { check_runs: [{ name: 'build', status: 'completed', conclusion: failing ? 'failure' : 'success' }] }
+        const failed = failing && (headRepoCase !== 'blank' || path.includes('/commits/fork-2-sha/'))
+        body = { check_runs: [{ name: 'build', status: 'completed', conclusion: failed ? 'failure' : 'success' }] }
       } else if (path?.includes('/statuses?')) body = []
       else throw new Error(`Unexpected GitHub request: ${args.join(' ')}`)
       return { stdout: JSON.stringify(body), stderr: '' }
@@ -627,19 +628,19 @@ describe('GitHub CI delivery', () => {
       await expect(h.service.pollGithubNow()).resolves.toEqual({ ok: true, events: 0 })
       failing = true
       now += 10_000
-      await expect(h.service.pollGithubNow()).resolves.toEqual({ ok: true, events: 3 })
+      await expect(h.service.pollGithubNow()).resolves.toEqual({ ok: true, events: headRepoCase === 'blank' ? 1 : 3 })
       const ids = [branchCiTriggerId(repo, branch, 2), ...links.map((_, i) => prCiTriggerId(repo, i + 1, 2))]
       const rows = h.inbox.list().filter(row => row.originSource === 'github-poll')
-      expect(rows).toHaveLength(3)
+      expect(rows).toHaveLength(headRepoCase === 'blank' ? 1 : 3)
       for (const [i, headRepo] of [repo, ...links.map(link => link.headRepo)].entries()) {
+        if (headRepoCase === 'blank' && i !== 2) continue
         const row = rows.find(row => row.deliveryIds.includes(ids[i]!))
         const headRef = i === 2 && headRepoCase === 'missing' ? 'other@canary' : branch
         expect(row).toMatchObject({
           type: 'check_suite.completed', subject: `${repo}:checks:ci@${headRef}`, headRef,
           deliveryIds: [ids[i]], receivedAt: now,
         })
-        if (i === 2 && headRepoCase === 'blank') expect(row).not.toHaveProperty('headRepo')
-        else expect(row).toHaveProperty('headRepo', i === 2 && headRepoCase === 'missing' ? repo : headRepo)
+        expect(row).toHaveProperty('headRepo', i === 2 && headRepoCase === 'missing' ? repo : headRepo)
         if (blankUrl === undefined) {
           const pointer = i === 0 ? `gh api repos/${repo}/commits/base-sha/check-runs` : `${repoUrl}/pull/${i}`
           expect(row).toHaveProperty('url', `${i === 0 ? `${repoUrl}/commit/base-sha` : pointer}/checks`)
@@ -650,7 +651,9 @@ describe('GitHub CI delivery', () => {
         }
       }
       for (const [i, link] of links.entries()) {
-        if (headRepoCase === 'fork' || headRepoCase === 'blank' && i === 1) {
+        if (headRepoCase === 'blank' && i === 0) {
+          expect(h.store.links.find(l => l.id === link.id)?.lastEvent?.url).toBe(`${repoUrl}/actions/runs/0`)
+        } else if (headRepoCase === 'fork' || headRepoCase === 'blank') {
           expect(h.store.links.find(l => l.id === link.id)?.lastEvent?.url).toBe(`https://github.com/${repo}/pull/${i + 1}/checks`)
         }
         if (blankUrl !== undefined && i === 0) {
@@ -658,14 +661,15 @@ describe('GitHub CI delivery', () => {
           expect(event?.title).toContain('PR #1 CI failure')
           expect(event).not.toHaveProperty('url')
         }
-        expect(h.service.githubPollCursorStore.getPrCiBaseline(repo, i + 1)).toMatchObject({ revision: 2, updatedAt: now })
+        if (headRepoCase === 'blank' && i === 0) expect(h.service.githubPollCursorStore.getPrCiBaseline(repo, i + 1)?.revision).toBe(1)
+        else expect(h.service.githubPollCursorStore.getPrCiBaseline(repo, i + 1)).toMatchObject({ revision: 2, updatedAt: now })
       }
       expect(h.store.links.find(l => l.id === suffixLink.id)?.lastEvent).toBeUndefined()
-      expect(h.service.githubPollCursorStore.getCiBaseline(repo)).toMatchObject({ revision: 2, updatedAt: now })
+      if (headRepoCase !== 'blank') expect(h.service.githubPollCursorStore.getCiBaseline(repo)).toMatchObject({ revision: 2, updatedAt: now })
       now += 10_000
       await expect(h.service.pollGithubNow()).resolves.toEqual({ ok: true, events: 0 })
-      expect(h.service.githubPollCursorStore.getCiBaseline(repo)?.revision).toBe(2)
-      expect(h.inbox.list()).toHaveLength(5)
+      expect(h.service.githubPollCursorStore.getCiBaseline(repo)?.revision).toBe(headRepoCase === 'blank' ? 1 : 2)
+      expect(h.inbox.list()).toHaveLength(headRepoCase === 'blank' ? 3 : 5)
     } finally {
       await h.service.dispose()
       h.cleanup()

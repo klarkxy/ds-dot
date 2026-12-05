@@ -34,7 +34,7 @@ export const GH_AVAILABILITY_CACHE_TTL_MS = 30 * 60_000
 
 function buildPollCiInput(event: {
   repo: string; sourceId: string; deliveryId: string; receivedAt: number
-  headRef: string; headRepo: string; title: string; summary: string; url?: string
+  headRef: string; headRepo?: string; title: string; summary: string; url?: string
 }) {
   const { sourceId, deliveryId, receivedAt, ...view } = event
   return finalizeGithubEvent(normalizeGithubCi({
@@ -1247,7 +1247,7 @@ export class GithubPoller {
       if (nowFailures.length === 0) continue
 
       const headRef = pr.head.ref
-      const headRepo = pr.head.repo?.full_name ?? repo
+      const headRepo = pr.head.repo == null ? repo : pr.head.repo.full_name || target.headRepo
       const prUrl = pr.html_url.trim()
       const summary = ciSummary(snapshot, `${repo}#${target.number} (${headRef})`, prUrl)
       const outcome = await this.deps.adapter.receive(buildPollCiInput({

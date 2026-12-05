@@ -131,8 +131,11 @@ describe('thread normalization across webhook and poll', () => {
     expect(hook('pull_request_review', { action: 'submitted', pull_request: pr, review: blank })).toMatchObject({
       type: 'pull_request_review.submitted', summary: 'state submitted',
     })
-    expect(buildCommentInboxInput({ ...thread, kind: 'review', comment: blank })).toMatchObject({
-      type: 'pull_request_review.commented', summary: 'state commented',
+    expect(buildCommentInboxInput({ ...thread, kind: 'review', comment: { ...blank, body: 'review text' } })).toMatchObject({
+      type: 'pull_request_review.commented', summary: 'state commented — review text',
+    })
+    expect(buildCommentInboxInput({ ...thread, kind: 'review', comment: { ...blank, state: 'APPROVED' } })).toMatchObject({
+      type: 'pull_request_review.approved', summary: 'state approved',
     })
   })
 

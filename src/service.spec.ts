@@ -6651,6 +6651,17 @@ describe.skipIf(!worktreeGitAvailable)('task worktree isolation', { timeout: 30_
       }
       const result = finishIsolated(h, id, write, kind === 'out-of-scope' ? JSON.stringify([{ path: 'a.ts', type: 'file' }]) : undefined)
       await expect(result).rejects.toThrow(/re-run from a fresh baseline/)
+      if (kind === 'no-links') {
+        const rerun = await finishIsolated(h, id, cwd => writeFileSync(join(cwd, 'a.ts'), 'rerun edit'))
+        const change = h.store.work.change(id)!
+        const verificationId = change.closeout!.verificationId
+        expect(h.store.work.verification(verificationId)?.subject?.changes)
+          .toEqual([expect.objectContaining({ path: 'a.ts', kind: 'modified' })])
+        expect(h.service.readWorkSource(id, 'change', 'a.ts', {
+          verificationId, inputRef: change.currentInputRef, inputRevision: change.currentRevision,
+        }, { view: 'diff' })).toMatchObject({ ok: true, body: expect.stringContaining('-task edit') })
+        expect(h.store.work.run(rerun)?.baselineRefs).toHaveLength(1)
+      }
     } finally { await h.service.dispose(); cleanup() }
   })
   it('excludes unsafe symlink placeholders without aborting baseline capture or delivery', async () => {

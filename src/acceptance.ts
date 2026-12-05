@@ -100,9 +100,44 @@ export interface SubjectLook {
   live(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly string[] | undefined
   body(workspaceRoot: string, path: string, node?: SnapshotNode): Uint8Array | undefined
   writeScopeLinkGap?(run: RunRecord): string | undefined
-  baselineLinkGap?(baseline: BaselineRef): string | undefined
+  isLegacyBaseline?(baseline: SubjectSnapshot): boolean
   /** Scan-time exclusions currently in the workspace. Undefined means the tree could not be read. */
   boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | undefined
+}
+
+function writerBaselineIds(runs: readonly RunRecord[]): ReadonlySet<string> {
+  return new Set(runs.filter(run => run.kind !== 'review' && scopeWrites(run.writeScope)).flatMap(run => run.baselineRefs.map(ref => ref.artifactRef)))
+}
+
+export function deliveryBaselines(
+  baselines: readonly BaselineRef[], runs: readonly RunRecord[], look: SubjectLook, platform: NodeJS.Platform = process.platform,
+): readonly BaselineRef[] {
+  if (!look.isLegacyBaseline) return baselines
+  const writers = writerBaselineIds(runs)
+  const fresh: BaselineRef[] = []
+  const selected: BaselineRef[] = []
+  for (let i = baselines.length - 1; i >= 0; i--) {
+    const ref = baselines[i]!
+    if (writers.has(ref.artifactRef)) {
+      const snapshot = look.read(ref.artifactRef)
+      if (snapshot && look.isLegacyBaseline(snapshot)) {
+        if (fresh.some(item => item.scopeKey === ref.scopeKey && samePhysicalPath(item.workspaceRoot, ref.workspaceRoot, platform))) continue
+      } else if (snapshot) fresh.push(ref)
+    }
+    selected.push(ref)
+  }
+  return selected.reverse()
+}
+
+export function baselineLinkGap(baselines: readonly BaselineRef[], runs: readonly RunRecord[], look: SubjectLook): string | undefined {
+  const writers = writerBaselineIds(runs)
+  for (const ref of baselines) {
+    if (!writers.has(ref.artifactRef)) continue
+    if (!artifactId(ref.artifactRef)) return `baseline ${ref.artifactRef} is not a single relative id`
+    const snapshot = look.read(ref.artifactRef)
+    if (!snapshot) return `baseline ${ref.artifactRef} is missing or incomplete`
+    if (look.isLegacyBaseline?.(snapshot)) return `baseline ${ref.artifactRef} uses a legacy Git format; re-run from a fresh baseline`
+  }
 }
 
 /**
@@ -471,18 +506,15 @@ export function subjectMaterial(
     if (!baseline) return `baseline ${ref.artifactRef} is missing or incomplete`
     if (!samePhysicalPath(baseline.root, ref.workspaceRoot, platform)) return `baseline ${ref.artifactRef} is not ${ref.workspaceRoot}`
   }
-  for (const run of runs) {
-    if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
-    for (const ref of run.baselineRefs) {
-      const gap = look.baselineLinkGap?.(ref)
-      if (gap) return gap
-    }
-  }
+  const selected = deliveryBaselines(baselines, runs, look, platform)
+  const selectedRefs = new Set(selected.map(ref => ref.artifactRef))
+  const baselineGap = baselineLinkGap(selected, runs, look)
+  if (baselineGap) return baselineGap
   for (const ref of evidenceRefs) {
     const gap = evidenceRefGap(ref)
     if (gap) return gap
   }
-  const prior = writerPrior(baselines, runs, ref => look.read(ref), subject.workspaceRoot, platform)
+  const prior = writerPrior(selected, runs, ref => look.read(ref), subject.workspaceRoot, platform)
   if (prior.missing) return `baseline ${prior.missing} is missing or incomplete`
   const scopedPrior = prior.files.filter(file => scoped(file.path))
   const restored = gitlinkOverBaselineFiles(scopedPrior, manifest.saved, platform)
@@ -504,6 +536,7 @@ export function subjectMaterial(
   for (const run of runs) {
     if (run.kind === 'review' || !scopeWrites(run.writeScope)) continue
     for (const ref of run.baselineRefs) {
+      if (!selectedRefs.has(ref.artifactRef)) continue
       const baseline = look.read(ref.artifactRef)
       const recorded = declaredExclusions(baseline)
       if (!baseline || recorded === undefined) continue
@@ -516,7 +549,7 @@ export function subjectMaterial(
       if (!sameExclusionSet(scopedBaseline, scopedDelivery, platform)) return 'source link appeared or changed'
     }
   }
-  for (const ref of subject.baselineRefs) {
+  for (const ref of selected) {
     const baseline = look.read(ref.artifactRef)
     if (!baseline) continue
     for (const entry of baseline.saved) {

@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
-  captureScope, captureScopeAsync, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync,
+  baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync, snapshotScopeTarget,
   saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SNAPSHOT_MAX_FILE_BYTES,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
@@ -20,6 +20,45 @@ import type { BaselineRef, RunRecord } from './work.ts'
 function tmp(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix))
 }
+
+it('matches a baseline through a root junction without following child links', async () => {
+  const base = tmp('dot-baseline-alias-')
+  const root = join(base, 'Project')
+  const alias = join(base, 'Alias')
+  const outside = join(base, 'ProjectBackup')
+  try {
+    mkdirSync(root)
+    mkdirSync(outside)
+    writeFileSync(join(root, 'file.txt'), 'body')
+    writeFileSync(join(outside, 'file.txt'), 'body')
+    const type = process.platform === 'win32' ? 'junction' : 'dir'
+    symlinkSync(root, alias, type)
+    symlinkSync(outside, join(root, 'escape'), type)
+    const body = Buffer.from('body')
+    const manifest = { root, saved: [{ path: 'file.txt', sha256: sha256(body), bytes: body.length }], deleted: [] }
+    const run = { cwd: alias, workspaceRoot: alias, writeScope: { kind: 'workspace-exclusive' as const } }
+    expect(baselineCaptures({ ...run, cwd: outside, workspaceRoot: outside }, manifest).ok).toBe(false)
+    expect(baselineCaptures({ ...run, writeScope: { kind: 'paths', paths: [{ path: 'escape/file.txt', type: 'file' }] } }, manifest).ok).toBe(false)
+    expect(baselineCaptures(run, manifest)).toEqual({ ok: true })
+    expect((await captureScopeAsync(alias, join(alias, 'file.txt'), 'file')).files.map(file => file.path)).toEqual(['file.txt'])
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+it('rejects a scope through a link below the workspace boundary', () => {
+  const base = tmp('dot-scope-link-boundary-')
+  const root = join(base, 'Project')
+  const alias = join(base, 'Alias')
+  try {
+    mkdirSync(root)
+    const type = process.platform === 'win32' ? 'junction' : 'dir'
+    symlinkSync(root, alias, type)
+    expect(snapshotScopeTarget(root, alias)).toBe(root)
+    symlinkSync(root, join(root, 'Nested'), type)
+    expect(() => snapshotScopeTarget(root, join(alias, 'Nested', 'file.txt'))).toThrow(/refusing to follow a link/)
+  } finally { rmSync(base, { recursive: true, force: true }) }
+})
 
 const gitAvailable = (() => {
   try {

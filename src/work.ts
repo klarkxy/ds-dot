@@ -3,7 +3,7 @@
  * runs themselves. There is no lock table. The short lane only commits; a
  * caller reads the workspace outside it and must pass the revision it saw.
  */
-import { lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs'
 import path from 'node:path'
 import { subjectKey, subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import { totalUsage } from './context.ts'
@@ -490,6 +490,45 @@ export function canonicalPath(value: string, platform: NodeJS.Platform = process
   return platform === 'win32' ? trimmed.toLowerCase() : trimmed
 }
 
+export function physicalPath(value: string): string {
+  const resolved = realpathSync.native(value)
+  if (process.platform !== 'win32') return resolved
+  return resolved.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\([a-z]:)/i, '$1')
+}
+
+function physicalLocation(value: string, platform: NodeJS.Platform): string {
+  if (platform !== process.platform) return canonicalPath(value, platform)
+  try { return physicalPath(value) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return platform === 'win32' ? path.win32.resolve(value) : path.posix.resolve(value)
+  }
+  const api = platform === 'win32' ? path.win32 : path.posix
+  const absolute = api.resolve(value)
+  const parent = api.dirname(absolute)
+  if (parent === absolute) return canonicalPath(value, platform)
+  const leaf = api.basename(absolute)
+  const base = physicalLocation(parent, platform)
+  const folded = api.join(base, leaf.toLowerCase())
+  return platform === 'win32' && !existsSync(folded) ? folded : api.join(base, leaf)
+}
+
+function identitySpelling(value: string, platform: NodeJS.Platform): string {
+  const location = physicalLocation(value, platform)
+  return platform === 'win32' ? location.replaceAll('\\', '/').replace(/^[A-Z]:/, drive => drive.toLowerCase()) : location
+}
+
+export function samePhysicalPath(left: string, right: string, platform: NodeJS.Platform = process.platform): boolean {
+  return !!left && !!right && identitySpelling(left, platform) === identitySpelling(right, platform)
+}
+
+export function relativePhysicalPath(parent: string, child: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (!parent || !child) return undefined
+  const base = identitySpelling(parent, platform)
+  const target = identitySpelling(child, platform)
+  if (target === base) return ''
+  const prefix = base.endsWith('/') ? base : base + '/'
+  return target.startsWith(prefix) ? target.slice(prefix.length) : undefined
+}
+
 function resolveSegmentOnDisk(dir: string, segment: string, api: typeof path.win32): string | undefined {
   let entries: string[] | undefined
   try {
@@ -501,8 +540,8 @@ function resolveSegmentOnDisk(dir: string, segment: string, api: typeof path.win
     const exact = entries.find(entry => entry === segment)
     if (exact) return api.join(dir, exact)
     const folded = segment.toLowerCase()
-    const matched = entries.find(entry => entry.toLowerCase() === folded)
-    if (matched) return api.join(dir, matched)
+    const matches = entries.filter(entry => entry.toLowerCase() === folded)
+    if (matches.length === 1 && existsSync(api.join(dir, segment))) return api.join(dir, matches[0]!)
   }
   const candidate = api.join(dir, segment)
   let stat: BigIntStats | undefined
@@ -576,10 +615,15 @@ export function onDiskPath(value: string, platform: NodeJS.Platform = process.pl
   return current
 }
 
-function sameSessionCwd(actual: string, expectedCanonical: string, platform: NodeJS.Platform): boolean {
-  if (canonicalPath(actual, platform) === expectedCanonical) return true
-  if (platform !== 'win32' || process.platform !== 'win32') return false
-  return canonicalPath(onDiskPath(actual, platform), platform) === canonicalPath(onDiskPath(expectedCanonical, platform), platform)
+function taskPath(value: string, platform: NodeJS.Platform): string {
+  const canonical = canonicalPath(value, platform)
+  if (platform === 'win32' && platform === process.platform) {
+    let actual: string
+    try { actual = physicalPath(value) } catch { return canonical }
+    try { if (physicalPath(canonical) === actual) return canonical } catch { /* preserve the existing path */ }
+    return path.win32.resolve(value)
+  }
+  return canonical
 }
 
 function pathContains(parent: string, child: string, platform: NodeJS.Platform): boolean {
@@ -602,8 +646,8 @@ export interface RootHint { readonly workspaceRoot?: string; readonly gitCommonD
 
 /** The mutual-exclusion root is the Git common dir when known, otherwise the checkout root. */
 export function workspaceIdentity(cwd: string, hint: RootHint = {}, platform: NodeJS.Platform = process.platform): { workspaceRoot: string; exclusiveRoot: string; uncertainBoundary: boolean } {
-  const root = canonicalPath(hint.workspaceRoot ?? cwd, platform)
-  const common = hint.gitCommonDir ? canonicalPath(hint.gitCommonDir, platform) : undefined
+  const root = taskPath(hint.workspaceRoot ?? cwd, platform)
+  const common = hint.gitCommonDir ? taskPath(hint.gitCommonDir, platform) : undefined
   return { workspaceRoot: root, exclusiveRoot: common ?? root, uncertainBoundary: hint.uncertain === true }
 }
 
@@ -639,7 +683,24 @@ export function scopeKey(scope: WriteScope, root: string, platform: NodeJS.Platf
 
 function scopePaths(scope: WriteScope, cwd: string, platform: NodeJS.Platform): readonly string[] {
   if (scope.kind === 'workspace-exclusive') return []
-  return scope.paths.map(item => canonicalPath(absoluteScopePath(cwd, item.path, platform), platform))
+  const api = platform === 'win32' ? path.win32 : path.posix
+  return scope.paths.map(item => api.normalize(absoluteScopePath(cwd, item.path, platform)))
+}
+
+function expandShortScopeNames(scope: WriteScope, root: string, platform: NodeJS.Platform): WriteScope {
+  if (scope.kind !== 'paths' || platform !== 'win32' || process.platform !== 'win32') return scope
+  const api = path.win32
+  const diskRoot = onDiskPath(root, platform)
+  return { kind: 'paths', paths: scope.paths.map(item => {
+    const absolute = api.normalize(absoluteScopePath(root, item.path, platform))
+    const spelling = onDiskPath(absolute, platform)
+    if (isSameOrChildPath(root, absolute, platform)) {
+      const relative = api.relative(diskRoot, spelling)
+      if (relative.toLowerCase() === api.relative(root, absolute).toLowerCase()) return item
+      return { ...item, path: api.isAbsolute(item.path) ? spelling : relative }
+    }
+    return spelling.toLowerCase() === absolute.toLowerCase() ? item : { ...item, path: spelling }
+  }) }
 }
 
 export function scopeWrites(scope: WriteScope): boolean {
@@ -666,22 +727,21 @@ export function occupantsConflict(left: Occupant, right: Occupant, platform: Nod
   const leftExclusive = left.writeScope.kind === 'workspace-exclusive'
   const rightExclusive = right.writeScope.kind === 'workspace-exclusive'
   if (leftExclusive || rightExclusive) {
-    if (left.exclusiveRoot.length > 0 && left.exclusiveRoot === right.exclusiveRoot) return true
+    if (samePhysicalPath(left.exclusiveRoot, right.exclusiveRoot, platform)) return true
     if (leftExclusive && rightExclusive) return rootsOverlap(left.workspaceRoot, right.workspaceRoot, platform)
     const holder = leftExclusive ? left : right
     const other = leftExclusive ? right : left
     if (!holder.workspaceRoot) return true
-    const covered = canonicalPath(holder.workspaceRoot, platform)
-    return scopePaths(other.writeScope, other.cwd, platform).some(item => pathsOverlap(covered, item, platform))
+    return scopePaths(other.writeScope, other.cwd, platform).some(item => rootsOverlap(holder.workspaceRoot, item, platform))
   }
   const leftPaths = scopePaths(left.writeScope, left.cwd, platform)
   const rightPaths = scopePaths(right.writeScope, right.cwd, platform)
-  return leftPaths.some(item => rightPaths.some(other => pathsOverlap(item, other, platform)))
+  return leftPaths.some(item => rightPaths.some(other => rootsOverlap(item, other, platform)))
 }
 
 function rootsOverlap(left: string, right: string, platform: NodeJS.Platform): boolean {
   if (!left || !right) return true
-  return pathsOverlap(canonicalPath(left, platform), canonicalPath(right, platform), platform)
+  return relativePhysicalPath(left, right, platform) !== undefined || relativePhysicalPath(right, left, platform) !== undefined
 }
 
 /** Persistent run order is the numeric id when present, then the string id for stable ties. */
@@ -1085,7 +1145,7 @@ export class WorkBook {
       await this.commit('inputs', inputRow.id, inputRow)
       this.inputs.set(inputRow.id, inputRow)
       const change: ChangeRecord = {
-        id: changeId, title: input.title, cwd: canonicalPath(input.cwd, this.platform), baselineRefs: [],
+        id: changeId, title: input.title, cwd: taskPath(input.cwd, this.platform), baselineRefs: [],
         currentRevision: 1, currentInputRef: inputRow.id, control: 'open',
         steps: inputRow.steps.map(step => ({ stepRef: step.stepRef, done: false, inputRef: inputRow.id })),
         maxConcurrentRuns: clampConcurrency(input.maxConcurrentRuns), priority: input.priority ?? 2,
@@ -1148,7 +1208,7 @@ export class WorkBook {
       const next: ChangeRecord = {
         ...kept,
         ...(patch.title !== undefined ? { title: patch.title } : {}),
-        ...(patch.cwd !== undefined ? { cwd: canonicalPath(patch.cwd, this.platform) } : {}),
+        ...(patch.cwd !== undefined ? { cwd: taskPath(patch.cwd, this.platform) } : {}),
         ...(oversight ? { oversight } : {}),
         currentRevision: inputRow.revision,
         currentInputRef: inputRow.id,
@@ -1298,11 +1358,12 @@ export class WorkBook {
       }
       const active = [...this.runs.values()].filter(row => row.changeId === change.id && !TERMINAL.has(row.phase))
       if (active.length >= change.maxConcurrentRuns) return { ok: false, code: 'quota', message: `${change.id} already has ${active.length} open runs` }
-      const cwd = canonicalPath(input.cwd ?? change.cwd, this.platform)
+      const cwd = taskPath(input.cwd ?? change.cwd, this.platform)
       const hint = input.root ?? {}
       const identity = workspaceIdentity(cwd, hint, this.platform)
+      const writeScope = expandShortScopeNames(input.writeScope, identity.workspaceRoot, this.platform)
       const uncertainBoundary = identity.uncertainBoundary || (input.writeScope.kind === 'workspace-exclusive' && hint.workspaceRoot === undefined && hint.gitCommonDir === undefined)
-      const candidate: Occupant = { id: 'next', cwd, workspaceRoot: identity.workspaceRoot, exclusiveRoot: identity.exclusiveRoot, uncertainBoundary, writeScope: input.writeScope }
+      const candidate: Occupant = { id: 'next', cwd, workspaceRoot: identity.workspaceRoot, exclusiveRoot: identity.exclusiveRoot, uncertainBoundary, writeScope }
       const blockers = this.blockerIds(candidate, input.external ?? [])
       if (blockers.length > 0) return { ok: false, code: 'conflict', message: `blocked by ${blockers.join(', ')}`, blockers }
       const at = input.at ?? Date.now()
@@ -1316,7 +1377,7 @@ export class WorkBook {
         id, changeId: change.id, kind: input.kind ?? 'work', inputRevision: material.revision, inputRef: material.id,
         stepRefs: [...(input.stepRefs ?? material.steps.map(step => step.stepRef))], cwd,
         workspaceRoot: identity.workspaceRoot, exclusiveRoot: identity.exclusiveRoot, uncertainBoundary,
-        writeScope: input.writeScope, baselineRefs: [], requestedSessionId: `session-${id}`, creation: 'intent',
+        writeScope, baselineRefs: [], requestedSessionId: `session-${id}`, creation: 'intent',
         access: input.kind === 'review' ? 'read' : scopeWrites(input.writeScope) ? 'write' : 'read',
         deliveries: [delivery], phase: 'reserved', ...(input.reworkOf ? { reworkOf: input.reworkOf } : {}),
         ...input.kind !== 'review' && scopeWrites(input.writeScope) && input.taskPermission ? { taskPermission: input.taskPermission } : {},
@@ -1363,7 +1424,7 @@ export class WorkBook {
     if (gate) return gate
     if (!scopeWrites(run.writeScope)) return { ok: true }
     const key = scopeKey(run.writeScope, run.workspaceRoot, this.platform)
-    const ref = run.baselineRefs.find(item => item.scopeKey === key && item.workspaceRoot === run.workspaceRoot)
+    const ref = run.baselineRefs.find(item => item.scopeKey === key && samePhysicalPath(item.workspaceRoot, run.workspaceRoot, this.platform))
     if (!ref) return { ok: false, code: 'baseline', message: `${runId} has no published baseline for ${key}` }
     return { ok: true }
   }
@@ -1425,7 +1486,7 @@ export class WorkBook {
       }
       const subject = detail.subject
       if (!detail.reviewRunId && !detail.reviewerSessionId) {
-        if (subject && canonicalPath(change.cwd, this.platform) !== canonicalPath(subject.workspaceRoot, this.platform)) {
+        if (subject && !samePhysicalPath(change.cwd, subject.workspaceRoot, this.platform)) {
           return { ok: false, code: 'ownership', message: 'delivery workspace does not match the change' }
         }
       } else if (detail.reviewRunId || detail.reviewerSessionId || subject) {
@@ -1711,7 +1772,7 @@ export class WorkBook {
       if (gate) return gate
       const sameId = actual.sessionId === run.requestedSessionId
       const cwdKnown = actual.cwd !== undefined
-      const cwdMatches = cwdKnown && sameSessionCwd(actual.cwd!, run.cwd, this.platform)
+      const cwdMatches = cwdKnown && samePhysicalPath(actual.cwd!, run.cwd, this.platform)
       const expectedPreset = run.expectedPreset
       const presetRequired = expectedPreset !== undefined
       const presetKnown = actual.preset !== undefined
@@ -1843,7 +1904,7 @@ export class WorkBook {
       if (run.actionClaim !== 'session' && run.creation !== 'inflight') return { ok: true, creation: run.creation, held: false }
       const sameId = actual.sessionId === run.requestedSessionId
       const cwdKnown = actual.cwd !== undefined
-      const cwdMatches = cwdKnown && sameSessionCwd(actual.cwd!, run.cwd, this.platform)
+      const cwdMatches = cwdKnown && samePhysicalPath(actual.cwd!, run.cwd, this.platform)
       const expectedPreset = run.expectedPreset
       const presetRequired = expectedPreset !== undefined
       const presetKnown = actual.preset !== undefined
@@ -2284,7 +2345,7 @@ export class WorkBook {
         [...this.verifications.values()].some(row => row.changeId === expected.id)) {
         return { ok: false, code: 'stale', message: `${expected.id} already has execution history or changed while preparing isolation. Keep it intact; create a separate isolated task if that still meets the goal.` }
       }
-      const next: ChangeRecord = { ...current, cwd: canonicalPath(cwd, this.platform), isolation, updatedAt: isolation.at }
+      const next: ChangeRecord = { ...current, cwd: taskPath(cwd, this.platform), isolation, updatedAt: isolation.at }
       await this.commit('changes', next.id, next)
       this.changes.set(next.id, next)
       this.currentRevision += 1
@@ -2524,8 +2585,8 @@ export class WorkBook {
     if (!reviewerSessionId || reviewerSessionId !== review.sessionId) return { code: 'ownership', message: 'reviewer session does not match the review run' }
     if (writers.some(run => run.sessionId === reviewerSessionId || run.requestedSessionId === reviewerSessionId)) return { code: 'ownership', message: 'reviewer session is a writer' }
     if (!subject) return { code: 'stale', message: 'verification has no delivery subject' }
-    if (canonicalPath(review.workspaceRoot, this.platform) !== canonicalPath(subject.workspaceRoot, this.platform)) return { code: 'ownership', message: 'review workspace does not match the delivery' }
-    if (canonicalPath(review.cwd, this.platform) !== canonicalPath(subject.cwd, this.platform)) return { code: 'ownership', message: 'review cwd does not match the delivery' }
+    if (!samePhysicalPath(review.workspaceRoot, subject.workspaceRoot, this.platform)) return { code: 'ownership', message: 'review workspace does not match the delivery' }
+    if (!samePhysicalPath(review.cwd, subject.cwd, this.platform)) return { code: 'ownership', message: 'review cwd does not match the delivery' }
     if (review.writeScope.kind !== 'workspace-exclusive') return { code: 'ownership', message: `${review.id} does not hold the workspace` }
     if (review.inputRef !== inputRef || review.inputRevision !== inputRevision) return { code: 'stale', message: 'review is bound to a different input' }
     return undefined
@@ -2593,9 +2654,9 @@ export class WorkBook {
       const exclusive = row.writeScope.kind === 'workspace-exclusive'
       const occupant: Occupant = {
         id: row.id,
-        cwd: canonicalPath(row.cwd, this.platform),
-        workspaceRoot: row.workspaceRoot ? canonicalPath(row.workspaceRoot, this.platform) : '',
-        exclusiveRoot: row.exclusiveRoot ? canonicalPath(row.exclusiveRoot, this.platform) : '',
+        cwd: taskPath(row.cwd, this.platform),
+        workspaceRoot: row.workspaceRoot ? taskPath(row.workspaceRoot, this.platform) : '',
+        exclusiveRoot: row.exclusiveRoot ? taskPath(row.exclusiveRoot, this.platform) : '',
         uncertainBoundary: row.uncertainBoundary === true || exclusive && !row.workspaceRoot,
         writeScope: row.writeScope,
       }

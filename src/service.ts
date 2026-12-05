@@ -15,7 +15,7 @@ import { APPROVAL_DETAIL_LIMIT, approvalNotice, isTaskMergeCommand, taskMergeCom
 import type { IntendedRunPermission } from './approval-safe-auto.ts'
 import { createTwoFilesPatch } from 'diff'
 import { writerPrior, contributionGap, parseEvidenceRef, reportBullet, deliveryScope, rebaseSnapshotPath, scopeContainsPath, type DeliverySubject, type SubjectLook } from './acceptance.ts'
-import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, baselineCaptures, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile } from './artifacts.ts'
+import { captureScopeAsync, defaultIgnoreCover, foldRel, gitIgnoredPathsAsync, ignoreCovered, isLinkReason, pruneSnapshots, readManifest, readSnapshotEntry, relativePath, saveSnapshot, scanScope, scanScopeAsync, snapshotFilter, snapshotScopeTarget, baselineCaptures, wipeArtifacts, SnapshotSourceError, type SnapshotExclusion, type SnapshotFile } from './artifacts.ts'
 import { attentionItems } from './board-groups.ts'
 import { renderBrief, renderSupplement, runTitle } from './brief.ts'
 import { bindRunSession, cancelWork, countRelayInserts, finishWork, launchReservedRun, observeRun, reconcileRun, supplementRun } from './execution.ts'
@@ -29,7 +29,7 @@ import {
   occupantOf, pathScope, plannedOccupant, plannedScope, requirementList, samePathList,
   stepList, verifyRefusal,
 } from './work-actions.ts'
-import { absoluteScopePath, canonicalPath, onDiskPath, changeIsTerminal, DEFAULT_RUN_ORIGIN, MAX_COMPLETED_CHANGES, InputShapeError, inputContractError, isSameOrChildPath, occupantsConflict, runCostTotals, runIsTerminal, scopeWithinRoot, scopeWrites, type ChangeRecord, type Constraint, type Occupant, type Requirement, type RootHint, type RunOrigin, type RunRecord, type TaskIsolation, type WorkRefusal, type WriteScope } from './work.ts'
+import { absoluteScopePath, canonicalPath, onDiskPath, changeIsTerminal, DEFAULT_RUN_ORIGIN, MAX_COMPLETED_CHANGES, InputShapeError, inputContractError, isSameOrChildPath, occupantsConflict, physicalPath, relativePhysicalPath, runCostTotals, runIsTerminal, samePhysicalPath, scopeWrites, type ChangeRecord, type Constraint, type Occupant, type Requirement, type RootHint, type RunOrigin, type RunRecord, type TaskIsolation, type WorkRefusal, type WriteScope } from './work.ts'
 import type { ShownView, ViewAnswer } from '@klarkxy/dsh-deep-view/contracts'
 import { GITHUB_AUTHOR_ASSOCIATIONS } from './contracts.ts'
 import { DotCards, cardAnswerText, type DotCardRecord } from './card-state.ts'
@@ -2009,9 +2009,8 @@ export class DotService {
         const runs = book.listRuns()
         const own = runs.filter(run => run.changeId === change.id)
         if (!changeIsTerminal(change, own) || own.some(run => run.closeReason === 'force-released' || this.host.isRunning(run.sessionId ?? run.requestedSessionId))) return false
-        const physicalWorktree = realpathOrResolve(isolation.worktree)
         const usesWorktree = (dir: string) => dir !== '' && (
-          isSameOrChildPath(isolation.worktree, dir) || isSameOrChildPath(physicalWorktree, realpathOrResolve(dir))
+          isSameOrChildPath(isolation.worktree, dir) || relativePhysicalPath(isolation.worktree, dir) !== undefined
         )
         if (runs.some(run => !runIsTerminal(run) && usesWorktree(run.cwd))) return false
         return !book.listChanges().some(other => other.id !== change.id && (
@@ -3959,7 +3958,7 @@ export class DotService {
     const dirs = approvalArgCwds(input.arguments, input.cwd ?? run?.cwd)
     return input.viaSubagent !== true && run?.access === 'write' && !runIsTerminal(run)
       && isolation?.kind === 'worktree' && isolation.state === 'active'
-      && dirs !== null && [run.cwd, input.cwd ?? run.cwd, ...dirs].every(dir => isSameOrChildPath(isolation.worktree, dir))
+      && dirs !== null && [run.cwd, input.cwd ?? run.cwd, ...dirs].every(dir => relativePhysicalPath(isolation.worktree, dir) !== undefined)
       ? isolation : undefined
   }
 
@@ -3975,11 +3974,11 @@ export class DotService {
       if (overrides === null || overrides.length > 1) return undefined
       const cwd = overrides[0] ?? baseCwd
       if (!cwd) return undefined
-      const worktreeRoot = realpathSync(isolation.worktree)
-      const actualCwd = realpathSync(cwd)
-      if (!isSameOrChildPath(worktreeRoot, actualCwd)) return undefined
+      const worktreeRoot = physicalPath(isolation.worktree)
+      const actualCwd = physicalPath(cwd)
+      if (relativePhysicalPath(worktreeRoot, actualCwd) === undefined) return undefined
       const topLevel = await this.git()(['rev-parse', '--show-toplevel'], actualCwd)
-      if (canonicalPath(realpathSync(topLevel)) !== canonicalPath(worktreeRoot)) return undefined
+      if (physicalPath(topLevel) !== worktreeRoot) return undefined
       const [urls, ref, tags, pushSubmodules, recurseSubmodules] = await Promise.all([
         this.git()(['remote', 'get-url', '--push', '--all', remote], actualCwd),
         this.git()(['symbolic-ref', 'HEAD'], actualCwd),
@@ -4893,7 +4892,7 @@ export class DotService {
 
   private sameRealPath(left: string, right: string): boolean {
     try {
-      return canonicalPath(realpathSync.native(left)) === canonicalPath(realpathSync.native(right))
+      return physicalPath(left) === physicalPath(right)
     } catch {
       return false
     }
@@ -4985,20 +4984,20 @@ export class DotService {
     const run = this.store.work.run(runId)
     if (!run) throw new DotError('dot/invalid', `unknown run ${runId}`)
     if (!scopeWrites(run.writeScope)) throw new DotError('dot/invalid', `${runId} does not write, so it has no baseline`)
-    const root = run.workspaceRoot
+    const root = existsSync(run.workspaceRoot) ? physicalPath(run.workspaceRoot) : run.workspaceRoot
     const scopes = run.writeScope.kind === 'workspace-exclusive'
       ? [{ path: root, type: 'directory' as const }]
       : run.writeScope.paths
     if (scopes.length === 0) throw new DotError('dot/invalid', `${runId} has no path to capture`)
     if (run.writeScope.kind !== 'workspace-exclusive') {
       for (const scope of scopes) {
-        const rel = relativePath(root, this.scopeTarget(root, scope.path))
+        const rel = relativePath(root, this.scopeTarget(run.workspaceRoot, scope.path, root))
         const cover = defaultIgnoreCover(rel, process.platform, scope.type)
         if (cover) throw new DotError('dot/invalid', `explicit ${scope.type} target ${rel} is a default-ignored path/file (${cover}) and is not supported by delivery capture`)
       }
     }
     const explicit = run.writeScope.kind === 'paths'
-      ? run.writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, this.scopeTarget(root, scope.path)) }))
+      ? run.writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, this.scopeTarget(run.workspaceRoot, scope.path, root)) }))
       : []
     const ignored = [...await gitIgnoredPathsAsync(root)].sort()
     const gitProtected = [...new Set(explicit.filter(item => item.type === 'file' && item.rel !== '').map(item => item.rel))].sort()
@@ -5009,7 +5008,7 @@ export class DotService {
     const seen = new Set<string>()
     const seenExclusion = new Set<string>()
     for (const scope of scopes) {
-      const absolute = this.scopeTarget(root, scope.path)
+      const absolute = this.scopeTarget(run.workspaceRoot, scope.path, root)
       let captured: Awaited<ReturnType<typeof captureScopeAsync>>
       try { captured = await captureScopeAsync(root, absolute, scope.type, process.platform, undefined, filter) } catch (error) {
         throw new DotError('dot/invalid', error instanceof Error ? error.message : 'scope could not be read')
@@ -5051,10 +5050,11 @@ export class DotService {
   private async captureWorkSubjectNow(changeId: string): Promise<DeliverySubject> {
     const change = this.store.work.change(changeId)
     if (!change) throw new DotError('dot/invalid', `unknown change ${changeId}`)
-    const root = change.cwd
+    const root = existsSync(change.cwd) ? physicalPath(change.cwd) : change.cwd
     const runs = this.store.work.listRuns().filter(run => run.changeId === change.id)
     const writeScope = deliveryScope(runs)
     const scopes = writeScope.kind === 'workspace-exclusive' ? [{ path: root, type: 'directory' as const }] : writeScope.paths
+    const scopeRoot = change.cwd
     const baselineIgnored = new Set<string>()
     const baselineSaved: string[] = []
     const baselineLinks: string[] = []
@@ -5078,7 +5078,7 @@ export class DotService {
       } catch { /* writerPrior below reports the missing or incomplete baseline */ }
     }
     const explicit = writeScope.kind === 'paths'
-      ? writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, this.scopeTarget(root, scope.path)) }))
+      ? writeScope.paths.map(scope => ({ type: scope.type, rel: relativePath(root, this.scopeTarget(scopeRoot, scope.path, root)) }))
       : []
     const currentIgnored = await gitIgnoredPathsAsync(root)
     const ignored = [...new Set([...baselineIgnored, ...currentIgnored])].sort()
@@ -5089,7 +5089,7 @@ export class DotService {
     const exclusions = new Map<string, SnapshotExclusion>()
     try {
       for (const scope of scopes) {
-        const target = this.scopeTarget(root, scope.path)
+        const target = this.scopeTarget(scopeRoot, scope.path, root)
         const rel = relativePath(root, target)
         const cover = defaultIgnoreCover(rel, process.platform, scope.type)
         if (cover) throw new Error(`explicit ${scope.type} target ${rel} is a default-ignored path/file (${cover}) and is not supported by delivery capture`)
@@ -5104,7 +5104,7 @@ export class DotService {
     let outOfScopePaths: string[] = []
     try {
       const outside = await scanScopeAsync(root, root, 'directory', process.platform, filter)
-      outOfScopePaths = [...outside.files, ...outside.exclusions.map(item => item.path)].filter(rel => !scopeContainsPath(writeScope, root, rel))
+      outOfScopePaths = [...outside.files, ...outside.exclusions.map(item => item.path)].filter(rel => !scopeContainsPath(writeScope, scopeRoot, rel))
     } catch { /* outside observations do not decide closeout */ }
     const stem = artifactName(`sub-${change.id}-${change.currentRevision}-${this.store.work.revision}`)
     if (!stem) throw new DotError('dot/invalid', `${change.id} has no subject id`)
@@ -5120,7 +5120,7 @@ export class DotService {
     }
     const prior = writerPrior(change.baselineRefs, runs, ref => this.subjectLook().read(ref), root)
     if (prior.missing) throw new DotError('dot/invalid', `baseline ${prior.missing} is missing or incomplete`)
-    const before = new Map(prior.files.filter(file => scopeContainsPath(writeScope, root, file.path)).map(file => [foldRel(file.path), file]))
+    const before = new Map(prior.files.filter(file => scopeContainsPath(writeScope, scopeRoot, file.path)).map(file => [foldRel(file.path), file]))
     const deleted = [...before.values()]
       .filter(entry => !captured.files.some(file => foldRel(file.path) === foldRel(entry.path)))
       .filter(entry => !ignoreCovered(captured.exclusions, entry.path) && !captured.exclusions.some(item => isLinkReason(item.reason) && foldRel(item.path) === foldRel(entry.path)))
@@ -5156,7 +5156,7 @@ export class DotService {
       if (!changes.some(item => item.kind === 'deleted' && foldRel(item.path) === foldRel(name))) changes.push({ path: name, kind: 'deleted' })
     }
     const subject: DeliverySubject = {
-      workspaceRoot: root, cwd: root, baselineRefs: change.baselineRefs, artifactRef: id,
+      workspaceRoot: scopeRoot, cwd: scopeRoot, baselineRefs: change.baselineRefs, artifactRef: id,
       changes, protectedDirty, exclusions: [...captured.exclusions], writeScope, outOfScopePaths,
     }
     return subject
@@ -5291,7 +5291,7 @@ export class DotService {
 
   private legacyDeliveryPrior(change: ChangeRecord, subject: DeliverySubject): ReturnType<typeof writerPrior> | undefined {
     const root = subject.workspaceRoot
-    if (!subject.baselineRefs.some(ref => canonicalPath(ref.workspaceRoot) !== canonicalPath(root))) return undefined
+    if (!subject.baselineRefs.some(ref => !samePhysicalPath(ref.workspaceRoot, root))) return undefined
     const look = this.subjectLook()
     const manifest = look.read(subject.artifactRef)
     if (!manifest) return undefined
@@ -5363,8 +5363,9 @@ export class DotService {
   private subjectLook(): SubjectLook {
     const root = join(this.options.homeDir, 'artifacts')
     const scan = (workspaceRoot: string, scope: import('./work.ts').WriteScope | undefined, filter: import('./artifacts.ts').SnapshotFilter) => {
-      if (!scope || scope.kind === 'workspace-exclusive') return scanScope(workspaceRoot, workspaceRoot, 'directory', process.platform, filter)
-      const rows = scope.paths.map(item => scanScope(workspaceRoot, this.scopeTarget(workspaceRoot, item.path), item.type, process.platform, filter))
+      const liveRoot = existsSync(workspaceRoot) ? physicalPath(workspaceRoot) : workspaceRoot
+      if (!scope || scope.kind === 'workspace-exclusive') return scanScope(liveRoot, liveRoot, 'directory', process.platform, filter)
+      const rows = scope.paths.map(item => scanScope(liveRoot, this.scopeTarget(workspaceRoot, item.path, liveRoot), item.type, process.platform, filter))
       return { files: [...new Set(rows.flatMap(row => row.files))], exclusions: [...new Map(rows.flatMap(row => row.exclusions).map(item => [`${foldRel(item.path)}|${item.reason}`, item])).values()] }
     }
     return {
@@ -5558,9 +5559,8 @@ export class DotService {
   private recipeDirFromChange(change: ChangeRecord): { dir: string; isolation?: 'worktree' } {
     const isolation = change.isolation
     if (isolation?.kind !== 'worktree') return { dir: change.cwd }
-    const rel = relative(isolation.worktree, change.cwd)
-    const inside = rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
-    const dir = inside && rel && rel !== '.' ? join(isolation.repoRoot, rel) : isolation.repoRoot
+    const rel = relativePhysicalPath(isolation.worktree, change.cwd)
+    const dir = rel ? join(isolation.repoRoot, rel) : isolation.repoRoot
     return { dir, isolation: 'worktree' }
   }
 
@@ -6440,13 +6440,10 @@ export class DotService {
   }
 
   /** Resolve one scope against the workspace root, and refuse anything that leaves it. */
-  private scopeTarget(root: string, scopePath: string): string {
-    let absolute: string
-    try { absolute = absoluteScopePath(root, scopePath) } catch (error) {
+  private scopeTarget(root: string, scopePath: string, outputRoot = root): string {
+    try { return snapshotScopeTarget(root, scopePath, process.platform, outputRoot) } catch (error) {
       throw new DotError('dot/invalid', error instanceof Error ? error.message : 'scope could not be resolved')
     }
-    if (!scopeWithinRoot(root, scopePath)) throw new DotError('dot/invalid', `scope ${scopePath} is outside ${root}`)
-    return absolute
   }
 
   /**

@@ -38,9 +38,8 @@ function harness() {
     prompt: async () => {},
     stopActivity: async () => ({ cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true as const }),
   }
-  const notes = { path: join(home, 'memory.md'), read: async () => '', readCognition: async () => '' }
   const service = new DotService({
-    host: host as never, store, homeDir: home, notes, approvalGraceMs: 0,
+    host: host as never, store, homeDir: home, approvalGraceMs: 0,
     timer: { set: () => 1, clear() {}, now: () => 1000 },
     now: () => 1000,
   })

@@ -50,7 +50,7 @@ it('does not follow up after finish hands off the scope during peer host lookup'
     return undefined
   })
   const host = { ...bound, isRunning: () => false, async readEvents() { return events } }
-  const service = new DotService({ host: host as never, store, peers, homeDir: 'H:/unused-audit-home', notes: { path: 'memory.md', read: async () => '', readCognition: async () => '' } as never, timer: { set: () => 0, clear: () => {}, now: () => 10 }, now: () => 10 })
+  const service = new DotService({ host: host as never, store, peers, homeDir: 'H:/unused-audit-home', timer: { set: () => 0, clear: () => {}, now: () => 10 }, now: () => 10 })
   const sending = service.peerSend({ senderSessionId: sender.run.requestedSessionId, targetSessionId: target.run.requestedSessionId, deliveryId: 'peer-during-finish', text: 'write a.txt again' })
   await atIntent
   const phaseAtAdmission = book.run(target.run.id)?.phase

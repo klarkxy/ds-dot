@@ -52,9 +52,8 @@ function harness(domain: DotDomainHandle, home: string) {
     syncModel: () => {},
   }
   const store = new DotStore(domain)
-  const notes = { path: join(home, 'memory.md'), text: '', cognition: '', read: async () => '', readCognition: async () => '' }
   const service = new DotService({
-    host: host as never, store, homeDir: home, notes, approvalGraceMs: 0,
+    host: host as never, store, homeDir: home, approvalGraceMs: 0,
     timer: { set: () => 1, clear() {}, now: () => 1000 },
     now: () => 1000,
   })

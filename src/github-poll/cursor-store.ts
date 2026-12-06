@@ -17,8 +17,6 @@ export type StreamCursor = Extract<GithubPollEntry, { kind: 'stream' }>
 export type CiBaseline = Extract<GithubPollEntry, { kind: 'ci' }>
 export type PrCiBaseline = Extract<GithubPollEntry, { kind: 'pr-ci' }>
 export type PrReviewCursor = Extract<GithubPollEntry, { kind: 'pr-review' }>
-export type EchoLedger = Extract<GithubPollEntry, { kind: 'echo' }>
-export type DeliveredLedger = Extract<GithubPollEntry, { kind: 'delivered' }>
 export type RepoState = Extract<GithubPollEntry, { kind: 'repo' }>
 
 /** DomainFacility requires every table record key to match `/^[a-zA-Z0-9_-]+$/`. */

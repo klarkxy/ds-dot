@@ -27,12 +27,6 @@ export {
   type TextKey,
 }
 
-/** Server-rendered approval card uses both languages when client locale is unavailable. */
-export const APPROVAL_CARD_COPY = {
-  title: '审批 / Approval', approve: '批准 / Approve', deny: '拒绝 / Deny',
-  session: '会话 / Session', request: '请求 / Request',
-} as const
-
 /** Fill `{name}` slots in one pass: an inserted title or note is never re-scanned for a slot,
  *  and it is not read as a `$` replacement pattern the way `String.replace` would. */
 export function fillText(template: string, values: Readonly<Record<string, string>>): string {

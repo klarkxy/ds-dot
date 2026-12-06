@@ -1,9 +1,6 @@
 /** Appended only after a start or send call has already been accepted by the host. */
 export const ACCEPTED_DELIVERY_HINT = 'Do not resend it. If no independent work can advance right now, end this turn and wait for a completion or error notice.'
 
-/** First instruction accepted by host prompt mode `queue`. */
-export const QUEUED_INSTRUCTION_HINT = `The instruction is queued. ${ACCEPTED_DELIVERY_HINT}`
-
 /**
  * Routine checks are for dot, not the human. This stays on the notice so a
  * no-news check does not become a visible "silently waiting" reply.

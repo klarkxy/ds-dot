@@ -15,6 +15,6 @@
     "rewriteRelativeImportExtensions": true,
     "noEmit": true
   },
-  "include": ["src", "vendor/deep-view"],
+  "include": ["src"],
   "exclude": ["src/**/*.spec.ts", "src/**/*.spec.tsx"]
 }

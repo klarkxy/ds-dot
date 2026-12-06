@@ -48,7 +48,7 @@ it('does not wake a completed writer after its scope was handed to a new run', a
       events.push({ type: 'agent/inbox/spliced', data: { inserted: [{ id: 'msg-peer', content: [{ type: 'text', text }], source: { kind: 'agent-message', form: 'relay', senderSessionId: sender, deliveryId } }] } })
     },
   }
-  const service = new DotService({ host: host as never, store, peers, homeDir: 'H:/unused-audit-home', notes: { path: 'memory.md', read: async () => '', readCognition: async () => '' } as never, timer: { set: () => 0, clear: () => {}, now: () => 10 }, now: () => 10 })
+  const service = new DotService({ host: host as never, store, peers, homeDir: 'H:/unused-audit-home', timer: { set: () => 0, clear: () => {}, now: () => 10 }, now: () => 10 })
   try {
     const result = await service.peerSend({ senderSessionId: senderId, targetSessionId: oldId, deliveryId: 'late-to-completed', text: 'write a.txt again' })
     expect(result).toContain('nothing was sent')

@@ -44,7 +44,6 @@ function harness() {
   }
   const service = new DotService({
     host: host as never, store, homeDir: home,
-    notes: { path: '/dot/memory.md', text: '', cognition: '', read: async () => '', readCognition: async () => '' },
     approvalGraceMs: 0,
     timer: { set: (cb, ms) => setTimeout(cb, ms), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), now: () => Date.now() },
     now: () => 1000,

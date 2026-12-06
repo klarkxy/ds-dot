@@ -226,11 +226,10 @@ export class GithubPollCursorStore {
     const norm = normalizeGithubRepo(repo)
     const key = repoKey(norm)
     const prev = this.getRepoState(norm) ?? { kind: 'repo' as const, repo: norm, consecutiveFailures: 0 }
-    const merged: Record<string, unknown> = { ...prev, ...patch, kind: 'repo', repo: norm }
-    for (const [k, v] of Object.entries(merged)) {
-      if (v === undefined) delete merged[k]
+    const next: RepoState = { ...prev, ...patch, kind: 'repo', repo: norm }
+    for (const key of Object.keys(next) as (keyof RepoState)[]) {
+      if (next[key] === undefined) delete next[key]
     }
-    const next = merged as unknown as RepoState
     await this.putIfChanged(key, next)
     return next
   }

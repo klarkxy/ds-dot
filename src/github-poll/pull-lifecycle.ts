@@ -5,7 +5,7 @@ import { finalizeGithubEvent, normalizeGithubThread } from '../github-event.ts'
 import { applyLinkEvent, linkMatchesSubject, makeTaskLink, threadClosed as updateClosedLinks } from '../links.ts'
 import { normalizeGithubRepo } from '../settings.ts'
 import { changeIsTerminal, type ChangeRecord, type RunRecord } from '../work.ts'
-import { UserSchema, deterministicKey, sameName, timestampMs } from './triggers.ts'
+import { UserSchema, deterministicKey, timestampMs } from './triggers.ts'
 
 export const PullSchema = z.object({
   number: z.number().int().positive(),
@@ -58,11 +58,6 @@ export function buildPullInboxInput(params: {
     receivedAt: at,
     originSource: 'github-poll',
   })
-}
-
-export function agentPull(pr: GhPull, githubLogin: string | undefined, repo: string): boolean {
-  if (!githubLogin) return false
-  return sameName(pr.user.login, githubLogin) && sameName(pr.head.repo?.full_name, repo)
 }
 
 export interface PullClosureDeps {

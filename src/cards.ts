@@ -24,13 +24,6 @@ export interface DotCardMeta extends ViewPresentation {
   readonly dotCard?: { readonly number?: number }
 }
 
-/** The canonical result of dot().presentCard, which tools.ts returns as the tool result. */
-export interface DotCardResult {
-  readonly status: 'shown' | 'pending'
-  readonly summary: string
-  readonly presentation: DotCardMeta
-}
-
 type Rec = Record<string, unknown>
 const str = (value: unknown): string => typeof value === 'string' ? value : typeof value === 'number' ? String(value) : ''
 /** One readable field: whitespace flattened, never clipped. */

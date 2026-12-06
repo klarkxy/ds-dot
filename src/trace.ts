@@ -42,8 +42,6 @@ export const DOT_TRACE = {
   watchdogFallback: 'watchdog.fallback',
 } as const
 
-export type DotTraceEventName = (typeof DOT_TRACE)[keyof typeof DOT_TRACE]
-
 type Sink = Pick<PluginLogger, 'info' | 'debug' | 'warn'>
 
 const EVENT_RE = /^[a-z][a-z0-9._-]{0,127}$/
@@ -117,13 +115,5 @@ export function traceIdleFired(logger: Sink, input: { candidates: string }): boo
     event: DOT_TRACE.idleFired,
     message: 'Routine check fired.',
     data: { candidates: input.candidates },
-  })
-}
-
-export function traceIdleSuppressed(logger: Sink, input: { reason: 'unchanged' | 'closing' | 'busy' }): boolean {
-  return emitDotTrace(logger, {
-    event: DOT_TRACE.idleSuppressed,
-    message: 'Routine check did not fire.',
-    data: { reason: input.reason },
   })
 }

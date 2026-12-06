@@ -5,7 +5,7 @@
  */
 import { z } from 'zod'
 import { isTaskOnlySelector } from './capabilities.ts'
-import { DEFAULT_GITHUB_POLL_SETTINGS, DEFAULT_SETTINGS, GITHUB_ADMISSION_ACTIONS, GITHUB_EVENT_TYPES, GITHUB_POLL_DEFAULT_INTERVAL_SEC, GITHUB_POLL_DEFAULT_SOURCE_ID, GITHUB_POLL_MAX_INTERVAL_SEC, GITHUB_POLL_MIN_INTERVAL_SEC, GITHUB_SENDER_CLASSES, SETTING_FIELDS, TASK_MODEL_LIST_MAX, TASK_PRESET_OPTIONS, WATCHDOG_MODES, isMcpServerHeaders, isMcpServerUrl, MCP_NEW_SERVER_NAME_PATTERN, MCP_SERVER_NAME_PATTERN, mcpServerOf, type CapabilityGroupView, type DotSettings, type GithubPollSettings, type ModelChoice, type SettingField, type TaskPermission } from './contracts.ts'
+import { DEFAULT_GITHUB_POLL_SETTINGS, DEFAULT_SETTINGS, GITHUB_ADMISSION_ACTIONS, GITHUB_EVENT_TYPES, GITHUB_POLL_DEFAULT_INTERVAL_SEC, GITHUB_POLL_DEFAULT_SOURCE_ID, GITHUB_POLL_MAX_INTERVAL_SEC, GITHUB_POLL_MIN_INTERVAL_SEC, GITHUB_SENDER_CLASSES, SETTING_FIELDS, TASK_MODEL_LIST_MAX, TASK_PRESET_OPTIONS, WATCHDOG_MODES, isMcpServerHeaders, isMcpServerUrl, MCP_NEW_SERVER_NAME_PATTERN, MCP_SERVER_NAME_PATTERN, mcpServerOf, type CapabilityGroupView, type DotMcpServer, type DotSettings, type GithubPollSettings, type ModelChoice, type SettingField, type SettingLocks } from './contracts.ts'
 import { type CopyLocale } from './i18n/index.ts'
 import { CACHE_TTL_MAX_ENTRIES, CACHE_TTL_MAX_MINUTES } from './keepalive.ts'
 import { ADDRESS_MAX_CHARS, PERSONA_MAX_CHARS, defaultAddress, defaultPersona } from './persona.ts'
@@ -136,8 +136,8 @@ const FIELDS = {
     MCP_SERVER_ROW,
   ).refine(map => Object.keys(map).length <= MCP_SERVERS_MAX),
   githubPoll: githubPollSchema,
-  locks: z.object(Object.fromEntries(SETTING_FIELDS.map(field => [field, z.boolean().optional()]))).strict(),
-} as const
+  locks: z.object(Object.fromEntries(SETTING_FIELDS.map(field => [field, z.boolean().optional()]))).strict() satisfies z.ZodType<SettingLocks>,
+} as const satisfies { readonly [K in keyof DotSettings]-?: z.ZodType<NonNullable<DotSettings[K]>> }
 
 /** Parse a canonical `provider/model` string into a ModelChoice, or undefined if empty/malformed. */
 export function parseWatchdogModelChoice(value: string | undefined): ModelChoice | undefined {
@@ -181,81 +181,114 @@ export function migrateTaskPermissionBaseline(value: unknown): unknown {
  * known presets leaves the default in place; a stored 'default' from before
  * the option was dropped migrates to 'workspace-write'.
  */
+type Mutable<T> = { -readonly [K in keyof T]: T[K] }
+type ClearableField = 'model' | 'watchdogModel' | 'persona' | 'address' | 'mcpServers' | 'githubPoll'
+
+function isField(key: string): key is Field {
+  return Object.prototype.hasOwnProperty.call(FIELDS, key)
+}
+
+function isClearableField(key: Field): key is ClearableField {
+  return CLEARABLE.has(key)
+}
+
+function assignParsedField<K extends Field>(target: Mutable<DotSettings>, key: K, raw: unknown, skipEmptyWatchdog = false): boolean {
+  const parsed = FIELDS[key].safeParse(raw)
+  if (!parsed.success) return false
+  if (skipEmptyWatchdog && key === 'watchdogModel' && parsed.data === '') return false
+  target[key] = parsed.data as DotSettings[K]
+  return true
+}
+
 export function parseSettings(value: unknown): DotSettings {
   const row = isRecord(value) ? value : {}
-  const out: Record<string, unknown> = { ...DEFAULT_SETTINGS }
+  const out: Mutable<DotSettings> = { ...DEFAULT_SETTINGS }
   for (const key of Object.keys(FIELDS) as Field[]) {
     if (!(key in row)) continue
     if (key === 'locks' && isRecord(row.locks)) {
-      const locks: Record<string, boolean> = {}
+      const locks: Mutable<SettingLocks> = {}
       for (const field of SETTING_FIELDS) {
-        if (typeof row.locks[field] === 'boolean') locks[field] = row.locks[field] as boolean
+        if (typeof row.locks[field] === 'boolean') locks[field] = row.locks[field]
       }
       out.locks = locks
       continue
     }
     if (key === 'mcpServers' && isRecord(row.mcpServers)) {
-      const servers: Record<string, unknown> = {}
-      for (const [name, value] of Object.entries(row.mcpServers)) {
+      const servers: Record<string, DotMcpServer> = {}
+      for (const [name, entry] of Object.entries(row.mcpServers)) {
         if (!MCP_SERVER_NAME_PATTERN.test(name)) continue
-        const parsed = MCP_SERVER_ROW.safeParse(value)
+        const parsed = MCP_SERVER_ROW.safeParse(entry)
         if (parsed.success) servers[name] = parsed.data
       }
       if (Object.keys(servers).length > 0) out.mcpServers = servers
       continue
     }
-    const parsed = FIELDS[key].safeParse(row[key])
-    if (!parsed.success) continue
-    if (key === 'watchdogModel' && parsed.data === '') continue
-    out[key] = parsed.data
+    assignParsedField(out, key, row[key], true)
   }
   const permission = row.taskPermission
   if (permission === 'default') out.taskPermission = 'workspace-write'
-  else if (typeof permission === 'string' && TASK_PERMISSIONS.has(permission)) out.taskPermission = permission as TaskPermission
-  return out as unknown as DotSettings
+  else if (typeof permission === 'string' && TASK_PERMISSIONS.has(permission)) {
+    const parsed = FIELDS.taskPermission.safeParse(permission)
+    if (parsed.success) out.taskPermission = parsed.data
+  }
+  return out
 }
 
 /** Apply a patch from the settings view; null on model, watchdogModel, persona or address goes back to the default. */
 export function patchSettings(current: DotSettings, patch: unknown, locale: CopyLocale = 'zh', groups?: readonly CapabilityGroupView[]): DotSettings {
   if (!isRecord(patch)) throw new SettingsError('settings patch must be an object')
-  const defaults: Record<string, string> = { persona: defaultPersona(locale), address: defaultAddress(locale) }
-  const next: Record<string, unknown> = { ...current }
+  const defaults = { persona: defaultPersona(locale), address: defaultAddress(locale) }
+  const next: Mutable<DotSettings> = { ...current }
   for (const [key, value] of Object.entries(patch)) {
-    if (!(key in FIELDS)) throw new SettingsError(`unknown setting: ${key}`)
-    if (CLEARABLE.has(key) && (value === null || (key === 'watchdogModel' && typeof value === 'string' && value.trim() === ''))) { delete next[key]; continue }
-    const parsed = FIELDS[key as Field].safeParse(value)
-    if (!parsed.success) throw new SettingsError(`invalid value for ${key}`)
+    if (!isField(key)) throw new SettingsError(`unknown setting: ${key}`)
+    if (isClearableField(key) && (value === null || (key === 'watchdogModel' && typeof value === 'string' && value.trim() === ''))) {
+      delete next[key]
+      continue
+    }
     if (key === 'mcpServers') {
+      const parsed = FIELDS.mcpServers.safeParse(value)
+      if (!parsed.success) throw new SettingsError(`invalid value for ${key}`)
       // A stored legacy name still passes through on unrelated saves, but a
       // key absent in current settings is an addition and must be strict.
-      for (const name of Object.keys(parsed.data as Record<string, unknown>)) {
+      for (const name of Object.keys(parsed.data)) {
         if (!(name in (current.mcpServers ?? {})) && !MCP_NEW_SERVER_NAME_PATTERN.test(name)) {
           throw new SettingsError(`invalid value for ${key}`)
         }
       }
+      next.mcpServers = parsed.data
+      continue
     }
     // Task-run tools (and all-task-only groups) are never granted to dot; a
     // grant row on one is a dead write. A patch carrying a stored row
     // unchanged is a carry-along, not a new grant, and deleting the row stays
     // allowed.
     if (key === 'capabilities') {
+      const parsed = FIELDS.capabilities.safeParse(value)
+      if (!parsed.success) throw new SettingsError(`invalid value for ${key}`)
       const stored = current.capabilities?.grants ?? {}
-      for (const [sel, grant] of Object.entries((parsed.data as { grants: Record<string, 'off' | 'ask' | 'auto'> }).grants)) {
+      for (const [sel, grant] of Object.entries(parsed.data.grants)) {
         if (isTaskOnlySelector(sel, groups) && stored[sel] !== grant) {
           const name = sel.startsWith('tool:') ? sel.slice(5) : sel
           throw new SettingsError(`${name} belongs to task runs and cannot be granted to Dorothy; remove the selector instead`)
         }
       }
+      next.capabilities = parsed.data
+      continue
     }
-    if (key in defaults && (parsed.data as string).trim() === defaults[key]!.trim()) { delete next[key]; continue }
-    next[key] = parsed.data
+    if (key === 'persona' || key === 'address') {
+      const parsed = FIELDS[key].safeParse(value)
+      if (!parsed.success) throw new SettingsError(`invalid value for ${key}`)
+      if (parsed.data.trim() === defaults[key].trim()) { delete next[key]; continue }
+      next[key] = parsed.data
+      continue
+    }
+    if (!assignParsedField(next, key, value)) throw new SettingsError(`invalid value for ${key}`)
   }
   // A newly added server never inherits grants a human gave to something
   // else: drop its `mcp:` selector and every `tool:` selector that resolves
   // to it under longest-prefix attribution over the resulting server set.
-  const settings = next as unknown as DotSettings
-  const added = Object.keys(settings.mcpServers ?? {}).filter(name => !(name in (current.mcpServers ?? {})))
-  return withoutMcpGrants(settings, added)
+  const added = Object.keys(next.mcpServers ?? {}).filter(name => !(name in (current.mcpServers ?? {})))
+  return withoutMcpGrants(next, added)
 }
 
 export function withoutMcpGrants(settings: DotSettings, servers: readonly string[]): DotSettings {

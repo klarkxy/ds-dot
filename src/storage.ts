@@ -8,12 +8,13 @@ import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 import type { ViewNode } from '@klarkxy/dsh-deep-view/contracts'
 import { GITHUB_AUTHOR_ASSOCIATIONS } from './contracts.ts'
-import { SETTING_FIELDS, WATCHDOG_MODES, WATCHDOG_SIGNALS, type AgreementEntry, type CognitionEntry, type CognitionVersion, type DotContextUsage, type DotUsageOffset, type InboxRecord, type Proposal, type RecipeRecord, type SettingField, type TaskLink, type ReflectionRun, type ScheduleRecord, type TaskRecord } from './contracts.ts'
+import { SETTING_FIELDS, WATCHDOG_MODES, WATCHDOG_SIGNALS, type AgreementEntry, type CognitionEntry, type CognitionVersion, type DotContextUsage, type DotUsageOffset, type InboxRecord, type Proposal, type ProposalTarget, type RecipeRecord, type SettingField, type TaskLink, type ReflectionRun, type ScheduleRecord, type TaskRecord } from './contracts.ts'
 import { maxEntrySuffix, migrateAgreementEntries, migrateCognitionEntries } from './memory.ts'
 import { migrateTaskPermissionBaseline, TASK_PERMISSIONS } from './settings.ts'
 import { coreSettingsSnapshotSchema, type DotCoreSettingsSnapshot } from './core-settings.ts'
 import type { UpdateStatus } from './auto-update.ts'
 import type { SelfBackup, SelfUpgradeMarker } from './self-root.ts'
+import type { DotCardRecord } from './card-state.ts'
 import type { PastSegment, Segment } from './segments.ts'
 import { changeSchema, constraintSchema, inputSchema, requirementSchema, runSchema, storedVerificationSchema } from './work.ts'
 
@@ -39,7 +40,7 @@ const storedTaskSchema = z.object({
   updatedAt: z.number().optional(),
   lastNote: z.string().optional(),
   unseenTurns: z.number().int().nonnegative(),
-})
+}) satisfies z.ZodType<StoredTaskRecord>
 
 const reasonSchema = z.enum(['context-full', 'idle-expired', 'model-switch', 'prompt-changed', 'capabilities-changed', 'lost', 'manual', 'dot-requested'])
 
@@ -74,7 +75,7 @@ const pastSegmentSchema = z.object({
   startedAt: z.number(),
   endedAt: z.number(),
   reason: reasonSchema.optional(),
-})
+}) satisfies z.ZodType<PastSegment>
 
 const timingSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('once'), at: z.number() }),
@@ -92,7 +93,7 @@ const scheduleSchema = z.object({
   lastFiredAt: z.number().optional(),
   deliveredAt: z.number().optional(),
   recipe: z.string().min(1).optional(),
-})
+}) satisfies z.ZodType<ScheduleRecord>
 
 const usageSchema = z.object({
   input: z.number().nonnegative(),
@@ -151,7 +152,7 @@ const cardSchema = z.object({
   notificationPending: z.boolean().optional(),
   answer: z.object({ id: z.string(), action: z.string(), values: z.record(z.string(), z.unknown()) }).optional(),
   keepAlive: z.literal(true).optional(),
-})
+}) satisfies z.ZodType<DotCardRecord>
 
 const updateStatusSchema = z.object({
   lastCheckAt: z.number().optional(),
@@ -212,7 +213,7 @@ const stateSchema = z.object({
   selfUpgrade: z.object({ at: z.number(), commitSha: z.string(), backupDir: z.string(), libHash: z.string() }).optional(),
   /** The newest kept pre-upgrade lib backup; shown by self.status until superseded. */
   selfBackup: z.object({ dir: z.string(), lib: z.string() }).optional(),
-})
+}) satisfies z.ZodType<StoredState>
 
 const proposalValueSchema = z.union([z.string(), z.number(), z.boolean(), z.null(), z.record(z.string(), z.unknown()), z.array(z.unknown())])
 
@@ -246,6 +247,9 @@ const proposalTargetSchema = z.discriminatedUnion('kind', [
   }),
 ])
 
+type StoredProposalTarget = Exclude<ProposalTarget, { readonly kind: 'setting' }> | { readonly kind: 'setting'; readonly field: string }
+type StoredUnifiedProposal = Omit<Proposal, 'target'> & { readonly target: StoredProposalTarget }
+
 const unifiedProposalSchema = z.object({
   id: z.string().min(1),
   source: z.enum(['dot', 'reflection', 'detector']),
@@ -257,7 +261,11 @@ const unifiedProposalSchema = z.object({
   createdAt: z.number(),
   decidedAt: z.number().optional(),
   outcome: z.string().optional(),
-})
+}) satisfies z.ZodType<StoredUnifiedProposal>
+
+function isSettingField(value: string): value is SettingField {
+  return (SETTING_FIELDS as readonly string[]).includes(value)
+}
 
 /** The v14 table accepts unified rows and, read-only for migration, legacy setting rows. */
 const proposalSchema = z.union([unifiedProposalSchema, legacySettingProposalSchema])
@@ -307,8 +315,8 @@ export interface DotState {
 
 function parseLegacySettingProposal(value: unknown): (LegacySettingProposalRow & { readonly field: SettingField }) | undefined {
   const parsed = legacySettingProposalSchema.safeParse(value)
-  if (!parsed.success || !(SETTING_FIELDS as readonly string[]).includes(parsed.data.field)) return undefined
-  const proposal = parsed.data as LegacySettingProposalRow & { readonly field: SettingField }
+  if (!parsed.success || !isSettingField(parsed.data.field)) return undefined
+  const proposal: LegacySettingProposalRow & { readonly field: SettingField } = { ...parsed.data, field: parsed.data.field }
   if (proposal.field !== 'taskPermission') return proposal
   // A proposal whose target is the retired "follow host" value is stale; do
   // not rewrite it into a different permission. A still-supported target keeps
@@ -324,8 +332,11 @@ export function parseProposal(value: unknown): Proposal | undefined {
   const unified = unifiedProposalSchema.safeParse(value)
   if (unified.success) {
     const target = unified.data.target
-    if (target.kind === 'setting' && !(SETTING_FIELDS as readonly string[]).includes(target.field)) return undefined
-    return unified.data as unknown as Proposal
+    if (target.kind === 'setting') {
+      if (!isSettingField(target.field)) return undefined
+      return { ...unified.data, target: { kind: 'setting', field: target.field } }
+    }
+    return { ...unified.data, target }
   }
   const legacy = parseLegacySettingProposal(value)
   if (!legacy) return undefined
@@ -386,11 +397,11 @@ const inboxRecordSchema = z.object({
   updatedAt: z.number(),
   deliveredAt: z.number().optional(),
   quiet: z.literal(true).optional(),
-})
+}) satisfies z.ZodType<InboxRecord>
 
 export function parseInboxRecord(value: unknown): InboxRecord | undefined {
   const parsed = inboxRecordSchema.safeParse(value)
-  return parsed.success ? parsed.data as InboxRecord : undefined
+  return parsed.success ? parsed.data : undefined
 }
 
 export const githubPollStreamCursorSchema = z.object({
@@ -587,12 +598,12 @@ const taskLinkSchema = z.object({
   stateAt: z.number().optional(),
   addedAt: z.number(),
   lastEvent: linkEventSchema.optional(),
-})
+}) satisfies z.ZodType<TaskLink>
 
 /** A malformed link reads as absent. */
 export function parseTaskLink(value: unknown): TaskLink | undefined {
   const parsed = taskLinkSchema.safeParse(value)
-  return parsed.success ? parsed.data as TaskLink : undefined
+  return parsed.success ? parsed.data : undefined
 }
 
 const recipeSchema = z.object({
@@ -609,12 +620,12 @@ const recipeSchema = z.object({
   })),
   createdAt: z.number(),
   updatedAt: z.number(),
-})
+}) satisfies z.ZodType<RecipeRecord>
 
 /** A malformed recipe reads as absent. */
 export function parseRecipeRecord(value: unknown): RecipeRecord | undefined {
   const parsed = recipeSchema.safeParse(value)
-  return parsed.success ? parsed.data as RecipeRecord : undefined
+  return parsed.success ? parsed.data : undefined
 }
 
 const recipeProposalSchema = z.object({
@@ -674,7 +685,7 @@ export const dotDomain = defineDomain({
   compatibleVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
   tables: {
     // Stored rows may still carry the pre-entry knowledge shape; parseState migrates them.
-    state: domainTable<string, StoredState>(stateSchema as z.ZodType<StoredState>),
+    state: domainTable<string, StoredState>(stateSchema),
     cards: domainTable(cardSchema),
     past_segments: domainTable(pastSegmentSchema),
     cognition: domainTable(cognitionRowSchema),
@@ -699,7 +710,7 @@ export const dotDomain = defineDomain({
 /** A malformed reminder reads as absent. */
 export function parseScheduleRecord(value: unknown): ScheduleRecord | undefined {
   const parsed = scheduleSchema.safeParse(value)
-  return parsed.success ? parsed.data as ScheduleRecord : undefined
+  return parsed.success ? parsed.data : undefined
 }
 
 /** A malformed row reads as absent instead of breaking the ledger; timestamps of the oldest rows default to 0. */
@@ -711,19 +722,19 @@ export function parseTask(value: unknown): TaskRecord | undefined {
     ...task,
     createdAt: task.createdAt ?? task.updatedAt ?? 0,
     updatedAt: task.updatedAt ?? task.createdAt ?? 0,
-  } as TaskRecord
+  }
 }
 
 /** A malformed card row reads as absent. */
-export function parseCardRecord(value: unknown): import('./card-state.ts').DotCardRecord | undefined {
+export function parseCardRecord(value: unknown): DotCardRecord | undefined {
   const parsed = cardSchema.safeParse(value)
-  return parsed.success ? parsed.data as import('./card-state.ts').DotCardRecord : undefined
+  return parsed.success ? parsed.data : undefined
 }
 
 /** A malformed past-segment row reads as absent. */
 export function parsePastSegment(value: unknown): PastSegment | undefined {
   const parsed = pastSegmentSchema.safeParse(value)
-  return parsed.success ? parsed.data as PastSegment : undefined
+  return parsed.success ? parsed.data : undefined
 }
 
 /** A malformed cognition row reads as absent. */
@@ -789,7 +800,7 @@ export function parseState(value: unknown, now = Date.now()): {
 } {
   const parsed = stateSchema.safeParse(value)
   if (!parsed.success) return { state: {}, migrated: false, split: {} }
-  const stored = parsed.data as StoredState
+  const stored: StoredState = parsed.data
   const migrated = migrateKnowledge(stored, now)
   // Only keys the stored row itself carried are authoritative for the split
   // tables. Migration can synthesize empty entry lists while seeding id

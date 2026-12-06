@@ -17,7 +17,7 @@ if (!fs.existsSync(srcPath)) {
   console.error(`missing ${srcPath}`)
   process.exit(1)
 }
-const body = fs.readFileSync(srcPath, 'utf8')
+const body = fs.readFileSync(srcPath, 'utf8').replace(/\n?\/\/#\s*sourceMappingURL=client\.inner\.c?js\.map\s*$/, '')
 const wrapped = `window.__ModuleLoader__.load({
   id: ${JSON.stringify(pkg)},
   factory: (dshRequire) => {
@@ -30,4 +30,7 @@ ${body}
 });
 `
 fs.writeFileSync(path.resolve('lib/client.js'), wrapped)
+for (const leftover of ['lib/client.inner.cjs', 'lib/client.inner.js', 'lib/client.inner.cjs.map', 'lib/client.inner.js.map']) {
+  fs.rmSync(path.resolve(leftover), { force: true })
+}
 console.log('wrapped', pkg, '-> lib/client.js')

@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import {
   baselineCaptures, captureScope, captureScopeAsync, defaultIgnoreCover, deliveryIgnoredPaths, ignoredDirName, pruneSnapshots, readManifest, readSnapshot, readSnapshotEntry, scanScopeAsync, snapshotScopeTarget,
-  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SnapshotError, SNAPSHOT_MAX_FILE_BYTES,
+  saveLocalSnapshot as saveSnapshot, saveSnapshot as saveStreamingSnapshot, scanScope, sha256, snapshotFilter, SnapshotError, SnapshotGitIndexError, SNAPSHOT_MAX_FILE_BYTES,
 } from './artifacts.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
 import { DotService } from './service.ts'
@@ -118,6 +118,8 @@ it.skipIf(!gitAvailable)('fails both scans when Git reports a corrupt index', as
   const root = initGitRepo()
   try {
     writeFileSync(join(root, '.git', 'index'), 'corrupt index')
+    vi.stubEnv('GIT_TRACE', '1')
+    vi.stubEnv('GIT_TRACE2_EVENT', '1')
     for (const scan of [scanScope, scanScopeAsync]) {
       const result = Promise.resolve().then(() => scan(root, root, 'directory'))
       await expect(result).rejects.toBeInstanceOf(SnapshotError)
@@ -126,8 +128,9 @@ it.skipIf(!gitAvailable)('fails both scans when Git reports a corrupt index', as
         stderr: expect.any(Buffer),
         message: expect.stringMatching(/index file smaller than expected; repair the repository$/),
       })
+      await expect(result).rejects.toHaveProperty('message', expect.not.stringMatching(/trace:|"event":/))
     }
-  } finally { rmSync(root, { recursive: true, force: true }) }
+  } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) }
 })
 
 it.skipIf(!gitAvailable)('scans a nonempty plain directory replacing an indexed gitlink', async () => {
@@ -1061,6 +1064,75 @@ describe.skipIf(!gitAvailable)('gitignore snapshot capture', () => {
 })
 
 describe('snapshot capture without git support', () => {
+  it.skipIf(!gitAvailable)('scans a plain directory when its gitfile has no path', async () => {
+    const root = tmp('dot-excl-empty-gitfile-')
+    try {
+      writeFileSync(join(root, '.git'), 'gitdir: \n')
+      writeFileSync(join(root, 'keep.txt'), 'keep')
+      expect(scanScope(root, root, 'directory').files).toContain('keep.txt')
+      expect((await scanScopeAsync(root, root, 'directory')).files).toContain('keep.txt')
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it.skipIf(!gitAvailable)('refuses to classify Git symlinks when the global config is unreadable', async () => {
+    const { execFileSync: realExec } = await vi.importActual<typeof childProcess>('node:child_process')
+    const root = initGitRepo()
+    try {
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' }).toString().trim()
+      writeFileSync(join(root, 'alias'), 'target')
+      const blob = git('hash-object', '-w', 'alias')
+      git('update-index', '--add', '--cacheinfo', `120000,${blob},alias`)
+      const stderr = "warning: unable to access 'unreadable-config': Permission denied\n"
+      vi.mocked(childProcess.execFileSync).withImplementation((file, args, options) => {
+        if (file === 'git' && Array.isArray(args) && args.join(' ') === 'config --bool core.symlinks') {
+          throw Object.assign(new Error(stderr), { status: 1, stderr: Buffer.from(stderr) })
+        }
+        return realExec(file, args as readonly string[], options)
+      }, () => {
+        expect(() => scanScope(root, root, 'directory')).toThrow(/warning: unable to access .*unreadable-config.*Permission denied/)
+        expect(() => scanScope(root, root, 'directory')).toThrow(SnapshotGitIndexError)
+      })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(!gitAvailable)('preserves the Git configuration failure from an async scan', async () => {
+    const root = initGitRepo()
+    try {
+      const config = join(root, 'invalid.config')
+      writeFileSync(config, '[core]\n\tsymlinks = not-a-boolean\n')
+      vi.stubEnv('GIT_CONFIG', config)
+      const scan = scanScopeAsync(root, root, 'directory')
+      await expect(scan).rejects.toBeInstanceOf(SnapshotGitIndexError)
+      await expect(scan).rejects.toMatchObject({
+        code: 128,
+        stderr: expect.any(Buffer),
+        message: expect.stringMatching(/bad boolean config value .* for 'core.symlinks'$/),
+      })
+    } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it.skipIf(!gitAvailable).each([false, true])('captures with Git tracing enabled (work tree: %s)', async inWorkTree => {
+    const root = inWorkTree ? initGitRepo() : tmp('dot-excl-trace-')
+    try {
+      if (inWorkTree) {
+        const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+        git('config', '--local', 'core.symlinks', 'true')
+        git('config', '--local', '--unset-all', 'core.symlinks')
+      }
+      writeFileSync(join(root, 'keep.txt'), 'keep')
+      vi.stubEnv('GIT_CONFIG_GLOBAL', join(root, 'missing-config'))
+      vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+      vi.stubEnv('GIT_TRACE', '1')
+      expect(scanScope(root, root, 'directory').files).toContain('keep.txt')
+      expect((await scanScopeAsync(root, root, 'directory')).files).toContain('keep.txt')
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('keeps non-git directory behavior unchanged', () => {
     const root = tmp('dot-excl-nogit-')
     try {

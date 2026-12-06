@@ -4,6 +4,7 @@
  * reservation) and joins it with those projections into one view.
  */
 import type { RawEvent } from './chat.ts'
+import { asRecord as rec, nonNegativeNum as count } from './narrow.ts'
 import { COMPACTION_POLICY, ROLLOVER_POLICY, type DotContextUsage, type DotContextView, type DotUsageOffset } from './contracts.ts'
 import { applyContextSurface, cloneContextSurface, mergePreTurnSurface, surfaceView, type ContextSurfaceState } from './context-surface.ts'
 
@@ -21,11 +22,6 @@ export interface ContextScan {
 }
 
 export const EMPTY_SCAN: ContextScan = { seq: 0, compactions: 0 }
-
-const rec = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
-const count = (value: unknown): number | undefined =>
-  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 
 export const ZERO_USAGE: DotContextUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
 

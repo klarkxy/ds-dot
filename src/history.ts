@@ -6,6 +6,7 @@
  */
 import { cardText } from './cards.ts'
 import { splitCarriedNotice, stripSettingsUpdateBlock, textOf, type RawEvent } from './chat.ts'
+import { asRecord as rec } from './narrow.ts'
 import { stamp } from './transcript.ts'
 
 export type HistoryRole = 'human' | 'notice' | 'dot' | 'tool-call' | 'tool-result'
@@ -36,9 +37,6 @@ export const READ_ROWS_MAX = 30
 /** Characters of one row in a read, and of a whole read. */
 export const READ_ROW_MAX_CHARS = 3000
 export const READ_MAX_CHARS = 14_000
-
-type Rec = Record<string, unknown>
-const rec = (value: unknown): Rec | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Rec : undefined
 
 /**
  * The searchable rows of a session log, oldest first. Without `tools` these

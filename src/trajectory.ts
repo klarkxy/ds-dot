@@ -6,15 +6,12 @@
  */
 import { toolResultFailed, textOf, type RawEvent } from './chat.ts'
 import type { TrajectoryView, TrajRecord, TrajStep, TrajTurn, TrajUsage } from './contracts.ts'
+import { asRecord as rec, finiteNum as num } from './narrow.ts'
 
 /** Longest text kept per record; the panel says when a record was cut. */
 export const TEXT_MAX = 4_000
 /** Turns sent to the panel, newest last. */
 export const TURN_WINDOW = 30
-
-type Rec = Record<string, unknown>
-const rec = (value: unknown): Rec | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Rec : undefined
-const num = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
 
 function clip(text: string, max = TEXT_MAX): { text: string; clipped?: boolean } {
   return text.length > max ? { text: text.slice(0, max), clipped: true } : { text }

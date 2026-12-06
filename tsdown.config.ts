@@ -90,7 +90,7 @@ export default defineConfig([
     outDir: 'lib',
     platform: 'browser',
     target: 'es2022',
-    sourcemap: true,
+    sourcemap: false,
     hash: false,
     define: { 'process.env.NODE_ENV': '"production"' },
     outputOptions: options => ({ ...options, codeSplitting: false }),

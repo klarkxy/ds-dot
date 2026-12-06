@@ -1,5 +1,6 @@
 // Adapted from deepseek-ai/dsh-superagent-prototype@8c32a9d (MIT).
 import type { RetryKind, WorkRunRetryStatus } from './contracts.ts'
+import { asRecord as record } from './narrow.ts'
 
 export type { RetryKind, WorkRunRetryStatus }
 
@@ -53,12 +54,6 @@ const TRANSIENT_CODE_RE = /^(?:RATE_LIMIT|SERVER|TIMEOUT|TRANSPORT|STREAM_CLOSED
 const TRANSIENT_MESSAGE_RE = /\b(?:rate[\s_-]*limit|too many requests|overloaded|service unavailable|bad gateway|gateway time[\s_-]*out|socket hang up|fetch failed|premature close|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)\b/i
 const BUDGET_TEXT_RE = /\bBudget has been exceeded(?:!|[.:]|$)/i
 const QUOTA_EXCEEDED_RE = /\binsufficient[\s_-]+(?:quota|balance|credits?)\b|\b(?:quota|usage[\s_-]+limit)[\s_-]+(?:exceeded|exhausted|reached)\b|\bexceed(?:ed|s)?[\s_-]+(?:(?:your|the)[\s_-]+)?(?:current[\s_-]+)?quota\b|\b(?:balance|credits?)[\s_-]+(?:exhausted|depleted)\b|\bout[\s_-]+of[\s_-]+(?:credits?|budget)\b/i
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined
-}
 
 function ordinal(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0

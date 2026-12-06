@@ -7,6 +7,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { InboxEventInput } from './contracts.ts'
+import { asRecord as rec, finiteNum as num, strOrEmpty as str } from './narrow.ts'
 import { clipText, finalizeGithubEvent, normalizeGithubCi, normalizeGithubThread, type GithubEventView } from './github-event.ts'
 
 export interface VerifiedWebhookDelivery {
@@ -120,10 +121,6 @@ export function installInboxIngress(
 
 // ---- normalization ---------------------------------------------------------
 
-const rec = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
-const str = (value: unknown): string => typeof value === 'string' ? value : ''
-const num = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
 interface EventCtx { readonly repo: string; readonly sender?: string }
 
 const NOISY_CONCLUSIONS = ['success', 'skipped', 'neutral']

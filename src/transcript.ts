@@ -6,6 +6,7 @@
  */
 import { cardText } from './cards.ts'
 import { splitCarriedNotice, stripSettingsUpdateBlock, textOf, type RawEvent } from './chat.ts'
+import { asRecord as rec } from './narrow.ts'
 
 export type TranscriptRole = 'human' | 'notice' | 'dot'
 
@@ -14,9 +15,6 @@ export interface TranscriptRow {
   readonly text: string
   readonly at: number
 }
-
-type Rec = Record<string, unknown>
-const rec = (value: unknown): Rec | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Rec : undefined
 
 const CJK = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/g
 

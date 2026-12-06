@@ -5,15 +5,13 @@
  */
 import type { DotContextNode, DotContextParts, DotContextSurface } from './contracts.ts'
 import { toolResultFailed, type RawEvent } from './chat.ts'
+import { asRecord as rec, nonNegativeNum as num, type Rec } from './narrow.ts'
 
 export const CHARS_PER_TOKEN = 4
 const BLOCK_OVERHEAD = 4
 const ROLE_OVERHEAD = 4
 const TEXT_MAX = 4_000
 
-type Rec = Record<string, unknown>
-const rec = (value: unknown): Rec | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Rec : undefined
-const num = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 const stringify = (value: unknown): string => { try { return JSON.stringify(value) ?? '' } catch { return '' } }
 const clipped = (text: string): { text: string; clipped?: boolean } => text.length > TEXT_MAX ? { text: text.slice(0, TEXT_MAX), clipped: true } : { text }
 

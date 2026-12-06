@@ -8,6 +8,7 @@ import { isTaskOnlySelector } from './capabilities.ts'
 import { DEFAULT_GITHUB_POLL_SETTINGS, DEFAULT_SETTINGS, GITHUB_ADMISSION_ACTIONS, GITHUB_EVENT_TYPES, GITHUB_POLL_DEFAULT_INTERVAL_SEC, GITHUB_POLL_DEFAULT_SOURCE_ID, GITHUB_POLL_MAX_INTERVAL_SEC, GITHUB_POLL_MIN_INTERVAL_SEC, GITHUB_SENDER_CLASSES, SETTING_FIELDS, TASK_MODEL_LIST_MAX, TASK_PRESET_OPTIONS, WATCHDOG_MODES, isMcpServerHeaders, isMcpServerUrl, MCP_NEW_SERVER_NAME_PATTERN, MCP_SERVER_NAME_PATTERN, mcpServerOf, type CapabilityGroupView, type DotMcpServer, type DotSettings, type GithubPollSettings, type ModelChoice, type SettingField, type SettingLocks } from './contracts.ts'
 import { type CopyLocale } from './i18n/index.ts'
 import { CACHE_TTL_MAX_ENTRIES, CACHE_TTL_MAX_MINUTES } from './keepalive.ts'
+import { isRecord } from './narrow.ts'
 import { ADDRESS_MAX_CHARS, PERSONA_MAX_CHARS, defaultAddress, defaultPersona } from './persona.ts'
 
 export const GITHUB_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.][A-Za-z0-9_.-]*$/
@@ -166,8 +167,6 @@ type Field = keyof typeof FIELDS
 export class SettingsError extends Error {
   constructor(message: string) { super(message); this.name = 'SettingsError' }
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 export const TASK_PERMISSIONS = new Set<string>(['workspace-write', 'danger-full-access', 'safe-auto', 'auto'])
 

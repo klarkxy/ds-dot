@@ -6,6 +6,7 @@ import type { ChatItem } from './contracts.ts'
 import { AGREEMENT_NOTES_HEAD, SETTINGS_UPDATE_HEAD, SETTINGS_UPDATE_TRUST_LINE } from './contracts.ts'
 import { cardText } from './cards.ts'
 import { parseNotice, toolDisplay, type ParsedNotice, type ToolDisplay } from './chat-format.ts'
+import { asRecord as rec, type Rec } from './narrow.ts'
 
 export interface RawEvent {
   readonly type: string
@@ -18,9 +19,6 @@ const SHOW_VIEW = 'show_view'
 const DETAIL_MAX = 1600
 const ARG_MAX = 200
 const ERROR_PREFIX = /^Error \[([^\]]+)\]:/
-
-type Rec = Record<string, unknown>
-const rec = (value: unknown): Rec | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Rec : undefined
 
 /** Native failure state wins; the text fallback reads logs made before it was recorded. */
 export function toolResultFailed(data: Rec): boolean {

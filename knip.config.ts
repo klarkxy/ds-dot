@@ -17,6 +17,8 @@ const config: KnipConfig = {
     // read-search.ts resolves picomatch at runtime and passes the absolute
     // path into a worker thread that require()s it there.
     'picomatch',
+    // src/read-shell.ts resolves TypeScript's tsc runtime files at runtime.
+    'typescript',
     // approval-safe-auto.spec.ts path-joins into node_modules to load the real
     // plugin source for overlay-contract assertions.
     '@klarkxy/dsh-safe-auto',

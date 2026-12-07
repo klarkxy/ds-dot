@@ -8,6 +8,7 @@
  * list at all (and falling back to raw text-call syntax).
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 
 interface ToolScope {
   tools: {
@@ -84,4 +85,18 @@ export function restrictInheritedTools(agentCtx: unknown, allowedNames: readonly
   } catch { /* the empty allow below hides inherited tools */ }
   const allow = visible === undefined ? [] : allowedNames.filter(name => visible.has(name))
   return tools.restrict({ allow })
+}
+
+/** defineTool's input, kept opaque: its generic inference is too deep for these JSON schemas. */
+export type ToolInput = Record<string, unknown>
+
+/** Register a tool through defineTool and attach hostEffect after it (the standard host drops unknown options). */
+export function registerDefinedTool(
+  ctx: Context,
+  tools: { register(definition: unknown): () => void },
+  definition: ToolInput,
+  readOnly = false,
+): void {
+  const made = (defineTool as unknown as (input: ToolInput) => Record<string, unknown>)(definition)
+  ctx.effect(() => tools.register(readOnly ? { ...made, hostEffect: 'read-only' as const } : made))
 }

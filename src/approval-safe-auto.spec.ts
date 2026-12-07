@@ -4,10 +4,9 @@ import { fileURLToPath } from 'node:url'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { shouldDeferApprovalToSafeAuto } from './approval-safe-auto.ts'
-import { bindHost } from './host.ts'
+import { bindHost, type DotHost } from './host.ts'
 import { bindRunSession, launchReservedRun, supplementRun } from './execution.ts'
 import { WorkBook, type WorkPersist } from './work.ts'
-import type { TaskPermission } from './contracts.ts'
 import { routeRequest } from './rules.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
 
@@ -143,7 +142,7 @@ describe('pinned task permission vs live default', () => {
 
   function openBook(): WorkBook {
     const persist: WorkPersist = async () => undefined
-    return new WorkBook(persist, 'posix')
+    return new WorkBook(persist, 'linux')
   }
 
   it('supplement of a pinned run does not re-pin the live global default', async () => {
@@ -154,7 +153,7 @@ describe('pinned task permission vs live default', () => {
     })
     if (!held.ok) throw new Error(held.message)
     expect(held.run.taskPermission).toBe('safe-auto')
-    expect((await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).applied).toBe(true)
+    expect(await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).toMatchObject({ applied: true })
 
     const permits: string[] = []
     const events: unknown[] = []
@@ -173,7 +172,7 @@ describe('pinned task permission vs live default', () => {
       },
     }
     const pinned = book.run(held.run.id)!.taskPermission!
-    const host = bindRunSession(fake, pinned)
+    const host = bindRunSession(fake as unknown as DotHost, pinned)
     expect((await launchReservedRun(book, host, held.run.id, 'start')).ok).toBe(true)
     expect(permits).toEqual(['safe-auto'])
     expect((await supplementRun(book, host, held.run.id, 'more', 'dot', 6)).ok).toBe(true)
@@ -193,7 +192,7 @@ describe('pinned task permission vs live default', () => {
     })
     if (!held.ok) throw new Error(held.message)
     expect(held.run.taskPermission).toBeUndefined()
-    expect((await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).applied).toBe(true)
+    expect(await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).toMatchObject({ applied: true })
 
     const permits: string[] = []
     let current: string | undefined = 'workspace-write'
@@ -212,10 +211,10 @@ describe('pinned task permission vs live default', () => {
         })
       },
     }
-    expect((await launchReservedRun(book, bindRunSession(fake, 'workspace-write'), held.run.id, 'start')).ok).toBe(true)
+    expect((await launchReservedRun(book, bindRunSession(fake as unknown as DotHost, 'workspace-write'), held.run.id, 'start')).ok).toBe(true)
     expect(permits).toEqual(['workspace-write'])
 
-    const live = bindRunSession(fake, 'danger-full-access', { verifyOnly: true })
+    const live = bindRunSession(fake as unknown as DotHost, 'danger-full-access', { verifyOnly: true })
     expect((await supplementRun(book, live, held.run.id, 'more', 'dot', 6)).ok).toBe(true)
     expect(permits).toEqual(['workspace-write'])
     expect(current).toBe('workspace-write')
@@ -229,7 +228,7 @@ describe('pinned task permission vs live default', () => {
     })
     if (!held.ok) throw new Error(held.message)
     expect(held.run.taskPermission).toBeUndefined()
-    expect((await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).applied).toBe(true)
+    expect(await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).toMatchObject({ applied: true })
 
     const permits: string[] = []
     let current = 'workspace-write'
@@ -251,11 +250,11 @@ describe('pinned task permission vs live default', () => {
         })
       },
     }
-    expect((await launchReservedRun(book, bindRunSession(fake, 'workspace-write'), held.run.id, 'start')).ok).toBe(true)
+    expect((await launchReservedRun(book, bindRunSession(fake as unknown as DotHost, 'workspace-write'), held.run.id, 'start')).ok).toBe(true)
     expect(permits).toEqual(['workspace-write'])
     current = 'project-write'
 
-    const live = bindRunSession(fake, 'danger-full-access', { verifyOnly: true })
+    const live = bindRunSession(fake as unknown as DotHost, 'danger-full-access', { verifyOnly: true })
     expect((await supplementRun(book, live, held.run.id, 'more', 'dot', 6)).ok).toBe(true)
     expect(permits).toEqual(['workspace-write'])
     expect(current).toBe('project-write')
@@ -273,7 +272,7 @@ describe('pinned task permission vs live default', () => {
       changeId: change.id, cwd: '/repo', root: { workspaceRoot: '/repo' }, writeScope, taskPermission: 'workspace-write', at: 2,
     })
     if (!held.ok) throw new Error(held.message)
-    expect((await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).applied).toBe(true)
+    expect(await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).toMatchObject({ applied: true })
 
     const permits: string[] = []
     let current = 'workspace-write'
@@ -292,11 +291,11 @@ describe('pinned task permission vs live default', () => {
         })
       },
     }
-    expect((await launchReservedRun(book, bindRunSession(fake, 'workspace-write'), held.run.id, 'start')).ok).toBe(true)
+    expect((await launchReservedRun(book, bindRunSession(fake as unknown as DotHost, 'workspace-write'), held.run.id, 'start')).ok).toBe(true)
     expect(permits).toEqual(['workspace-write'])
 
     // Verify-only with pinned: true succeeds on matching preset without calling setWritable.
-    const pinnedVerify = bindRunSession(fake, 'workspace-write', { verifyOnly: true, pinned: true })
+    const pinnedVerify = bindRunSession(fake as unknown as DotHost, 'workspace-write', { verifyOnly: true, pinned: true })
     expect((await supplementRun(book, pinnedVerify, held.run.id, 'more', 'dot', 6)).ok).toBe(true)
     expect(permits).toEqual(['workspace-write'])
 

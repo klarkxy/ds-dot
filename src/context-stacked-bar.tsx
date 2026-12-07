@@ -8,7 +8,7 @@ import { TipBubble, tipShiftStyle, useTipShift } from './context-tip.tsx'
 
 const STAGGER_CAP = 8
 
-export const SEGMENT_ANIMATION_MAX = 256
+const SEGMENT_ANIMATION_MAX = 256
 
 interface ReserveMask {
   key: 'headroom' | 'output'

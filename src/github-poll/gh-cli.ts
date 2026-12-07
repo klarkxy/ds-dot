@@ -6,8 +6,8 @@ import { z } from 'zod'
 import type { GithubPollTestResult } from '../contracts.ts'
 import { GITHUB_REPO_RE, normalizeGithubRepo } from '../settings.ts'
 
-export const GH_CLI_TIMEOUT_MS = 30_000
-export const GH_CLI_MAX_BUFFER = 8 * 1024 * 1024
+const GH_CLI_TIMEOUT_MS = 30_000
+const GH_CLI_MAX_BUFFER = 8 * 1024 * 1024
 
 const TOKEN_PATTERNS = [
   /\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g,
@@ -147,7 +147,7 @@ export function commandError(error: unknown, program = 'gh'): Error {
   return new CliError(`${basename(program)} ${endedDescription(error)}`, undefined, exitCode)
 }
 
-export function validItems<T>(schema: z.ZodType<T>, list: readonly unknown[], tally?: { skipped: number }): T[] {
+function validItems<T>(schema: z.ZodType<T>, list: readonly unknown[], tally?: { skipped: number }): T[] {
   const out: T[] = []
   for (const item of list) {
     const parsed = schema.safeParse(item)
@@ -189,7 +189,7 @@ export function normalizeGhHostname(hostname?: string): string | undefined {
   return trimmed
 }
 
-export interface GhHeaders {
+interface GhHeaders {
   readonly status?: number
   readonly etag?: string
   readonly lastModified?: string
@@ -202,7 +202,7 @@ export interface GhHeaders {
   readonly raw: ReadonlyMap<string, string>
 }
 
-export interface GhApiIncludeResponse {
+interface GhApiIncludeResponse {
   readonly notModified: boolean
   readonly status: number
   readonly headers: GhHeaders
@@ -214,7 +214,7 @@ export interface GhApiIncludeResponse {
  * HTTP/2 status line ends with `\n` while headers end with `\r\n`, and header
  * names are case-normalized (`Etag:`, `X-Ratelimit-Remaining:`, etc.).
  */
-export function parseIncludeResponse(stdout: string): { readonly status: number; readonly headers: GhHeaders; readonly body: string } {
+function parseIncludeResponse(stdout: string): { readonly status: number; readonly headers: GhHeaders; readonly body: string } {
   const sep = /\r?\n\r?\n/.exec(stdout)
   const headerBlock = sep ? stdout.slice(0, sep.index) : stdout
   const body = sep ? stdout.slice(sep.index + sep[0].length) : ''
@@ -256,7 +256,7 @@ export function parseIncludeResponse(stdout: string): { readonly status: number;
   return { status, headers, body }
 }
 
-export interface GhCliOptions {
+interface GhCliOptions {
   readonly ghPath?: string
   readonly resolvedBinary?: string
   readonly hostname?: string

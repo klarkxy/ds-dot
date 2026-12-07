@@ -9,13 +9,13 @@ import { credentialLikePath } from './approval-risk.ts'
 import { pathInsideRoot, withoutNamespace } from './path-inspect.ts'
 import { dotReadRefusal } from './read-guard.ts'
 
-export { pathInsideRoot, withoutNamespace } from './path-inspect.ts'
+export { pathInsideRoot } from './path-inspect.ts'
 
 export const WORKSPACE_LIST_MAX = 200
-export const WORKSPACE_LIST_DEPTH = 2
+const WORKSPACE_LIST_DEPTH = 2
 const SKIP = new Set(['node_modules', '.git'])
 
-export interface WorkspaceFileRow {
+interface WorkspaceFileRow {
   readonly path: string
   readonly type: 'file' | 'directory'
 }
@@ -68,12 +68,12 @@ export function formatWorkspaceFiles(rows: readonly WorkspaceFileRow[], truncate
   return lines.join('\n')
 }
 
-export const WORKSPACE_READ_DEFAULT_LINES = 400
+const WORKSPACE_READ_DEFAULT_LINES = 400
 export const WORKSPACE_READ_MAX_LINES = 2000
 const WORKSPACE_READ_MAX_BYTES = 2 * 1024 * 1024
 const NUL_SCAN_BYTES = 8 * 1024
 
-export interface WorkspaceRead {
+interface WorkspaceRead {
   /** Resolved real path of the file that was read. */
   readonly path: string
   readonly totalLines: number

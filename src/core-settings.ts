@@ -4,7 +4,7 @@ import { DEFAULT_SETTINGS, TASK_PRESET_OPTIONS, WATCHDOG_MODES, type DotSettings
 
 export type DotCoreSettingsSnapshot = Pick<DotSettings, 'scope' | 'approvals' | 'questions' | 'taskPermission' | 'defaultTaskPreset' | 'reflection' | 'idleCheckMinutes' | 'watchdogMode'>
 
-export const CORE_SETTINGS_KEYS = ['scope', 'approvals', 'questions', 'taskPermission', 'defaultTaskPreset', 'reflection', 'idleCheckMinutes', 'watchdogMode'] as const
+const CORE_SETTINGS_KEYS = ['scope', 'approvals', 'questions', 'taskPermission', 'defaultTaskPreset', 'reflection', 'idleCheckMinutes', 'watchdogMode'] as const
 
 export function coreSettingsSnapshot(settings: DotSettings): DotCoreSettingsSnapshot {
   return {

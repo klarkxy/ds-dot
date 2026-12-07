@@ -25,7 +25,7 @@ export interface ParentWeb {
   fetchReady?(llmProvider: string | undefined): Promise<boolean>
 }
 
-export function webErrorCode(error: unknown): string | undefined {
+function webErrorCode(error: unknown): string | undefined {
   if (!error || typeof error !== 'object' || !('code' in error)) return undefined
   const code = error.code
   return typeof code === 'string' ? code : undefined
@@ -309,7 +309,7 @@ const GITHUB_DIRECT_TIMEOUT_MS = 8_000
  * rate-limiting us — so the caller can skip direct attempts for a while.
  * Other non-2xx responses and non-JSON bodies are one-call misses.
  */
-export type GitHubDirectAttempt = { ok: true; result: WebFetchResult } | { ok: false; cooldown: boolean; message: string }
+type GitHubDirectAttempt = { ok: true; result: WebFetchResult } | { ok: false; cooldown: boolean; message: string }
 
 export function isGitHubApiUrl(rawUrl: string): boolean {
   let target: URL

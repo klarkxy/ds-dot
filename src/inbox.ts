@@ -9,18 +9,18 @@ import { INBOX_FENCE_PREFIX, type InboxEventInput, type InboxRecord, type InboxS
 import { githubSubjectKey } from './github-event.ts'
 
 /** Merged delivery ids kept on a record; retries repeat the newest ones. */
-export const INBOX_DELIVERY_IDS_MAX = 50
+const INBOX_DELIVERY_IDS_MAX = 50
 /** Delivered rows retained for dedupe; pending rows are never pruned. */
-export const INBOX_DELIVERED_MAX = 200
+const INBOX_DELIVERED_MAX = 200
 
-export interface InboxTable {
+interface InboxTable {
   get(key: string): unknown
   put(key: string, value: unknown): Promise<void>
   entries(): IterableIterator<[unknown, unknown]>
   delete?(key: string): Promise<unknown>
 }
 
-export function inboxRecordId(input: Pick<InboxEventInput, 'source' | 'sourceId' | 'deliveryId'>): string {
+function inboxRecordId(input: Pick<InboxEventInput, 'source' | 'sourceId' | 'deliveryId'>): string {
   return `inbox-${createHash('sha256').update(`${input.source}\0${input.sourceId}\0${input.deliveryId}`).digest('hex').slice(0, 20)}`
 }
 
@@ -81,7 +81,7 @@ ${safe}
 </${token}>`
 }
 
-export type InboxSubmit = { readonly result: InboxSubmitResult; readonly record?: InboxRecord }
+type InboxSubmit = { readonly result: InboxSubmitResult; readonly record?: InboxRecord }
 
 export class InboxLedger {
   private rows: Map<string, InboxRecord> | undefined

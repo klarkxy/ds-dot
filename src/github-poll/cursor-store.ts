@@ -4,8 +4,8 @@ import { normalizeGithubRepo } from '../settings.ts'
 import { parseGithubPollEntry, type GithubPollEntry } from '../storage.ts'
 import type { DotTable } from '../store.ts'
 
-export const ECHO_TTL_MS = 24 * 60 * 60_000
-export const DELIVERED_TTL_MS = 14 * 24 * 60 * 60_000
+const ECHO_TTL_MS = 24 * 60 * 60_000
+const DELIVERED_TTL_MS = 14 * 24 * 60 * 60_000
 export const RETRY_WINDOW_MS = 24 * 60 * 60_000
 const MAX_ECHO_ENTRIES = 500
 const MAX_DELIVERED_ENTRIES = 500
@@ -13,11 +13,11 @@ const MAX_410_SUBJECTS = 200
 const MAX_KNOWN_ISSUES = 500
 
 export type StreamName = 'issues' | 'comments' | 'review-comments'
-export type StreamCursor = Extract<GithubPollEntry, { kind: 'stream' }>
-export type CiBaseline = Extract<GithubPollEntry, { kind: 'ci' }>
-export type PrCiBaseline = Extract<GithubPollEntry, { kind: 'pr-ci' }>
-export type PrReviewCursor = Extract<GithubPollEntry, { kind: 'pr-review' }>
-export type RepoState = Extract<GithubPollEntry, { kind: 'repo' }>
+type StreamCursor = Extract<GithubPollEntry, { kind: 'stream' }>
+type CiBaseline = Extract<GithubPollEntry, { kind: 'ci' }>
+type PrCiBaseline = Extract<GithubPollEntry, { kind: 'pr-ci' }>
+type PrReviewCursor = Extract<GithubPollEntry, { kind: 'pr-review' }>
+type RepoState = Extract<GithubPollEntry, { kind: 'repo' }>
 
 /** DomainFacility requires every table record key to match `/^[a-zA-Z0-9_-]+$/`. */
 function pollKey(prefix: string, ...parts: readonly string[]): string {

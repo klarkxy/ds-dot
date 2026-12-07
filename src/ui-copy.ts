@@ -1,27 +1,21 @@
 /** UI copy for the browser half; the model-facing text stays in prompt.ts. */
 import type { FactoryResetPreview, ScheduleTiming } from './contracts.ts'
 import {
-  approvalCardCopy,
   cardCopy,
   copyLocale,
   intlLocale,
   t,
   uiText,
-  type ApprovalCardCopy,
-  type CardCopy,
   type CardTextKey,
   type CopyLocale,
   type TextKey,
 } from './i18n/index.ts'
 
 export {
-  approvalCardCopy,
   cardCopy,
   copyLocale,
   intlLocale,
   t,
-  type ApprovalCardCopy,
-  type CardCopy,
   type CardTextKey,
   type CopyLocale,
   type TextKey,

@@ -21,15 +21,9 @@ import {
 
 export {
   SUPPORTED_LOCALES,
-  type ApprovalCardCopy,
-  type CardCopy,
   type CardTextKey,
-  type ConfigCopy,
   type CopyLocale,
-  type LocalePack,
-  type PersonaCopy,
   type TextKey,
-  type UiText,
 }
 
 const PACKS: Record<CopyLocale, LocalePack> = {

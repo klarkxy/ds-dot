@@ -14,7 +14,7 @@ export type PendingAnswer =
   | { readonly kind: 'approval'; readonly allow: boolean }
   | { readonly kind: 'question'; readonly answers: readonly { readonly id: string; readonly selected: readonly string[]; readonly custom?: string }[] }
 
-export interface PendingInput {
+interface PendingInput {
   readonly kind: PendingKind
   readonly sessionId: string
   readonly subject: string
@@ -26,7 +26,7 @@ export interface PendingInput {
 }
 
 /** How a recent request ended. */
-export interface Settlement {
+interface Settlement {
   readonly sessionId: string
   readonly kind: PendingKind
   readonly reason: 'answered' | 'withdrawn'
@@ -180,7 +180,7 @@ export class PendingHub {
 }
 
 /** A question answer must name each question of the request exactly once. */
-export function coversQuestions(view: PendingView, answer: Extract<PendingAnswer, { kind: 'question' }>): boolean {
+function coversQuestions(view: PendingView, answer: Extract<PendingAnswer, { kind: 'question' }>): boolean {
   const ids = (view.questions ?? []).map(item => item.id)
   const given = answer.answers.map(item => item.id)
   return ids.length === given.length && new Set(given).size === given.length && ids.every(id => given.includes(id))

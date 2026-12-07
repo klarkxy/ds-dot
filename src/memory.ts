@@ -25,7 +25,7 @@ export function normalizeEntry(text: string): string {
   return text.replace(/\s*\r?\n\s*/g, ' ').trim().replace(BULLET, '').trim()
 }
 
-export const COGNITION_ENTRY_MAX_CHARS = 400
+const COGNITION_ENTRY_MAX_CHARS = 400
 
 /** Model-authored cognition is one small point; waking or confirming an existing long entry writes no new text. */
 export function checkModelWrites(before: readonly CognitionEntry[], after: readonly CognitionEntry[]): void {
@@ -38,7 +38,7 @@ export function checkModelWrites(before: readonly CognitionEntry[], after: reado
 }
 
 /** Whitespace- and case-insensitive comparison key for matching; never stored. */
-export function entryKey(text: string): string {
+function entryKey(text: string): string {
   return text.replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
@@ -132,7 +132,7 @@ export function sameCognitionContent(a: readonly CognitionEntry[], b: readonly C
 }
 
 /** Hands out fresh entry ids; the service backs it with the persisted counter so ids are never reused. */
-export type NextEntryId = () => string
+type NextEntryId = () => string
 
 /** The largest numeric suffix any entry in `lists` carries for `prefix`; seeds a missing counter on load. */
 export function maxEntrySuffix(prefix: 'a' | 'c', lists: readonly (readonly { readonly id: string }[])[]): number {
@@ -318,7 +318,7 @@ export function cognitionWithActive(entries: readonly CognitionEntry[], limit: n
 }
 
 /** The cognition ops the reflection pass submits: a JSON array applied together. */
-export type CognitionOp =
+type CognitionOp =
   | { readonly op: 'add'; readonly text: string }
   | { readonly op: 'update'; readonly id: string; readonly text: string }
   | { readonly op: 'remove'; readonly id: string }

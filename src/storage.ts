@@ -404,7 +404,7 @@ export function parseInboxRecord(value: unknown): InboxRecord | undefined {
   return parsed.success ? parsed.data : undefined
 }
 
-export const githubPollStreamCursorSchema = z.object({
+const githubPollStreamCursorSchema = z.object({
   kind: z.literal('stream'),
   repo: z.string().min(1),
   stream: z.enum(['issues', 'comments', 'review-comments']),
@@ -418,7 +418,7 @@ export const githubPollStreamCursorSchema = z.object({
   updatedAt: z.number(),
 })
 
-export const githubPollCiBaselineSchema = z.object({
+const githubPollCiBaselineSchema = z.object({
   kind: z.literal('ci'),
   repo: z.string().min(1),
   branch: z.string().min(1),
@@ -427,7 +427,7 @@ export const githubPollCiBaselineSchema = z.object({
   updatedAt: z.number(),
 })
 
-export const githubPollPrCiBaselineSchema = z.object({
+const githubPollPrCiBaselineSchema = z.object({
   kind: z.literal('pr-ci'),
   repo: z.string().min(1),
   number: z.number().int().positive(),
@@ -437,7 +437,7 @@ export const githubPollPrCiBaselineSchema = z.object({
   updatedAt: z.number(),
 })
 
-export const githubPollEchoLedgerSchema = z.object({
+const githubPollEchoLedgerSchema = z.object({
   kind: z.literal('echo'),
   repo: z.string().min(1),
   entries: z.array(z.object({
@@ -448,7 +448,7 @@ export const githubPollEchoLedgerSchema = z.object({
   updatedAt: z.number(),
 })
 
-export const githubPollRepoStateSchema = z.object({
+const githubPollRepoStateSchema = z.object({
   kind: z.literal('repo'),
   repo: z.string().min(1),
   consecutiveFailures: z.number().int().nonnegative(),
@@ -468,7 +468,7 @@ export const githubPollRepoStateSchema = z.object({
   knownIssueNumbers: z.array(z.number().int().positive()).optional(),
 })
 
-export const githubPollPrReviewCursorSchema = z.object({
+const githubPollPrReviewCursorSchema = z.object({
   kind: z.literal('pr-review'),
   repo: z.string().min(1),
   number: z.number().int().positive(),
@@ -479,7 +479,7 @@ export const githubPollPrReviewCursorSchema = z.object({
   updatedAt: z.number(),
 })
 
-export const githubPollDeliveredSchema = z.object({
+const githubPollDeliveredSchema = z.object({
   kind: z.literal('delivered'),
   repo: z.string().min(1),
   entries: z.array(z.object({
@@ -769,7 +769,7 @@ export interface StoredState extends DotState {
  * when ranked. The legacy keys are dropped so the next write persists only
  * the new shape — older plugin versions keep their own keys untouched.
  */
-export function migrateKnowledge(stored: StoredState, now: number): { readonly state: StoredState; readonly migrated: boolean } {
+function migrateKnowledge(stored: StoredState, now: number): { readonly state: StoredState; readonly migrated: boolean } {
   const hasLegacy = typeof stored.agreements === 'string' || typeof stored.agreementsUndo === 'string' || typeof stored.cognition === 'string' || (stored.cognitionHistory ?? []).length > 0
   if (!hasLegacy && stored.knowledgeIdSeq !== undefined) return { state: stored, migrated: false }
   let aSeq = stored.knowledgeIdSeq?.a ?? maxEntrySuffix('a', [stored.agreementEntries ?? [], stored.agreementEntriesUndo ?? []])

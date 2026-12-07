@@ -11,7 +11,7 @@ import { asRecord as rec, finiteNum as num } from './narrow.ts'
 /** Longest text kept per record; the panel says when a record was cut. */
 export const TEXT_MAX = 4_000
 /** Turns sent to the panel, newest last. */
-export const TURN_WINDOW = 30
+const TURN_WINDOW = 30
 
 function clip(text: string, max = TEXT_MAX): { text: string; clipped?: boolean } {
   return text.length > max ? { text: text.slice(0, max), clipped: true } : { text }

@@ -6,13 +6,13 @@ import { type CSSProperties, type ReactElement, type ReactNode } from 'react'
 
 const SEG_GAP = 0.5
 
-export interface DonutSegment {
+interface DonutSegment {
   key: string
   color: string
   value: number
 }
 
-export interface DonutProps {
+interface DonutProps {
   segments: DonutSegment[]
   centerTop: ReactNode
   centerSub?: ReactNode

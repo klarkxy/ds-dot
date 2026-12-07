@@ -52,7 +52,7 @@ function realpathOf(path: string): string {
  * Filesystem errors other than a missing segment are fatal to the check: a
  * path whose hops cannot be inspected is not allowed through on partial data.
  */
-export function resolveExistingAndLinks(candidate: string, platform: NodeJS.Platform = process.platform): readonly string[] {
+function resolveExistingAndLinks(candidate: string, platform: NodeJS.Platform = process.platform): readonly string[] {
   const api = apiFor(platform)
   const out = new Set<string>([candidate])
   const walk = (inputPath: string, depth: number): void => {

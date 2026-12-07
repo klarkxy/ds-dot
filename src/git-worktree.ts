@@ -188,7 +188,7 @@ export async function commitAll(worktree: string, message: string, git: GitRunne
 }
 
 /** One file the accepted delivery recorded: present content (added/modified) or an expected absence (deleted). */
-export interface DeliveredFile {
+interface DeliveredFile {
   readonly path: string
   readonly snapshotPath?: string
   readonly kind: 'added' | 'modified' | 'deleted'
@@ -395,7 +395,7 @@ export async function hasCommitsBeyond(repoRoot: string, baseSha: string, ref: s
   return Number(ahead.trim() || '0') > 0
 }
 
-export interface MergeResult {
+interface MergeResult {
   readonly ok: boolean
   /** Conflicting paths when the merge was aborted. */
   readonly conflicts?: readonly string[]

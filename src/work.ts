@@ -13,11 +13,11 @@ import { z } from 'zod'
 export type ChangeControl = 'open' | 'paused' | 'cancelled'
 export type RunPhase = 'reserved' | 'active' | 'settling' | 'completed' | 'failed' | 'stopped'
 export type RunKind = 'work' | 'rework' | 'review'
-export type DeliveryKind = 'initial' | 'context' | 'coordination'
-export type DeliveryStatus = 'intent' | 'accepted' | 'rejected' | 'unknown'
+type DeliveryKind = 'initial' | 'context' | 'coordination'
+type DeliveryStatus = 'intent' | 'accepted' | 'rejected' | 'unknown'
 export type CreationStatus = 'intent' | 'inflight' | 'confirmed' | 'rejected' | 'unknown'
 export type CheckVerdict = 'pass' | 'fail' | 'unverified' | 'not-applicable'
-export type VerificationVerdict = 'accept' | 'rework' | 'unverified'
+type VerificationVerdict = 'accept' | 'rework' | 'unverified'
 export type RunOriginStrength = 'explicit' | 'inferred'
 export type RunOriginSource = 'user' | 'inbox-github' | 'github-poll' | 'schedule' | 'speculative'
 
@@ -37,7 +37,7 @@ export function effectiveRunOrigin(run: Pick<RunRecord, 'origin'>): RunOrigin {
 const TERMINAL: ReadonlySet<RunPhase> = new Set(['completed', 'failed', 'stopped'])
 export const MAX_COMPLETED_CHANGES = 200
 /** How long a terminal run that still owes usage can defer its change's prune. */
-export const USAGE_PRUNE_GRACE_MS = 24 * 60 * 60_000
+const USAGE_PRUNE_GRACE_MS = 24 * 60 * 60_000
 
 /** Terminal run — usage and wall time can be recorded against it. */
 export function runIsTerminal(run: Pick<RunRecord, 'phase'>): boolean { return TERMINAL.has(run.phase) }
@@ -225,6 +225,7 @@ export interface CheckRecord {
   readonly evidenceRefs: readonly string[]
   readonly note?: string
 }
+/** @inferred no direct importer; declaration emit names it through DotService's public methods. */
 export interface VerificationRecord {
   readonly id: string
   readonly changeId: string
@@ -239,7 +240,7 @@ export interface VerificationRecord {
   readonly verdict: VerificationVerdict
   readonly createdAt: number
 }
-export interface OversightDecision {
+interface OversightDecision {
   readonly result: 'accept' | 'reject'
   readonly verificationId?: string
   readonly subjectKey?: string
@@ -393,7 +394,7 @@ export const verificationSchema = z.object({
   verdict: z.enum(['accept', 'rework', 'unverified']), createdAt: z.number(),
 })
 
-export function parseChange(value: unknown): ChangeRecord | undefined {
+function parseChange(value: unknown): ChangeRecord | undefined {
   const parsed = changeSchema.safeParse(value)
   return parsed.success ? parsed.data : undefined
 }
@@ -405,7 +406,7 @@ export function parseRun(value: unknown): RunRecord | undefined {
   const parsed = runSchema.safeParse(value)
   return parsed.success ? parsed.data : undefined
 }
-export function parseVerification(value: unknown): VerificationRecord | undefined {
+function parseVerification(value: unknown): VerificationRecord | undefined {
   const parsed = verificationSchema.safeParse(value)
   return parsed.success ? parsed.data : undefined
 }
@@ -450,7 +451,7 @@ const preservedVerificationSchema = z.object({
  */
 export const storedVerificationSchema = z.union([verificationSchema, preservedVerificationSchema])
 
-export interface IllegalVerification {
+interface IllegalVerification {
   readonly id: string
   readonly changeId?: string
   readonly runIds: readonly string[]
@@ -458,7 +459,7 @@ export interface IllegalVerification {
 }
 
 /** Why a stored verification cannot be used. Undefined means the strict schema accepts it. */
-export function explainVerification(value: unknown): IllegalVerification | undefined {
+function explainVerification(value: unknown): IllegalVerification | undefined {
   if (verificationSchema.safeParse(value).success) return undefined
   const row = value !== null && typeof value === 'object' ? value as Record<string, unknown> : {}
   const id = typeof row.id === 'string' && row.id ? row.id : 'unknown'
@@ -803,7 +804,7 @@ export class InputShapeError extends Error {
   }
 }
 
-export interface ReserveInput {
+interface ReserveInput {
   readonly changeId: string
   readonly expected?: { readonly cwd: string; readonly inputRef: string }
   readonly kind?: RunKind
@@ -823,7 +824,7 @@ export interface WorkPersist {
   (table: 'changes' | 'inputs' | 'runs' | 'verifications', key: string, value: unknown): Promise<void>
 }
 
-export interface WorkRows {
+interface WorkRows {
   /** `null` means the table could not be read. `undefined` means there is nothing to load. */
   readonly changes?: Iterable<unknown> | null
   readonly inputs?: Iterable<unknown> | null

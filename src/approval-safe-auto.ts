@@ -8,7 +8,7 @@ import type { TaskPermission } from './contracts.ts'
 /** Permission Dorothy intends for a tracked run session. */
 export type IntendedRunPermission = TaskPermission | 'read-only'
 
-export interface SafeAutoDeferral {
+interface SafeAutoDeferral {
   /** `safeAutoRuntime.sessionActive(sessionId)` */
   readonly overlayActive: boolean
   /**

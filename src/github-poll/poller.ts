@@ -27,8 +27,8 @@ import {
   type GhIssue,
 } from './triggers.ts'
 
-export const POLL_HORIZON_MS = 14 * 24 * 3600_000
-export const DEFAULT_FAILURES_BEFORE_ALERT = 3
+const POLL_HORIZON_MS = 14 * 24 * 3600_000
+const DEFAULT_FAILURES_BEFORE_ALERT = 3
 const CURSOR_OVERLAP_MS = 5000
 export const GH_AVAILABILITY_CACHE_TTL_MS = 30 * 60_000
 
@@ -57,7 +57,7 @@ const IssueProbeSchema = z.object({
   pull_request: z.unknown().nullable().optional(),
 }).loose()
 
-export function cursorAt(startedIso: string): string {
+function cursorAt(startedIso: string): string {
   const ms = Date.parse(startedIso)
   return new Date((Number.isFinite(ms) ? ms : Date.now()) - CURSOR_OVERLAP_MS).toISOString()
 }
@@ -77,7 +77,7 @@ function isAbortError(error: unknown, signal?: AbortSignal): boolean {
   return false
 }
 
-export function clampHorizonSince(rawIso: string, nowMs: number): string {
+function clampHorizonSince(rawIso: string, nowMs: number): string {
   const horizonHour = Math.floor((nowMs - POLL_HORIZON_MS) / 3600_000) * 3600_000
   const parsed = Date.parse(rawIso)
   const clamped = Number.isFinite(parsed) ? Math.max(parsed, horizonHour) : horizonHour
@@ -149,7 +149,7 @@ export function computeRateBudget(params: {
   }
 }
 
-export interface GithubPollerDeps {
+interface GithubPollerDeps {
   readonly settings: () => GithubPollSettings
   readonly cursorStore: GithubPollCursorStore
   readonly adapter: GithubPollSourceAdapter

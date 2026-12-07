@@ -15,9 +15,9 @@ export const GITHUB_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.][A-Za-z
 export const SELF_MANAGED_FIELDS = ['scope', 'defaultTaskPreset', 'reflection', 'idleCheckMinutes'] as const satisfies readonly SettingField[]
 export const SELF_SETTING_APPLIED = 'setting:self-applied'
 export const SELF_SETTING_SUPERSEDED = 'setting:self-superseded'
-export const GITHUB_POLL_MAX_REPOS = 50
-export const GITHUB_POLL_MAX_ACTORS = 100
-export const GITHUB_POLL_MAX_ADMISSION_RULES = 200
+const GITHUB_POLL_MAX_REPOS = 50
+const GITHUB_POLL_MAX_ACTORS = 100
+const GITHUB_POLL_MAX_ADMISSION_RULES = 200
 const GITHUB_HOST_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/
 
 export function normalizeGithubRepo(repo: string): string {
@@ -157,14 +157,14 @@ export function parseWatchdogModelChoice(value: string | undefined): ModelChoice
 export const CAPABILITY_GRANTS_MAX = 500
 
 /** Dot-local MCP servers the settings field may hold at once. */
-export const MCP_SERVERS_MAX = 100
+const MCP_SERVERS_MAX = 100
 
 /** Settings a patch may clear with null, going back to their defaults. */
 const CLEARABLE = new Set<string>(['model', 'watchdogModel', 'persona', 'address', 'mcpServers', 'githubPoll'])
 
 type Field = keyof typeof FIELDS
 
-export class SettingsError extends Error {
+class SettingsError extends Error {
   constructor(message: string) { super(message); this.name = 'SettingsError' }
 }
 

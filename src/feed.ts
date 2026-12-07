@@ -15,7 +15,7 @@ const HISTORY_EVENTS = 3000
 /** Stream text reaches waiting clients at most this often. */
 const STREAM_PUSH_MS = 80
 /** Earlier segments shown above the current one. */
-export const HISTORY_SEGMENTS = 6
+const HISTORY_SEGMENTS = 6
 
 type Answers = NonNullable<ChatSnapshot['answers']>
 interface Folded { readonly items: readonly ChatItem[]; readonly answers: Answers }

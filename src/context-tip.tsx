@@ -4,14 +4,14 @@
  */
 import { useLayoutEffect, useState, type CSSProperties, type MutableRefObject, type ReactElement } from 'react'
 
-export function tipShiftOf(anchor: number, tipWidth: number, frameWidth: number): number {
+function tipShiftOf(anchor: number, tipWidth: number, frameWidth: number): number {
   const leftOver = tipWidth / 2 - anchor
   if (leftOver > 0) return Math.ceil(leftOver)
   const rightOver = anchor + tipWidth / 2 - frameWidth
   return rightOver > 0 ? Math.ceil(-rightOver) : 0
 }
 
-export interface TipAnchor {
+interface TipAnchor {
   unit: 'px' | 'pct'
   value: number
 }
@@ -34,7 +34,7 @@ export function useTipShift(
   return shift
 }
 
-export function tipShiftTransform(shift: number): string {
+function tipShiftTransform(shift: number): string {
   return shift === 0
     ? 'translateX(-50%)'
     : `translateX(calc(-50% ${shift > 0 ? '+' : '-'} ${Math.abs(shift)}px))`

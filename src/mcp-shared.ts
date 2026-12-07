@@ -8,7 +8,7 @@ import type { CapabilityMcpStatus, DotSettings } from './contracts.ts'
 
 const SHARED_KEY = Symbol.for('ds-dot/mcp')
 
-export interface DotMcpShared {
+interface DotMcpShared {
   /** Set by index.ts: live settings for the row's reconcile loop. */
   settings?: () => DotSettings
   /** Set by the row: invoked when settings change so mounts can reconcile. */

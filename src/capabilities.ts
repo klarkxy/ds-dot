@@ -7,15 +7,14 @@
 import { mcpGuess, mcpServerOf, type CapabilityGrant, type CapabilityGroupView, type CapabilityMcpStatus, type CapabilityToolView, type DotSettings } from './contracts.ts'
 import { installToolAttribution, SCOPED_COPY, sharedAttribution, type ToolOwner } from './attribution.ts'
 
-export { mcpGuess, mcpPrefix, mcpServerOf } from './contracts.ts'
+export { mcpServerOf } from './contracts.ts'
 import { sharedDotMcp } from './mcp-shared.ts'
 import { restrictInheritedTools } from './tool-scope.ts'
 
 export { installToolAttribution, SCOPED_COPY } from './attribution.ts'
-export type { ToolOwner } from './attribution.ts'
 
 /** Selector prefixes a grant row may use. */
-export const SELECTOR = {
+const SELECTOR = {
   tool: 'tool:',
   mcp: 'mcp:',
   plugin: 'plugin:',
@@ -24,15 +23,15 @@ export const SELECTOR = {
   host: 'host',
 } as const
 
-export const toolSelector = (name: string): string => `${SELECTOR.tool}${name}`
-export const mcpSelector = (server: string): string => `${SELECTOR.mcp}${server}`
-export const pluginSelector = (bundle: string): string => `${SELECTOR.plugin}${bundle}`
-export const entrySelector = (bundle: string, entryId: string): string => `${SELECTOR.plugin}${bundle}#${entryId}`
-export const prefixSelector = (segment: string): string => `${SELECTOR.prefix}${segment}`
-export const builtinSelector = (id: string): string => `${SELECTOR.builtin}${id}`
+const toolSelector = (name: string): string => `${SELECTOR.tool}${name}`
+const mcpSelector = (server: string): string => `${SELECTOR.mcp}${server}`
+const pluginSelector = (bundle: string): string => `${SELECTOR.plugin}${bundle}`
+const entrySelector = (bundle: string, entryId: string): string => `${SELECTOR.plugin}${bundle}#${entryId}`
+const prefixSelector = (segment: string): string => `${SELECTOR.prefix}${segment}`
+const builtinSelector = (id: string): string => `${SELECTOR.builtin}${id}`
 
 /** The display-only parent id of the host built-in groups. */
-export const BUILTIN_PARENT = 'builtin'
+const BUILTIN_PARENT = 'builtin'
 
 /**
  * Host built-in tools mounted on the dot preset (index.ts): global-nature
@@ -40,7 +39,7 @@ export const BUILTIN_PARENT = 'builtin'
  * the mounted packages; they are preset-scope registrations, so root
  * `tools.get` never sees them and the catalog lists them statically.
  */
-export const BUILTIN_GROUPS: readonly { readonly id: string; readonly label: string; readonly tools: readonly string[] }[] = [
+const BUILTIN_GROUPS: readonly { readonly id: string; readonly label: string; readonly tools: readonly string[] }[] = [
   { id: 'skill', label: 'skill', tools: ['skill'] },
   { id: 'schedule', label: 'schedule', tools: ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'] },
   { id: 'plugin-manager', label: 'plugin-manager', tools: ['plugin_manager'] },
@@ -92,7 +91,7 @@ const countGroupTaskOnly = (group: CapabilityGroupView): number =>
     + (group.children ?? []).reduce((sum, child) => sum + countGroupTaskOnly(child), 0)
 
 /** True when the group has tools and every one of them is task-only. Empty groups are not. */
-export function groupAllTaskOnly(group: CapabilityGroupView): boolean {
+function groupAllTaskOnly(group: CapabilityGroupView): boolean {
   const total = countGroupTools(group)
   return total > 0 && countGroupTaskOnly(group) === total
 }
@@ -168,7 +167,7 @@ export interface CapabilityPluginManager {
   installBundle?(spec: string, options?: { readonly enabled?: boolean; readonly expected?: { readonly name: string; readonly version: string }; readonly requestId?: string }): Promise<CapabilityInstallResult>
 }
 
-export interface CapabilityDeps {
+interface CapabilityDeps {
   tools(): CapabilityTools | undefined
   mcpManager(): { list(): readonly { readonly name: string }[] } | undefined
   pluginManager(): CapabilityPluginManager | undefined
@@ -191,13 +190,13 @@ const firstLine = (text: string | undefined): string | undefined => {
  * specific first. The chain is stored per applied tool so the execution gate
  * can re-resolve the live grant without rebuilding the catalog.
  */
-export interface ResolvedGrant {
+interface ResolvedGrant {
   readonly grant: 'ask' | 'auto'
   readonly chain: readonly string[]
 }
 
 /** The grant a stored chain resolves to under current settings; first defined wins. */
-export function grantOnChain(grants: Readonly<Record<string, CapabilityGrant>>, chain: readonly string[]): CapabilityGrant | undefined {
+function grantOnChain(grants: Readonly<Record<string, CapabilityGrant>>, chain: readonly string[]): CapabilityGrant | undefined {
   for (const selector of chain) {
     const grant = grants[selector]
     if (grant !== undefined) return grant

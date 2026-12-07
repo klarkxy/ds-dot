@@ -9,7 +9,7 @@
 import { TOOL, type ChatItem } from './contracts.ts'
 import { parseNotice } from './chat-format.ts'
 
-export interface FilteredChat {
+interface FilteredChat {
   readonly items: readonly ChatItem[]
   readonly hiddenRequestIds: ReadonlySet<string>
   readonly silentTail: boolean

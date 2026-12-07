@@ -19,7 +19,7 @@ export const PEER_TOOL = 'dot_peer'
  * registry are not passed to `tools.restrict` (unknown names throw); a call is
  * still denied.
  */
-export const CHILD_SESSION_TOOLS = [
+const CHILD_SESSION_TOOLS = [
   'subagent',
   'subagent_fork',
   'spawn_teammate',
@@ -41,11 +41,11 @@ const TEXT_MAX = 8_000
 const DENY_REASON = 'This task session cannot spawn or control nested sessions (subagent, teammate, team, or workflow). Use dot_peer to message an active peer session opened by dot.'
 const SEALED = Symbol('dot.child-seal')
 
-export function isChildSessionTool(name: string): boolean {
+function isChildSessionTool(name: string): boolean {
   return CHILD_SESSION_TOOL_SET.has(name)
 }
 
-export interface OwnedSessionInput {
+interface OwnedSessionInput {
   readonly dotSessionId?: string
   readonly runs: readonly { readonly sessionId?: string; readonly requestedSessionId: string; readonly creation: string }[]
   readonly tasks: readonly { readonly sessionId: string; readonly origin: string }[]
@@ -271,14 +271,14 @@ const PATH_FIELDS = ['file_path', 'path', 'filePath', 'target_file', 'targetFile
 const PATCH_FILE_RE = /^\*\*\*\s+(?:Add|Update|Delete)\s+File:\s*(.+)$/gm
 const PATCH_MOVE_RE = /^\*\*\*\s+Move\s+to:\s*(.+)$/gm
 
-export interface PreExecuteToolCall {
+interface PreExecuteToolCall {
   readonly name: string
   readonly input?: unknown
   readonly arguments?: unknown
   readonly args?: unknown
 }
 
-export type ChildToolGuard = (exec: PreExecuteToolCall) => { readonly allow: true } | { readonly allow: false; readonly reason: string }
+type ChildToolGuard = (exec: PreExecuteToolCall) => { readonly allow: true } | { readonly allow: false; readonly reason: string }
 
 function parseToolPayload(exec: PreExecuteToolCall): Record<string, unknown> | undefined {
   for (const candidate of [exec.input, exec.args, exec.arguments]) {

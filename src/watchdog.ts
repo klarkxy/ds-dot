@@ -32,12 +32,12 @@ import { runIsTerminal, type ChangeRecord, type InputRecord, type RunRecord } fr
 export { WATCHDOG_PRESET_ID }
 
 /** Hidden read-only judge preset mounts zero tools (persona + time-context only). */
-export const WATCHDOG_ALLOW = [] as const
+const WATCHDOG_ALLOW = [] as const
 
-export const WATCHDOG_TIMEOUT_MS = 30_000
+const WATCHDOG_TIMEOUT_MS = 30_000
 export const WATCHDOG_PATROL_MS = 5 * 60_000
 export const WATCHDOG_COOLDOWN_MS = 10 * 60_000
-export const WATCHDOG_CALIBRATION_WINDOW_DAYS = 14
+const WATCHDOG_CALIBRATION_WINDOW_DAYS = 14
 const DAY_MS = 86_400_000
 const MAX_STORED_HITS = 500
 const META_KEY = 'meta'
@@ -49,7 +49,7 @@ export const WATCHDOG_INSTRUCTIONS = [
   '{"verdict":"progressing"|"spinning"|"off-scope","confidence":"low"|"medium"|"high","summary":"concise 1-2 sentence explanation","evidence":["short factual bullet",...]}',
 ].join('\n')
 
-export const watchdogVerdictSchema = z.object({
+const watchdogVerdictSchema = z.object({
   verdict: z.enum(['progressing', 'spinning', 'off-scope']),
   confidence: z.enum(['low', 'medium', 'high']),
   summary: z.string().trim().min(1).max(1000),
@@ -131,7 +131,7 @@ function toStoredHit(hit: WatchdogHitRecord): WatchdogStoredEntry {
   }
 }
 
-export class WatchdogStore {
+class WatchdogStore {
   private readonly hits = new Map<string, WatchdogHitRecord>()
   private meta: WatchdogMetaState = { watchdogStops: 0, stopsByRun: {}, stopsByInput: {} }
   private tail: Promise<unknown> = Promise.resolve()
@@ -274,7 +274,7 @@ export class WatchdogStore {
   }
 }
 
-export interface WatchdogHostApi {
+interface WatchdogHostApi {
   createInternal: DotHost['createInternal']
   promptInternal: DotHost['promptInternal']
   waitIdle: DotHost['waitIdle']
@@ -297,7 +297,7 @@ export interface WatchdogNoticeInput {
   readonly detail?: string
 }
 
-export interface WatchdogRunnerOptions {
+interface WatchdogRunnerOptions {
   readonly host: WatchdogHostApi
   readonly table?: DotTable
   readonly homeDir: string

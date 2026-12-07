@@ -40,7 +40,7 @@ export interface WorkApi {
 type WorkRead = NonNullable<WorkApi['workRead']>
 
 /** Which groups the drawer filter keeps: everything, only what needs the human, or only work in progress. */
-export type WorkFilter = 'all' | 'waiting' | 'active'
+type WorkFilter = 'all' | 'waiting' | 'active'
 
 export function WorkBoard({ locale, items, pending, notice, filter = 'all', onAccept, onReject, onAnswer, onResume, onForceRelease, onIntegrate, onRead, onOpenSession }: {
   readonly locale: CopyLocale

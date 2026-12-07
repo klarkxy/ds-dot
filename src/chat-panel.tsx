@@ -39,7 +39,6 @@ import type { WorkAcceptPayload, PendingGlance, WorkBoardItem, WorkIntegratePayl
 import { DotAvatar } from './whale.tsx'
 
 export { chatCss } from './chat-panel-css.ts'
-export type { DrawerTab } from './chat-hooks.ts'
 
 
 export const CHAT_ROOT = 'dsh-dot-chat'
@@ -78,7 +77,7 @@ export type CardComponent = ComponentType<{ sessionId: string; callId: string; p
 const NO_PENDING: readonly PendingGlance[] = []
 const NO_WORK: readonly WorkBoardItem[] = []
 
-export type Row =
+type Row =
   | { kind: 'item'; item: ChatItem; lead: boolean }
   | { kind: 'tools'; key: string; items: Extract<ChatItem, { kind: 'tool' }>[]; lead: boolean }
 
@@ -543,7 +542,7 @@ function TasksTab({ locale, view, api, workApi, boardError, pendingRemoveTitle, 
 function compactTokens(value: number): string {
   return value >= 1000 ? `${(value / 1000).toFixed(value >= 100_000 ? 0 : 1)}K` : String(value)
 }
-export interface ChatPanelProps {
+interface ChatPanelProps {
   readonly locale: CopyLocale
   readonly api: ChatApi
   readonly Card?: CardComponent

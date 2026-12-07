@@ -8,7 +8,7 @@ import type { FactoryResetPreview, Proposal } from './contracts.ts'
 
 export const FACTORY_RESET_TOKEN_TTL_MS = 5 * 60_000
 
-export type FactoryResetCounts = Omit<FactoryResetPreview, 'token' | 'expiresAt' | 'archiveSessionIds'>
+type FactoryResetCounts = Omit<FactoryResetPreview, 'token' | 'expiresAt' | 'archiveSessionIds'>
 
 export interface FactoryResetSource {
   list(): readonly { readonly origin: string }[]

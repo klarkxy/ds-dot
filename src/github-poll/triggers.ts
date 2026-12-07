@@ -43,7 +43,7 @@ export const IssueSchema = CommentSchema.extend({
   assignee: UserSchema.optional(),
 }).loose()
 
-export type GhUser = z.infer<typeof UserSchema>
+type GhUser = z.infer<typeof UserSchema>
 export type GhComment = z.infer<typeof CommentSchema>
 export type GhIssue = z.infer<typeof IssueSchema>
 
@@ -58,7 +58,7 @@ export function isHumanLogin(user: Pick<GhUser, 'login' | 'type'> | undefined): 
   return !/\[bot\]$/i.test(user.login) && (!user.type || user.type === 'User')
 }
 
-export function escapeRegExp(text: string): string {
+function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
@@ -68,7 +68,7 @@ export function mentions(text: string, login: string): boolean {
   return new RegExp(`(?:^|[^a-zA-Z0-9_@])@${escapeRegExp(clean)}(?![a-zA-Z0-9_-])`, 'i').test(text)
 }
 
-export interface GithubAddressRef {
+interface GithubAddressRef {
   readonly number: number
   readonly pr: boolean
   readonly discussion?: number

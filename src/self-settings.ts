@@ -36,7 +36,7 @@ export function isSelfAppliedSetting(proposal: Proposal): boolean {
     && (proposal.outcome === APPLIED || proposal.outcome === UNDONE || proposal.outcome === SELF_SETTING_SUPERSEDED)
 }
 
-export function proposalText(proposal: Proposal): string {
+function proposalText(proposal: Proposal): string {
   const field = proposal.target.kind === 'setting' ? proposal.target.field : 'unknown'
   return `${field}\nBefore: ${settingText(field, proposal.before)}\nAfter: ${settingText(field, proposal.after)}\nWhy: ${proposal.reason}`
 }

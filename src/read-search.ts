@@ -6,7 +6,7 @@ import { Worker } from 'node:worker_threads'
 import { dotGlobPatternRefusal, dotReadRefusal, expandHome, OUTSIDE_READ_REFUSAL, UNRESOLVABLE_READ_REFUSAL } from './read-guard.ts'
 
 export const READ_SEARCH_TOOLS = ['glob', 'grep'] as const
-export type ReadSearchTool = (typeof READ_SEARCH_TOOLS)[number]
+type ReadSearchTool = (typeof READ_SEARCH_TOOLS)[number]
 
 const MAX_RESULTS = 100
 const MAX_OUTPUT_BYTES = 16 * 1024

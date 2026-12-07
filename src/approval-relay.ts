@@ -21,7 +21,7 @@ export function approvalAuditId(session: { readonly seq?: number; eventAt?(seq: 
   return candidate
 }
 
-export interface ApprovalRelay {
+interface ApprovalRelay {
   readonly settled: Promise<PendingAnswer | undefined>
   readonly withdraw: () => void
 }

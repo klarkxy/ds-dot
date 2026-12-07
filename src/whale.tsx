@@ -8,7 +8,7 @@
 import { FISH_LOGO_PATH } from '@deepseek-ai/dsh-client-ui-primitives'
 
 /** Dorothy's pink, used only inside her own artwork. */
-export const DOT_PINK = '#E85D9B'
+const DOT_PINK = '#E85D9B'
 const BLUSH = '#FFB0CF'
 const EYE = '#3B2230'
 

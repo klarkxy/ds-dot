@@ -18,13 +18,13 @@ export interface TaskModelCatalog {
 export interface TaskModelQuery extends ArenaModelQuery { readonly mode?: 'recommend' | 'raw' }
 
 /** Models listed in one raw tool answer. */
-export const LISTED_MODELS_MAX = 80
+const LISTED_MODELS_MAX = 80
 
 export class TaskModelError extends Error {
   constructor(readonly code: 'dot/unknown-model' | 'dot/model-not-allowed', message: string) { super(message); this.name = 'TaskModelError' }
 }
 
-export const modelKey = (choice: { readonly provider: string; readonly model: string }): string => `${choice.provider}/${choice.model}`
+const modelKey = (choice: { readonly provider: string; readonly model: string }): string => `${choice.provider}/${choice.model}`
 
 export function permits(rule: TaskModelRule, key: string): boolean {
   if (rule.mode === 'all') return true

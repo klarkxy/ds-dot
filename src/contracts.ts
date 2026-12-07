@@ -771,7 +771,7 @@ export function dotOwnedCredentialRefs(removed: readonly DotMcpServer[]): string
 /** Upper bound for one stored MCP credential value; empty means "use unset". */
 export const MCP_CREDENTIAL_VALUE_MAX = 4096
 
-export type McpCredentialSetError = 'bad-server' | 'unknown-server' | 'bad-credential'
+type McpCredentialSetError = 'bad-server' | 'unknown-server' | 'bad-credential'
 
 /** Validate `mcp.credential.set` args: a known server name plus a non-empty, bounded value. */
 export function validateMcpCredentialSet(
@@ -837,7 +837,11 @@ export interface FactoryResetResult {
 /** The part of the settings that routes an incoming request. */
 export type RuleConfig = Pick<DotSettings, 'approvals' | 'questions' | 'scope'>
 
-export const DEFAULT_RULES: RuleConfig = DEFAULT_SETTINGS
+export const DEFAULT_RULES: RuleConfig = {
+  approvals: DEFAULT_SETTINGS.approvals,
+  questions: DEFAULT_SETTINGS.questions,
+  scope: DEFAULT_SETTINGS.scope,
+}
 
 // ---- dot's own context, shown in the settings view ---------------------
 

@@ -20,7 +20,7 @@ export interface WorkDeliveryView {
   readonly evidence?: string
 }
 
-export interface WorkCheckView {
+interface WorkCheckView {
   readonly requirementRef: string
   readonly verdict: string
   readonly evidenceRefs: readonly string[]
@@ -173,7 +173,7 @@ export interface WorkRejectPayload {
   readonly note?: string
 }
 
-export interface WorkLookRequest {
+interface WorkLookRequest {
   readonly id: string
   readonly changeId: string
   readonly inputRevision: number
@@ -254,7 +254,7 @@ export function lookRequest(item: WorkBoardItem, pending: readonly PendingGlance
   return 'withdrawn'
 }
 
-export type WorkFailureKind = 'stale' | 'withdrawn' | 'conflict' | 'unknown'
+type WorkFailureKind = 'stale' | 'withdrawn' | 'conflict' | 'unknown'
 
 /** Classify a refusal. None of these are a successful accept or a recorded user decision. */
 export function workFailure(error: { readonly code?: string; readonly message?: string } | string): WorkFailureKind {
@@ -279,7 +279,7 @@ export function groupWork(items: readonly WorkBoardItem[], pending: readonly Pen
 }
 
 /** A fact tone. Refusal, unknown and unverified are never success. */
-export type WorkFactTone = 'quiet' | 'danger' | 'warning' | 'info' | 'neutral'
+type WorkFactTone = 'quiet' | 'danger' | 'warning' | 'info' | 'neutral'
 
 const RUN_KIND = { work: 'workKindWork', rework: 'workKindRework', review: 'workKindReview' } as const
 const RUN_PHASE = { reserved: 'workPhaseReserved', active: 'workPhaseActive', settling: 'workPhaseSettling', completed: 'workPhaseCompleted', failed: 'workPhaseFailed', stopped: 'workPhaseStopped' } as const
@@ -326,7 +326,7 @@ export function parseWorkLook(row: PendingGlance): WorkLookRequest | undefined {
 }
 
 /** Whether an active run retry should surface as a highlighted card-header fault badge. */
-export function isHighlightedRetry(status: WorkRunRetryStatus | undefined): status is WorkRunRetryStatus {
+function isHighlightedRetry(status: WorkRunRetryStatus | undefined): status is WorkRunRetryStatus {
   return status !== undefined && (status.kind === 'budget' || status.attempts >= 2)
 }
 

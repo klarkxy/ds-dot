@@ -2,7 +2,7 @@
  * Images a person can attach to Dorothy's chat. Unsupported bytes are rejected
  * here; nothing is coerced or dropped on the way to the model.
  */
-export const CHAT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
+const CHAT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
 export type ChatImageType = typeof CHAT_IMAGE_TYPES[number]
 export const CHAT_IMAGE_LIMIT = 4
 export const CHAT_IMAGE_BYTES = 8_000_000
@@ -56,7 +56,7 @@ export interface ChatImage {
   readonly name?: string
 }
 
-export type ChatImageError = 'unsupported' | 'too-large' | 'too-many' | 'invalid' | 'mismatch'
+type ChatImageError = 'unsupported' | 'too-large' | 'too-many' | 'invalid' | 'mismatch'
 
 const MESSAGES: Record<ChatImageError, string> = {
   unsupported: 'Only PNG, JPEG, WebP and GIF images are accepted.',
@@ -75,7 +75,7 @@ export class ChatImageRejected extends Error {
   }
 }
 
-export function imageTypeOf(bytes: Uint8Array): ChatImageType | undefined {
+function imageTypeOf(bytes: Uint8Array): ChatImageType | undefined {
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png'
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
   if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif'

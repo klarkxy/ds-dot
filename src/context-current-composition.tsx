@@ -9,7 +9,7 @@ import type { StackedBarProps, LegendProps } from './context-stacked-bar.tsx'
 
 type LegendFn = (props: LegendProps) => ReactElement
 
-export interface CurrentCompositionProps {
+interface CurrentCompositionProps {
   head: Headline
   subtitle?: string
   hoverKey?: string | null

@@ -7,7 +7,7 @@
  */
 import { mcpCredentialName } from './contracts.ts'
 
-export interface McpCatalogEntry {
+interface McpCatalogEntry {
   readonly id: string
   readonly name: string
   /** Text key of the one-line description. */

@@ -9,7 +9,7 @@ import { deliveryHandoff, type GithubPollCursorStore } from './cursor-store.ts'
 import { observePullClosure } from './pull-lifecycle.ts'
 import { GITHUB_SUMMARY_MAX, clipText, sameName } from './triggers.ts'
 
-export interface SourceAdapterDeps {
+interface SourceAdapterDeps {
   readonly settings: () => GithubPollSettings
   readonly cursorStore: GithubPollCursorStore
   readonly homeDir: string
@@ -26,7 +26,7 @@ export interface SourceAdapterDeps {
   readonly now: () => number
 }
 
-export interface AdmitEventContext {
+interface AdmitEventContext {
   readonly repo: string
   readonly rawBody?: string
   readonly directContext?: string
@@ -34,7 +34,7 @@ export interface AdmitEventContext {
   readonly ciRelevant?: boolean
 }
 
-export interface AdmitEventOutcome {
+interface AdmitEventOutcome {
   readonly action: 'inbox' | 'context-only' | 'ignore' | 'deduped-handoff'
   readonly inboxResult?: InboxSubmitResult
   readonly skippedStoppedRunIds: readonly string[]

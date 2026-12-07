@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asRecord, finiteNum, isRecord, nonNegativeNum, strOrEmpty } from './narrow.ts'
+import { asRecord, finiteNum, isRecord, nonNegativeNum, strOrEmpty, messageOf } from './narrow.ts'
 
 describe('narrow helpers', () => {
   it('identifies plain objects and rejects null, primitives, and arrays', () => {
@@ -29,5 +29,12 @@ describe('narrow helpers', () => {
     expect(strOrEmpty('ok')).toBe('ok')
     expect(strOrEmpty(123)).toBe('')
     expect(strOrEmpty(null)).toBe('')
+  })
+
+  it('extracts error messages consistently', () => {
+    expect(messageOf(new Error('boom'))).toBe('boom')
+    expect(messageOf('plain failure')).toBe('plain failure')
+    expect(messageOf(null)).toBe('unknown error')
+    expect(messageOf({ message: 'ignored' })).toBe('unknown error')
   })
 })

@@ -21,3 +21,7 @@ export function nonNegativeNum(value: unknown): number | undefined {
 export function strOrEmpty(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
+
+export function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : typeof error === 'string' ? error : 'unknown error'
+}

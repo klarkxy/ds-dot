@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mcpToolMayWrite } from './approval-risk.ts'
 import { textOf, toolResultFailed } from './chat.ts'
 import type { WatchdogSignalType } from './contracts.ts'
+import { asRecord } from './narrow.ts'
 import type { WaitInterval } from './pending.ts'
 
 export const NO_PROGRESS_MS = 15 * 60_000
@@ -126,12 +127,6 @@ interface RunSignalState {
   retryStatus?: { readonly kind: 'budget' | 'transient'; readonly since: string }
   consecutiveApiErrors: number
   infraFailure?: { readonly subtype: 'host-api-error' | 'reconcile-failed' | 'stream-disconnect'; readonly detail: string; readonly at: number }
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined
 }
 
 export function runRevisionKey(runId: string, inputRevision: number): string {

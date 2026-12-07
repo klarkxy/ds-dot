@@ -75,9 +75,8 @@ function harness(settings: Partial<DotSettings> = {}, hooks: HostHooks = {}) {
       return hooks.stop ? hooks.stop() : { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true as const }
     },
   }
-  const notes = { path: '/dot/memory.md', text: '', cognition: '', read: async () => '', readCognition: async () => '' }
   const service = new DotService({
-    host: host as never, store, homeDir: home, notes, approvalGraceMs: 0,
+    host: host as never, store, homeDir: home, approvalGraceMs: 0,
     timer: { set: (cb, ms) => setTimeout(cb, ms), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), now: () => Date.now() },
     now: () => 1000,
   })

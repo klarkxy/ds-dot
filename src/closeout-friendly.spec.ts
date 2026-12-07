@@ -46,7 +46,6 @@ function harness() {
   let clock = 1000
   const service = new DotService({
     host: host as never, store, homeDir: home,
-    notes: { path: join(home, 'memory.md'), read: async () => '', readCognition: async () => '' },
     approvalGraceMs: 0,
     timer: { set: () => 1, clear: () => {}, now: () => clock },
     now: () => ++clock,

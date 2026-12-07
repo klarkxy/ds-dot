@@ -5,6 +5,7 @@
  */
 import type { Timer } from './batcher.ts'
 import type { DotSettings } from './contracts.ts'
+import { messageOf } from './narrow.ts'
 import { DOT_TRACE, type DotTraceInput } from './trace.ts'
 
 export const PACKAGE_NAME = 'ds-dot'
@@ -120,8 +121,6 @@ export function pickUpdate(installed: string, versions: readonly UpdatePluginVer
   return versions.find(version => version.bundle && !version.deprecated && !version.incompatible && (allowPrerelease || !version.prerelease))
 }
 
-const textOf = (error: unknown): string => error instanceof Error ? error.message : typeof error === 'string' ? error : 'unknown error'
-
 /** The manager's ManagementError, or any thrown value, as one line. */
 const errorText = (error: unknown): string | undefined => {
   if (typeof error === 'string') return error || undefined
@@ -167,7 +166,7 @@ export class AutoUpdater {
     if (this.active?.gen === gen) return this.active.promise
     this.clearCheckTimer()
     const promise = this.runCheck(gen)
-      .catch(error => this.record(gen, { kind: 'failed', at: this.deps.now(), message: textOf(error) }))
+      .catch(error => this.record(gen, { kind: 'failed', at: this.deps.now(), message: messageOf(error) }))
       .finally(() => {
         if (this.active?.promise === promise) this.active = undefined
         this.scheduleNext()
@@ -279,7 +278,7 @@ export class AutoUpdater {
     try {
       outcome = await manager.updateBundle(PACKAGE_NAME, to, { registry: list.registry })
     } catch (error) {
-      return { kind: 'failed', at: this.deps.now(), from, to, message: textOf(error) }
+      return { kind: 'failed', at: this.deps.now(), from, to, message: messageOf(error) }
     }
     const application = outcome.result.application
     if (application === 'applied') return { kind: 'updated', at: this.deps.now(), from: outcome.from, to: outcome.to }
@@ -322,7 +321,7 @@ export class AutoUpdater {
       await this.save({ ...status?.lastCheckAt !== undefined ? { lastCheckAt: status.lastCheckAt } : {}, lastResult: result })
       this.traceResult(result)
     } catch (error) {
-      this.deps.log?.(`dsh-dot: pending update resolution failed: ${textOf(error)}`)
+      this.deps.log?.(`dsh-dot: pending update resolution failed: ${messageOf(error)}`)
       // Leave pending in place so a later start (manager not yet ACTIVE) can still judge the swap.
     }
   }
@@ -331,7 +330,7 @@ export class AutoUpdater {
     try {
       await this.deps.store.setUpdateStatus(status)
     } catch (error) {
-      this.deps.log?.(`dsh-dot: update status could not be persisted: ${textOf(error)}`)
+      this.deps.log?.(`dsh-dot: update status could not be persisted: ${messageOf(error)}`)
     }
   }
 

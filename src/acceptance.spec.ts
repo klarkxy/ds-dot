@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { captureScope, readSnapshot, saveLocalSnapshot as saveSnapshot, sha256 } from './artifacts.ts'
-import { rebaseSnapshotPath, subjectKey, type DeliverySubject, type SubjectLook } from './acceptance.ts'
+import { rebaseSnapshotPath, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import { WorkBook, type WorkPersist } from './work.ts'
 
 const evidence = { queueCleared: true, agentIdle: true, jobsSettled: true }
@@ -60,7 +60,7 @@ async function ready(persist?: WorkPersist) {
   if (!reserved.ok) throw new Error(reserved.message)
   const root = reserved.run.workspaceRoot
   saveSnapshot(join(artifacts, 'base-1'), [{ path: 'a.ts', body: before }], undefined, { root })
-  expect((await book.publishBaseline(reserved.run.id, book.revision, 'base-1', 3)).applied).toBe(true)
+  expect(await book.publishBaseline(reserved.run.id, book.revision, 'base-1', 3)).toMatchObject({ applied: true })
   const writer = book.run(reserved.run.id)!
   expect((await book.confirmSession(writer.id, { sessionId: writer.requestedSessionId, cwd: writer.cwd }, 4)).ok).toBe(true)
   await book.prepareFinish(writer.id, 'completed', 5)
@@ -95,7 +95,7 @@ async function ready(persist?: WorkPersist) {
 
 describe('shared delivery and closeout', () => {
   it('accepts only the current input and subject, then releases the review', async () => {
-    const { book, change, subject, verification, reviewId, cleanup, look } = await ready()
+    const { book, change, verification, reviewId, cleanup, look } = await ready()
     const key = verification.subjectKey!
     const accepted = await book.accept(change.id, verification.id, change.currentInputRef, key, 'user', 11, {
       expectedInputRevision: change.currentRevision, expectedVerificationId: verification.id,
@@ -323,7 +323,7 @@ describe('shared delivery and closeout', () => {
     if (!writer.ok) throw new Error(writer.message)
     const workspace = writer.run.workspaceRoot
     saveSnapshot(join(artifacts, 'base-gone'), [{ path: 'a.ts', body: before }, { path: 'gone.ts', body: gone }], undefined, { root: workspace })
-    expect((await book.publishBaseline(writer.run.id, book.revision, 'base-gone', 3)).applied).toBe(true)
+    expect(await book.publishBaseline(writer.run.id, book.revision, 'base-gone', 3)).toMatchObject({ applied: true })
     expect((await book.confirmSession(writer.run.id, { sessionId: writer.run.requestedSessionId, cwd: writer.run.cwd }, 4)).ok).toBe(true)
     await book.prepareFinish(writer.run.id, 'completed', 5)
     expect((await book.finishSettled(writer.run.id, book.run(writer.run.id)!.updatedAt, 'completed', evidence, 6)).ok).toBe(true)

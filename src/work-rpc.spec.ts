@@ -35,7 +35,6 @@ async function setup() {
   void store.setSettings({ ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0 })
   const calls: string[] = []
   const sessions = new Map<string, { cwd?: string; preset?: string }>()
-  const notes = { path: '/dot/memory.md', text: '', cognition: '', read: async () => notes.text, readCognition: async () => notes.cognition }
   const host = {
     isRunning: () => false,
     listSessions: async () => [...sessions.keys()].map(id => ({ sessionId: id, running: false, archived: false })),
@@ -69,7 +68,7 @@ async function setup() {
     stopActivity: async () => { calls.push('stop'); return { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true } },
   }
   let nowValue = 1000
-  const service = new DotService({ host: host as never, store, homeDir: home, notes, approvalGraceMs: 0, timer: { set: (cb, ms) => setTimeout(cb, ms), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), now: () => Date.now() }, now: () => nowValue })
+  const service = new DotService({ host: host as never, store, homeDir: home, approvalGraceMs: 0, timer: { set: (cb, ms) => setTimeout(cb, ms), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), now: () => Date.now() }, now: () => nowValue })
   return { home, project, store, service, calls, sessions, host, advanceNow: (ms: number) => { nowValue += ms }, setNow: (ms: number) => { nowValue = ms } }
 }
 

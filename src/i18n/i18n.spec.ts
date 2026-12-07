@@ -230,7 +230,6 @@ function createServiceHarness(options?: { seed?: Record<string, Record<string, u
     host: fake.host,
     store,
     homeDir,
-    notes: { path: '/dot/memory.md', read: async () => '', readCognition: async () => '' },
     approvalGraceMs: 0,
     timer: makeManualTimer(),
     now: () => 1000,

@@ -26,6 +26,7 @@ import type { DotHost } from './host.ts'
 import type { DotStore } from './store.ts'
 import { gateToolExecution } from './tool-scope.ts'
 import { cognitionWithActive } from './memory.ts'
+import { asRecord, messageOf } from './narrow.ts'
 
 /** The internal preset the reflection session runs on. Kept out of the task preset roster. */
 export const REFLECTION_PRESET_ID = 'dot-reflection'
@@ -345,14 +346,14 @@ const SUBMIT_OUTPUT = {
 }
 
 const str = (args: unknown, key: string): string | undefined => {
-  const value = (args as Record<string, unknown> | null)?.[key]
+  const value = asRecord(args)?.[key]
   return typeof value === 'string' ? value : undefined
 }
 const num = (args: unknown, key: string): number | undefined => {
-  const value = (args as Record<string, unknown> | null)?.[key]
+  const value = asRecord(args)?.[key]
   return typeof value === 'number' ? value : undefined
 }
-const bool = (args: unknown, key: string): boolean => (args as Record<string, unknown> | null)?.[key] === true
+const bool = (args: unknown, key: string): boolean => asRecord(args)?.[key] === true
 
 async function run(work: () => Promise<string> | string): Promise<string> {
   try {
@@ -502,8 +503,4 @@ export function apply(ctx: Context): void {
     execute: (args: unknown) => run(() => dot().reflectionRecipePropose((args ?? {}) as Record<string, unknown>)),
     presentCall: () => ({ card: 'generic', title: 'Propose recipe change', kind: 'other' }),
   })
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : typeof error === 'string' ? error : 'unknown error'
 }

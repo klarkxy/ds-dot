@@ -62,9 +62,8 @@ async function setup() {
     },
     stopActivity: async () => ({ cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true }),
   }
-  const notes = { path: '/dot/memory.md', text: '', cognition: '', read: async () => notes.text, readCognition: async () => notes.cognition }
   const service = new DotService({
-    host: host as never, store, homeDir: home, notes, approvalGraceMs: 0,
+    host: host as never, store, homeDir: home, approvalGraceMs: 0,
     timer: { set: (cb, ms) => setTimeout(cb, ms), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), now: () => Date.now() },
     now: () => 1000,
   })

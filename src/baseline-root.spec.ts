@@ -108,10 +108,9 @@ function artifactDirs(home: string): string[] {
 }
 
 function openService(store: DotStore, home: string): DotService {
-  const notes = { path: join(home, 'memory.md'), read: async () => '', readCognition: async () => '' }
   return new DotService({
     host: { isRunning: () => false } as never,
-    store, homeDir: home, notes, now: () => 10,
+    store, homeDir: home, now: () => 10,
     timer: { set: () => 1, clear() {}, now: () => 10 },
   })
 }

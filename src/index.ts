@@ -40,6 +40,7 @@ import { DOT_INSTRUCTIONS } from './prompt.ts'
 import { installInternalPresetCreateGuard, installPresetVisibility, publicTaskPreset } from './preset-visibility.ts'
 import { shouldDeferApprovalToSafeAuto } from './approval-safe-auto.ts'
 import { REFLECTION_INSTRUCTIONS, REFLECTION_PRESET_ID } from './reflection.ts'
+import { dispatchRpc, type RpcRoute } from './rpc-routes.ts'
 import { KnowledgeError, parseKnowledgeEdit } from './memory.ts'
 import { APPROVAL_GRACE_MS, DotError, DotService, messageOf } from './service.ts'
 import { detectSelfInstall, recoverSelfUpgrade } from './self-root.ts'
@@ -717,301 +718,377 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   }
   // The kit's 64 KiB default answers 413 before `say` or `attach` runs. The
   // shared cap below fits advertised images and one maximum-size file upload.
-  const PASSIVE_ENDPOINTS = new Set(['wait', 'board', 'attention', 'work.list', 'work.read', 'card.pending', 'card.detail', 'recipes', 'proposals.list', 'self.status', 'github.poll.status', 'watchdog.diagnostics'])
-  ctx.effect(() => registerHostRpc(ctx as unknown as HostRpcContext, RPC_CHANNEL, async (endpoint, payload, signal) => {
-    try {
-      const reqLocale = field(payload, 'uiLocale')
-      if (typeof reqLocale === 'string' && reqLocale.trim() && (!PASSIVE_ENDPOINTS.has(endpoint) || store.uiLocale === undefined)) {
-        await service.syncLocale(reqLocale)
-      }
-      switch (endpoint) {
-        case 'locale.sync': return { ok: true, value: await service.syncLocale(str(payload, 'locale') || str(payload, 'uiLocale')) }
-        case 'board': {
-          await service.syncWatched(signal)
-          return { ok: true, value: service.board() }
-        }
-        case 'attention': return { ok: true, value: service.attention() }
-        case 'ensure': return { ok: true, value: { sessionId: await ensureDot() } }
-        case 'chat': {
-          await ensureDot()
-          return { ok: true, value: withSelfBackup(feed.snapshot(num(payload, 'itemsRev'))) }
-        }
-        case 'wait': {
-          await ensureDot()
-          await feed.wait(num(payload, 'rev'), signal, WAIT_MS)
-          return { ok: true, value: withSelfBackup(feed.snapshot(num(payload, 'itemsRev'))) }
-        }
-        case 'say': {
-          const text = field(payload, 'text')
-          const images = checkChatImages(field(payload, 'images'))
-          const files = checkChatFileIds(field(payload, 'files'))
-          await service.say(typeof text === 'string' ? text.slice(0, 20_000) : '', undefined, images, files)
-          return { ok: true, value: true }
-        }
-        case 'attach': {
-          const receipt = await service.attachFile(str(payload, 'name') || 'file', field(payload, 'data') as string)
-          return { ok: true, value: receipt }
-        }
-        case 'card.pending': {
-          const callId = field(payload, 'callId')
-          return { ok: true, value: typeof callId === 'string' ? service.cards.pending(callId) : null }
-        }
-        case 'card.detail': {
-          const id = field(payload, 'viewId')
-          return { ok: true, value: typeof id === 'string' ? store.cards.find(card => card.id === id) ?? null : null }
-        }
-        case 'card.answer': {
-          const id = field(payload, 'viewId')
-          const action = field(payload, 'action')
-          const result = await service.answerCard(typeof id === 'string' ? id : '', typeof action === 'string' ? action : '', field(payload, 'values'))
-          return { ok: true, value: result }
-        }
-        case 'card.retryNotification': {
-          const id = field(payload, 'viewId')
-          await service.retryCardNotification(typeof id === 'string' ? id : '')
-          return { ok: true, value: true }
-        }
-        case 'stop': { await service.stop(); return { ok: true, value: true } }
-        case 'settings': return { ok: true, value: store.settings }
-        case 'github.poll.status': return { ok: true, value: service.githubPollStatus() }
-        case 'github.poll.test': {
-          const ghPath = typeof field(payload, 'ghPath') === 'string' ? str(payload, 'ghPath') : undefined
-          const hostname = typeof field(payload, 'hostname') === 'string' ? str(payload, 'hostname') : undefined
-          const rawRepos = field(payload, 'repos')
-          const repos = Array.isArray(rawRepos) ? rawRepos.filter((r): r is string => typeof r === 'string') : undefined
-          try {
-            return {
-              ok: true,
-              value: await service.testGithubPollConnection({
-                ...(ghPath !== undefined ? { ghPath } : {}),
-                ...(hostname !== undefined ? { hostname } : {}),
-                ...(repos !== undefined ? { repos } : {}),
-              }),
-            }
-          } catch (error) {
-            return { ok: false, error: { code: error instanceof DotError ? error.code : 'dot/failed', message: messageOf(error) } }
+  const rpcRoutes: Record<string, RpcRoute> = {
+    'locale.sync': { handle: async (payload) => ({ ok: true, value: await service.syncLocale(str(payload, 'locale') || str(payload, 'uiLocale')) }) },
+    'board': {
+      passive: true,
+      handle: async (_payload, signal) => {
+        await service.syncWatched(signal)
+        return { ok: true, value: service.board() }
+      },
+    },
+    'attention': { passive: true, handle: () => ({ ok: true, value: service.attention() }) },
+    'ensure': { handle: async () => ({ ok: true, value: { sessionId: await ensureDot() } }) },
+    'chat': {
+      handle: async (payload) => {
+        await ensureDot()
+        return { ok: true, value: withSelfBackup(feed.snapshot(num(payload, 'itemsRev'))) }
+      },
+    },
+    'wait': {
+      passive: true,
+      handle: async (payload, signal) => {
+        await ensureDot()
+        await feed.wait(num(payload, 'rev'), signal, WAIT_MS)
+        return { ok: true, value: withSelfBackup(feed.snapshot(num(payload, 'itemsRev'))) }
+      },
+    },
+    'say': {
+      handle: async (payload) => {
+        const text = field(payload, 'text')
+        const images = checkChatImages(field(payload, 'images'))
+        const files = checkChatFileIds(field(payload, 'files'))
+        await service.say(typeof text === 'string' ? text.slice(0, 20_000) : '', undefined, images, files)
+        return { ok: true, value: true }
+      },
+    },
+    'attach': {
+      handle: async (payload) => {
+        const receipt = await service.attachFile(str(payload, 'name') || 'file', field(payload, 'data') as string)
+        return { ok: true, value: receipt }
+      },
+    },
+    'card.pending': {
+      passive: true,
+      handle: (payload) => {
+        const callId = field(payload, 'callId')
+        return { ok: true, value: typeof callId === 'string' ? service.cards.pending(callId) : null }
+      },
+    },
+    'card.detail': {
+      passive: true,
+      handle: (payload) => {
+        const id = field(payload, 'viewId')
+        return { ok: true, value: typeof id === 'string' ? store.cards.find(card => card.id === id) ?? null : null }
+      },
+    },
+    'card.answer': {
+      handle: async (payload) => {
+        const id = field(payload, 'viewId')
+        const action = field(payload, 'action')
+        const result = await service.answerCard(typeof id === 'string' ? id : '', typeof action === 'string' ? action : '', field(payload, 'values'))
+        return { ok: true, value: result }
+      },
+    },
+    'card.retryNotification': {
+      handle: async (payload) => {
+        const id = field(payload, 'viewId')
+        await service.retryCardNotification(typeof id === 'string' ? id : '')
+        return { ok: true, value: true }
+      },
+    },
+    'stop': { handle: async () => { await service.stop(); return { ok: true, value: true } } },
+    'settings': { handle: () => ({ ok: true, value: store.settings }) },
+    'github.poll.status': { passive: true, handle: () => ({ ok: true, value: service.githubPollStatus() }) },
+    'github.poll.test': {
+      handle: async (payload) => {
+        const ghPath = typeof field(payload, 'ghPath') === 'string' ? str(payload, 'ghPath') : undefined
+        const hostname = typeof field(payload, 'hostname') === 'string' ? str(payload, 'hostname') : undefined
+        const rawRepos = field(payload, 'repos')
+        const repos = Array.isArray(rawRepos) ? rawRepos.filter((r): r is string => typeof r === 'string') : undefined
+        try {
+          return {
+            ok: true,
+            value: await service.testGithubPollConnection({
+              ...(ghPath !== undefined ? { ghPath } : {}),
+              ...(hostname !== undefined ? { hostname } : {}),
+              ...(repos !== undefined ? { repos } : {}),
+            }),
           }
+        } catch (error) {
+          return { ok: false, error: { code: error instanceof DotError ? error.code : 'dot/failed', message: messageOf(error) } }
         }
-        case 'proposals.list': return { ok: true, value: service.proposalViews(true) }
-        case 'settings.taskpermissions': {
-          const live = host.taskPermissionOptions?.() ?? { safeAuto: false, auto: false }
-          const options: TaskPermission[] = ['workspace-write', 'danger-full-access']
-          if (live.safeAuto) options.push('safe-auto')
-          if (live.auto) options.push('auto')
-          return { ok: true, value: { options } }
+      },
+    },
+    'proposals.list': { passive: true, handle: () => ({ ok: true, value: service.proposalViews(true) }) },
+    'settings.taskpermissions': {
+      handle: () => {
+        const live = host.taskPermissionOptions?.() ?? { safeAuto: false, auto: false }
+        const options: TaskPermission[] = ['workspace-write', 'danger-full-access']
+        if (live.safeAuto) options.push('safe-auto')
+        if (live.auto) options.push('auto')
+        return { ok: true, value: { options } }
+      },
+    },
+    'capabilities.catalog': { handle: async () => ({ ok: true, value: await service.capabilitiesView() }) },
+    'mcp.list': { handle: async () => ({ ok: true, value: await service.mcpServersView() }) },
+    'mcp.credential.set': {
+      handle: async (payload) => {
+        return await service.withMcpCredentialWrite(async () => {
+          const server = field(payload, 'server')
+          const value = field(payload, 'value')
+          // The panel saves the server row before writing its token, so only
+          // a stored `mcpServers` name is valid here.
+          const known = new Set(Object.keys(store.settings.mcpServers ?? {}))
+          const problem = validateMcpCredentialSet(server, value, known)
+          if (problem === 'bad-server') return { ok: false, error: { code: 'dot/mcp-bad-server', message: `invalid server name: ${String(server)}` } }
+          if (problem === 'unknown-server') return { ok: false, error: { code: 'dot/mcp-bad-server', message: `unknown MCP server: ${String(server)}` } }
+          if (problem === 'bad-credential') return { ok: false, error: { code: 'dot/mcp-bad-credential', message: `credential value must be a non-empty string of at most ${MCP_CREDENTIAL_VALUE_MAX} characters` } }
+          const credentials = credentialsService()
+          if (credentials?.set === undefined || credentials.describe === undefined) return { ok: false, error: { code: 'dot/mcp-unavailable', message: 'the host credentials service is unavailable' } }
+          const ref = await credentialRefFor(mcpCredentialName(server as string))
+          await credentials.set(ref, value as string)
+          const info = await credentials.describe(ref)
+          return { ok: true, value: { configured: info?.configured === true, masked: info?.masked } }
+        })
+      },
+    },
+    'mcp.credential.unset': {
+      handle: async (payload) => {
+        return await service.withMcpCredentialWrite(async () => {
+          const server = field(payload, 'server')
+          if (typeof server !== 'string' || !MCP_SERVER_NAME_PATTERN.test(server)) return { ok: false, error: { code: 'dot/mcp-bad-server', message: `invalid server name: ${String(server)}` } }
+          const credentials = credentialsService()
+          if (credentials?.unset === undefined) return { ok: false, error: { code: 'dot/mcp-unavailable', message: 'the host credentials service is unavailable' } }
+          await credentials.unset(await credentialRefFor(mcpCredentialName(server)))
+          return { ok: true, value: { configured: false } }
+        })
+      },
+    },
+    'proposal.decide': {
+      handle: async (payload) => {
+        const id = field(payload, 'id')
+        return { ok: true, value: await service.decideProposal(typeof id === 'string' ? id : '', field(payload, 'allow') === true) }
+      },
+    },
+    'proposal.undo': {
+      handle: async (payload) => {
+        const id = field(payload, 'id')
+        return { ok: true, value: await service.undoSettingProposal(typeof id === 'string' ? id : '') }
+      },
+    },
+    'segment.new': { handle: async () => ({ ok: true, value: await service.newSegment() }) },
+    'update.status': { handle: () => ({ ok: true, value: service.updateStatus() ?? null }) },
+    'update.check': { handle: async () => ({ ok: true, value: await service.checkUpdates() }) },
+    'self.status': { passive: true, handle: () => ({ ok: true, value: service.selfStatus() }) },
+    'keepalive': {
+      handle: () => {
+        return { ok: true, value: service.keepaliveInfo() }
+      },
+    },
+    'trajectory': {
+      handle: async () => {
+        const id = await ensureDot()
+        return { ok: true, value: host.dotTrajectory(id) }
+      },
+    },
+    'reflection.runs': { handle: () => ({ ok: true, value: service.reflectionRuns() }) },
+    'reflection.trajectory': {
+      handle: async (payload) => {
+        const id = field(payload, 'sessionId')
+        try {
+          return { ok: true, value: await service.reflectionTrajectory(typeof id === 'string' ? id : '') }
+        } catch (error) {
+          return { ok: false, error: { code: error instanceof DotError ? error.code : 'dot/failed', message: messageOf(error) } }
         }
-        case 'capabilities.catalog': return { ok: true, value: await service.capabilitiesView() }
-        case 'mcp.list': return { ok: true, value: await service.mcpServersView() }
-        case 'mcp.credential.set': {
-          return await service.withMcpCredentialWrite(async () => {
-            const server = field(payload, 'server')
-            const value = field(payload, 'value')
-            // The panel saves the server row before writing its token, so only
-            // a stored `mcpServers` name is valid here.
-            const known = new Set(Object.keys(store.settings.mcpServers ?? {}))
-            const problem = validateMcpCredentialSet(server, value, known)
-            if (problem === 'bad-server') return { ok: false, error: { code: 'dot/mcp-bad-server', message: `invalid server name: ${String(server)}` } }
-            if (problem === 'unknown-server') return { ok: false, error: { code: 'dot/mcp-bad-server', message: `unknown MCP server: ${String(server)}` } }
-            if (problem === 'bad-credential') return { ok: false, error: { code: 'dot/mcp-bad-credential', message: `credential value must be a non-empty string of at most ${MCP_CREDENTIAL_VALUE_MAX} characters` } }
-            const credentials = credentialsService()
-            if (credentials?.set === undefined || credentials.describe === undefined) return { ok: false, error: { code: 'dot/mcp-unavailable', message: 'the host credentials service is unavailable' } }
-            const ref = await credentialRefFor(mcpCredentialName(server as string))
-            await credentials.set(ref, value as string)
-            const info = await credentials.describe(ref)
-            return { ok: true, value: { configured: info?.configured === true, masked: info?.masked } }
-          })
+      },
+    },
+    'context': {
+      handle: async () => {
+        await ensureDot()
+        return { ok: true, value: await service.contextView() }
+      },
+    },
+    'context.clear': {
+      handle: async () => {
+        await ensureDot()
+        return { ok: true, value: await service.clearUsage() }
+      },
+    },
+    'watchdog.diagnostics': {
+      passive: true,
+      handle: () => {
+        return { ok: true, value: service.watchdogDiagnostics() }
+      },
+    },
+    'watchdog.annotate': {
+      handle: async (payload) => {
+        const id = str(payload, 'id').trim()
+        const annotation = field(payload, 'annotation')
+        if (!id || (annotation !== 'accurate' && annotation !== 'false-positive')) {
+          return { ok: false, error: { code: 'dot/invalid', message: 'watchdog.annotate requires id and annotation (accurate | false-positive)' } }
         }
-        case 'mcp.credential.unset': {
-          return await service.withMcpCredentialWrite(async () => {
-            const server = field(payload, 'server')
-            if (typeof server !== 'string' || !MCP_SERVER_NAME_PATTERN.test(server)) return { ok: false, error: { code: 'dot/mcp-bad-server', message: `invalid server name: ${String(server)}` } }
-            const credentials = credentialsService()
-            if (credentials?.unset === undefined) return { ok: false, error: { code: 'dot/mcp-unavailable', message: 'the host credentials service is unavailable' } }
-            await credentials.unset(await credentialRefFor(mcpCredentialName(server)))
-            return { ok: true, value: { configured: false } }
-          })
+        const updated = await service.annotateWatchdogHit(id, annotation)
+        if (!updated) return { ok: false, error: { code: 'dot/not-found', message: `unknown watchdog hit ${id}` } }
+        return { ok: true, value: service.watchdogDiagnostics() }
+      },
+    },
+    'recipes': { passive: true, handle: () => ({ ok: true, value: service.recipeBoard() }) },
+    'recipe.run': {
+      handle: async (payload) => {
+        const id = str(payload, 'id')
+        const result = await service.runRecipe(id ?? '', { origin: 'human' })
+        return { ok: true, value: result }
+      },
+    },
+    'schedule.remove': {
+      handle: async (payload) => {
+        const id = field(payload, 'id')
+        return { ok: true, value: typeof id === 'string' ? await service.removeSchedule(id) : false }
+      },
+    },
+    'watch.remove': {
+      handle: async (payload) => {
+        const id = field(payload, 'id')
+        return { ok: true, value: typeof id === 'string' ? await service.unwatch(id) : false }
+      },
+    },
+    'work.list': {
+      passive: true,
+      handle: () => {
+        return { ok: true, value: service.workList() }
+      },
+    },
+    'work.read': {
+      passive: true,
+      handle: (payload) => {
+        const kind = field(payload, 'kind')
+        if (kind !== 'evidence' && kind !== 'change') return { ok: false, error: { code: 'dot/invalid', message: 'kind must be evidence or change' } }
+        const view = field(payload, 'view')
+        if (view !== undefined && view !== 'diff') return { ok: false, error: { code: 'dot/invalid', message: 'view must be diff' } }
+        const read = service.readWorkSource(str(payload, 'id'), kind, str(payload, 'ref'), {
+          verificationId: str(payload, 'verificationId'), inputRef: str(payload, 'inputRef'), inputRevision: num(payload, 'inputRevision'),
+        }, { forceFull: field(payload, 'forceFull') === true, ...(view === 'diff' ? { view: 'diff' as const } : {}) })
+        if (!read.ok) return { ok: false, error: { code: `dot/${read.code}`, message: read.message } }
+        return { ok: true, value: { source: read.source, body: read.body, truncated: read.truncated, totalBytes: read.totalBytes } }
+      },
+    },
+    'work.accept': {
+      handle: async (payload) => {
+        const result = await service.acceptWork(str(payload, 'id'), str(payload, 'verificationId'), str(payload, 'expectedInputRef'), str(payload, 'expectedSubjectKey'), 'user', {
+          expectedInputRevision: num(payload, 'expectedInputRevision'), expectedVerificationId: str(payload, 'verificationId'),
+        })
+        if (result && 'ok' in result && result.ok === false) return { ok: false, error: { code: result.code, message: result.message } }
+        return { ok: true, value: true }
+      },
+    },
+    'work.reject': {
+      handle: async (payload) => {
+        const id = str(payload, 'id')
+        const result = await service.rejectWork(id, str(payload, 'reviewRunId'), num(payload, 'expectedInputRevision'))
+        if (result && 'ok' in result && result.ok === false) return { ok: false, error: { code: result.code, message: result.message } }
+        const note = str(payload, 'note').trim()
+        if (note) {
+          const title = service.workBoard(id)?.title ?? id
+          notifyRejected(service, title, note)
         }
-        case 'proposal.decide': {
-          const id = field(payload, 'id')
-          return { ok: true, value: await service.decideProposal(typeof id === 'string' ? id : '', field(payload, 'allow') === true) }
-        }
-        case 'proposal.undo': {
-          const id = field(payload, 'id')
-          return { ok: true, value: await service.undoSettingProposal(typeof id === 'string' ? id : '') }
-        }
-        case 'segment.new': return { ok: true, value: await service.newSegment() }
-        case 'update.status': return { ok: true, value: service.updateStatus() ?? null }
-        case 'update.check': return { ok: true, value: await service.checkUpdates() }
-        case 'self.status': return { ok: true, value: service.selfStatus() }
-        case 'keepalive': {
-          return { ok: true, value: service.keepaliveInfo() }
-        }
-        case 'trajectory': {
-          const id = await ensureDot()
-          return { ok: true, value: host.dotTrajectory(id) }
-        }
-        case 'reflection.runs': return { ok: true, value: service.reflectionRuns() }
-        case 'reflection.trajectory': {
-          const id = field(payload, 'sessionId')
-          try {
-            return { ok: true, value: await service.reflectionTrajectory(typeof id === 'string' ? id : '') }
-          } catch (error) {
-            return { ok: false, error: { code: error instanceof DotError ? error.code : 'dot/failed', message: messageOf(error) } }
-          }
-        }
-        case 'context': {
-          await ensureDot()
-          return { ok: true, value: await service.contextView() }
-        }
-        case 'context.clear': {
-          await ensureDot()
-          return { ok: true, value: await service.clearUsage() }
-        }
-        case 'watchdog.diagnostics': {
-          return { ok: true, value: service.watchdogDiagnostics() }
-        }
-        case 'watchdog.annotate': {
-          const id = str(payload, 'id').trim()
-          const annotation = field(payload, 'annotation')
-          if (!id || (annotation !== 'accurate' && annotation !== 'false-positive')) {
-            return { ok: false, error: { code: 'dot/invalid', message: 'watchdog.annotate requires id and annotation (accurate | false-positive)' } }
-          }
-          const updated = await service.annotateWatchdogHit(id, annotation)
-          if (!updated) return { ok: false, error: { code: 'dot/not-found', message: `unknown watchdog hit ${id}` } }
-          return { ok: true, value: service.watchdogDiagnostics() }
-        }
-        case 'recipes': return { ok: true, value: service.recipeBoard() }
-        case 'recipe.run': {
-          const id = str(payload, 'id')
-          const result = await service.runRecipe(id ?? '', { origin: 'human' })
-          return { ok: true, value: result }
-        }
-        case 'schedule.remove': {
-          const id = field(payload, 'id')
-          return { ok: true, value: typeof id === 'string' ? await service.removeSchedule(id) : false }
-        }
-        case 'watch.remove': {
-          const id = field(payload, 'id')
-          return { ok: true, value: typeof id === 'string' ? await service.unwatch(id) : false }
-        }
-        case 'work.list': {
-          return { ok: true, value: service.workList() }
-        }
-        case 'work.read': {
-          const kind = field(payload, 'kind')
-          if (kind !== 'evidence' && kind !== 'change') return { ok: false, error: { code: 'dot/invalid', message: 'kind must be evidence or change' } }
-          const view = field(payload, 'view')
-          if (view !== undefined && view !== 'diff') return { ok: false, error: { code: 'dot/invalid', message: 'view must be diff' } }
-          const read = service.readWorkSource(str(payload, 'id'), kind, str(payload, 'ref'), {
-            verificationId: str(payload, 'verificationId'), inputRef: str(payload, 'inputRef'), inputRevision: num(payload, 'inputRevision'),
-          }, { forceFull: field(payload, 'forceFull') === true, ...(view === 'diff' ? { view: 'diff' as const } : {}) })
-          if (!read.ok) return { ok: false, error: { code: `dot/${read.code}`, message: read.message } }
-          return { ok: true, value: { source: read.source, body: read.body, truncated: read.truncated, totalBytes: read.totalBytes } }
-        }
-        case 'work.accept': {
-          const result = await service.acceptWork(str(payload, 'id'), str(payload, 'verificationId'), str(payload, 'expectedInputRef'), str(payload, 'expectedSubjectKey'), 'user', {
-            expectedInputRevision: num(payload, 'expectedInputRevision'), expectedVerificationId: str(payload, 'verificationId'),
-          })
-          if (result && 'ok' in result && result.ok === false) return { ok: false, error: { code: result.code, message: result.message } }
-          return { ok: true, value: true }
-        }
-        case 'work.reject': {
-          const id = str(payload, 'id')
-          const result = await service.rejectWork(id, str(payload, 'reviewRunId'), num(payload, 'expectedInputRevision'))
-          if (result && 'ok' in result && result.ok === false) return { ok: false, error: { code: result.code, message: result.message } }
-          const note = str(payload, 'note').trim()
+        return { ok: true, value: true }
+      },
+    },
+    'work.answer': {
+      handle: async (payload) => {
+        try {
+          const reqId = str(payload, 'id')
+          const allow = field(payload, 'allow') === true
+          const pendingRow = !allow ? service.pending.list().find(row => row.id === reqId) : undefined
+          await service.answerWorkReview(reqId, allow)
+          const note = !allow ? str(payload, 'note').trim() : ''
           if (note) {
-            const title = service.workBoard(id)?.title ?? id
+            let title = reqId
+            try {
+              const parsed = pendingRow?.detail ? JSON.parse(pendingRow.detail) as { changeId?: unknown } : undefined
+              if (typeof parsed?.changeId === 'string') title = service.workBoard(parsed.changeId)?.title ?? parsed.changeId
+            } catch { /* fallback to request id */ }
             notifyRejected(service, title, note)
           }
           return { ok: true, value: true }
+        } catch (error) {
+          return { ok: false, error: { code: error instanceof DotError ? error.code : 'dot/failed', message: messageOf(error) } }
         }
-        case 'work.answer': {
-          try {
-            const reqId = str(payload, 'id')
-            const allow = field(payload, 'allow') === true
-            const pendingRow = !allow ? service.pending.list().find(row => row.id === reqId) : undefined
-            await service.answerWorkReview(reqId, allow)
-            const note = !allow ? str(payload, 'note').trim() : ''
-            if (note) {
-              let title = reqId
-              try {
-                const parsed = pendingRow?.detail ? JSON.parse(pendingRow.detail) as { changeId?: unknown } : undefined
-                if (typeof parsed?.changeId === 'string') title = service.workBoard(parsed.changeId)?.title ?? parsed.changeId
-              } catch { /* fallback to request id */ }
-              notifyRejected(service, title, note)
-            }
-            return { ok: true, value: true }
-          } catch (error) {
-            return { ok: false, error: { code: error instanceof DotError ? error.code : 'dot/failed', message: messageOf(error) } }
-          }
+      },
+    },
+    'work.resume': {
+      handle: async (payload) => {
+        const result = await service.resumeWorkCloseout(str(payload, 'id'))
+        if (result && 'ok' in result && result.ok === false) return { ok: false, error: { code: result.code, message: result.message } }
+        return { ok: true, value: true }
+      },
+    },
+    'work.release': {
+      handle: async (payload) => {
+        const result = await service.forceReleaseWork(str(payload, 'id'))
+        if (result && 'ok' in result && result.ok === false) return { ok: false, error: { code: result.code, message: result.message } }
+        return { ok: true, value: true }
+      },
+    },
+    'work.integrate': {
+      handle: async (payload) => {
+        const mode = field(payload, 'mode')
+        if (mode !== 'merge' && mode !== 'keep' && mode !== 'discard') return { ok: false, error: { code: 'dot/invalid', message: 'mode must be merge, keep or discard' } }
+        const result = await service.integrateWork(str(payload, 'id'), mode)
+        if (!result.ok) return { ok: false, error: { code: `dot/${result.code}`, message: result.message } }
+        return { ok: true, value: result.text }
+      },
+    },
+    'knowledge': { handle: async () => ({ ok: true, value: await service.knowledgeView() }) },
+    // Panel edits of the agreements/cognition do not switch segments at once: the change is
+    // picked up before the next message (prompt-changed), or folded in while the segment is untouched.
+    'agreements.edit': {
+      handle: async (payload) => {
+        try {
+          return { ok: true, value: await service.editAgreements(parseKnowledgeEdit(field(payload, 'edit'), 'agreements')) }
+        } catch (error) {
+          if (error instanceof KnowledgeError || error instanceof DotError) return { ok: false, error: { code: error.code, message: error.message } }
+          throw error
         }
-        case 'work.resume': {
-          const result = await service.resumeWorkCloseout(str(payload, 'id'))
-          if (result && 'ok' in result && result.ok === false) return { ok: false, error: { code: result.code, message: result.message } }
-          return { ok: true, value: true }
+      },
+    },
+    'agreements.undo': { handle: async () => ({ ok: true, value: await service.undoAgreements() }) },
+    'cognition.edit': {
+      handle: async (payload) => {
+        try {
+          return { ok: true, value: await service.editCognition(parseKnowledgeEdit(field(payload, 'edit'), 'cognition')) }
+        } catch (error) {
+          if (error instanceof KnowledgeError || error instanceof DotError) return { ok: false, error: { code: error.code, message: error.message } }
+          throw error
         }
-        case 'work.release': {
-          const result = await service.forceReleaseWork(str(payload, 'id'))
-          if (result && 'ok' in result && result.ok === false) return { ok: false, error: { code: result.code, message: result.message } }
-          return { ok: true, value: true }
-        }
-        case 'work.integrate': {
-          const mode = field(payload, 'mode')
-          if (mode !== 'merge' && mode !== 'keep' && mode !== 'discard') return { ok: false, error: { code: 'dot/invalid', message: 'mode must be merge, keep or discard' } }
-          const result = await service.integrateWork(str(payload, 'id'), mode)
-          if (!result.ok) return { ok: false, error: { code: `dot/${result.code}`, message: result.message } }
-          return { ok: true, value: result.text }
-        }
-        case 'knowledge': return { ok: true, value: await service.knowledgeView() }
-        // Panel edits of the agreements/cognition do not switch segments at once: the change is
-        // picked up before the next message (prompt-changed), or folded in while the segment is untouched.
-        case 'agreements.edit': {
-          try {
-            return { ok: true, value: await service.editAgreements(parseKnowledgeEdit(field(payload, 'edit'), 'agreements')) }
-          } catch (error) {
-            if (error instanceof KnowledgeError || error instanceof DotError) return { ok: false, error: { code: error.code, message: error.message } }
-            throw error
-          }
-        }
-        case 'agreements.undo': return { ok: true, value: await service.undoAgreements() }
-        case 'cognition.edit': {
-          try {
-            return { ok: true, value: await service.editCognition(parseKnowledgeEdit(field(payload, 'edit'), 'cognition')) }
-          } catch (error) {
-            if (error instanceof KnowledgeError || error instanceof DotError) return { ok: false, error: { code: error.code, message: error.message } }
-            throw error
-          }
-        }
-        case 'cognition.restore': {
-          const at = field(payload, 'at')
-          return { ok: true, value: await service.restoreCognition(typeof at === 'number' ? at : Number.NaN) }
-        }
-        case 'settings.set': {
-          const { previous, next } = await service.serialSettings(async () => {
-            let groups
-            try { groups = (await service.capabilitiesView()).groups } catch { groups = undefined }
-            const previous = store.settings
-            const next = patchSettings(previous, field(payload, 'patch'), service.locale, groups)
-            service.checkMcpSettings(previous, next)
-            await store.setSettings(next)
-            return { previous, next }
-          })
-          await service.settingsChanged()
-          await service.releaseRemovedMcpCredentials(previous, next)
-          logger.info('settings.updated', 'Updated Dot settings via RPC.')
-          return { ok: true, value: next }
-        }
-        case 'factory.preview': return { ok: true, value: service.previewFactoryReset() }
-        case 'factory.reset': {
-          const token = field(payload, 'token')
-          return { ok: true, value: await service.confirmFactoryReset(typeof token === 'string' ? token : '') }
-        }
-        default: return { ok: false, error: { code: 'not-found', message: `unknown endpoint: ${endpoint}` } }
-      }
-    } catch (error) {
-      logger.error('rpc.handler-failed', 'Dot RPC request failed.', error, { endpoint })
-      return { ok: false, error: { code: error instanceof DotError ? error.code : 'dot/failed', message: messageOf(error) } }
-    }
-  }, { logger, maxBodyBytes: CHAT_RPC_BODY_BYTES }), 'dot.rpc')
+      },
+    },
+    'cognition.restore': {
+      handle: async (payload) => {
+        const at = field(payload, 'at')
+        return { ok: true, value: await service.restoreCognition(typeof at === 'number' ? at : Number.NaN) }
+      },
+    },
+    'settings.set': {
+      handle: async (payload) => {
+        const { previous, next } = await service.serialSettings(async () => {
+          let groups
+          try { groups = (await service.capabilitiesView()).groups } catch { groups = undefined }
+          const previous = store.settings
+          const next = patchSettings(previous, field(payload, 'patch'), service.locale, groups)
+          service.checkMcpSettings(previous, next)
+          await store.setSettings(next)
+          return { previous, next }
+        })
+        await service.settingsChanged()
+        await service.releaseRemovedMcpCredentials(previous, next)
+        logger.info('settings.updated', 'Updated Dot settings via RPC.')
+        return { ok: true, value: next }
+      },
+    },
+    'factory.preview': { handle: () => ({ ok: true, value: service.previewFactoryReset() }) },
+    'factory.reset': {
+      handle: async (payload) => {
+        const token = field(payload, 'token')
+        return { ok: true, value: await service.confirmFactoryReset(typeof token === 'string' ? token : '') }
+      },
+    },
+  }
+  ctx.effect(() => registerHostRpc(ctx as unknown as HostRpcContext, RPC_CHANNEL, (endpoint, payload, signal) => dispatchRpc(rpcRoutes, endpoint, payload, signal, {
+    hasLocale: () => store.uiLocale !== undefined,
+    syncLocale: locale => service.syncLocale(locale),
+    onError: (ep, error) => logger.error('rpc.handler-failed', 'Dot RPC request failed.', error, { endpoint: ep }),
+    formatError: error => ({ code: error instanceof DotError ? error.code : 'dot/failed', message: messageOf(error) }),
+  }), { logger, maxBodyBytes: CHAT_RPC_BODY_BYTES }), 'dot.rpc')
 }

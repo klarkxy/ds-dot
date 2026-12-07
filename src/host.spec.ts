@@ -557,7 +557,7 @@ describe('live agent backfill and unified managed session event stream', () => {
       retryId: 'r-dyn', turn: 1, step: 1, provider: 'p', retry: 1, failure: { type: 'budget_exceeded' },
     } as never)
     liveAgents.set('run-dyn', { id: 'run-dyn', status: 'running', session: newRunSession })
-    ;(ctx.emit as (name: string, ...args: unknown[]) => void)('agent/created', {
+    ;(ctx.emit as unknown as (name: string, ...args: unknown[]) => void)('agent/created', {
       agent: { id: 'run-dyn', status: 'running', session: newRunSession },
     })
     expect(service.retryHealth.get('run-dyn')?.kind).toBe('budget')
@@ -574,14 +574,14 @@ describe('live agent backfill and unified managed session event stream', () => {
     expect(service.retryHealth.get('unmanaged-pre')).toBeUndefined()
 
     // agent/status -> idle clears run-pre
-    ;(ctx.emit as (name: string, ...args: unknown[]) => void)('agent/status', {
+    ;(ctx.emit as unknown as (name: string, ...args: unknown[]) => void)('agent/status', {
       agent: { id: 'run-pre', status: 'idle', session: preRunSession },
       status: 'idle',
     })
     expect(service.retryHealth.get('run-pre')).toBeUndefined()
 
     // api-session/removed clears run-dyn even though origin is 'started' (not 'watched')
-    ;(ctx.emit as (name: string, ...args: unknown[]) => void)('api-session/removed', 'run-dyn')
+    ;(ctx.emit as unknown as (name: string, ...args: unknown[]) => void)('api-session/removed', 'run-dyn')
     expect(service.retryHealth.get('run-dyn')).toBeUndefined()
 
     // agent/disposed and workspace/session-archived clear retry health
@@ -590,7 +590,7 @@ describe('live agent backfill and unified managed session event stream', () => {
       retryId: 'r-dyn-2', turn: 1, step: 2, provider: 'p', retry: 1, failure: { status: 503 },
     } as never)
     expect(service.retryHealth.get('run-dyn')?.kind).toBe('transient')
-    ;(ctx.emit as (name: string, ...args: unknown[]) => void)('agent/disposed', {
+    ;(ctx.emit as unknown as (name: string, ...args: unknown[]) => void)('agent/disposed', {
       agent: { id: 'run-dyn', session: newRunSession },
     })
     expect(service.retryHealth.get('run-dyn')).toBeUndefined()
@@ -600,7 +600,7 @@ describe('live agent backfill and unified managed session event stream', () => {
       retryId: 'r-dyn-3', turn: 1, step: 3, provider: 'p', retry: 1, failure: { status: 503 },
     } as never)
     expect(service.retryHealth.get('run-dyn')?.kind).toBe('transient')
-    ;(ctx.emit as (name: string, ...args: unknown[]) => void)('workspace/session-archived', { sessionId: 'run-dyn' })
+    ;(ctx.emit as unknown as (name: string, ...args: unknown[]) => void)('workspace/session-archived', { sessionId: 'run-dyn' })
     expect(service.retryHealth.get('run-dyn')).toBeUndefined()
 
     await service.dispose()
@@ -661,7 +661,7 @@ describe('single-session lookup and session list caching', () => {
     const host = bindHost(name => name === 'sessions'
       ? { get: (id: string) => id === 's-live' ? { header: { cwd: 'H:\\repo', agentPreset: 'standard' } } : undefined }
       : undefined)
-    await expect(host.findSession('s-live')).resolves.toEqual({ cwd: 'H:\\repo', preset: 'standard' })
+    await expect(host.findSession!('s-live')).resolves.toEqual({ cwd: 'H:\\repo', preset: 'standard' })
   })
 
   it('uses persistence stat for one stored session and treats undefined as absent', async () => {
@@ -673,8 +673,8 @@ describe('single-session lookup and session list caching', () => {
       },
     }
     const host = bindHost(name => name === 'sessionPersistence' ? persistence : undefined)
-    await expect(host.findSession('s-old')).resolves.toEqual({ cwd: 'H:\\old', preset: 'standard' })
-    await expect(host.findSession('s-missing')).resolves.toBeUndefined()
+    await expect(host.findSession!('s-old')).resolves.toEqual({ cwd: 'H:\\old', preset: 'standard' })
+    await expect(host.findSession!('s-missing')).resolves.toBeUndefined()
     expect(stats).toEqual(['s-old:true', 's-missing:true'])
   })
 
@@ -685,8 +685,8 @@ describe('single-session lookup and session list caching', () => {
       if (name === 'sessionController') return { list: async () => { lists++; return { items: [{ sessionId: 's-list', cwd: 'H:\\list', agentPreset: 'standard' }] } } }
       return undefined
     })
-    await expect(host.findSession('s-list')).resolves.toEqual({ cwd: 'H:\\list', preset: 'standard' })
-    await expect(host.findSession('s-absent')).resolves.toBeUndefined()
+    await expect(host.findSession!('s-list')).resolves.toEqual({ cwd: 'H:\\list', preset: 'standard' })
+    await expect(host.findSession!('s-absent')).resolves.toBeUndefined()
     expect(lists).toBe(2)
   })
 

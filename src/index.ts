@@ -29,6 +29,7 @@ import { hostImport } from './host-import.ts'
 import { dshHomeDir } from './dsh-home.ts'
 import { DotCapabilities, type CapabilityPluginManager, type CapabilityTools } from './capabilities.ts'
 import { bindHost } from './host.ts'
+import { bindHostEvents } from './host-events.ts'
 import { InboxLedger } from './inbox.ts'
 import { installInboxIngress } from './inbox-github.ts'
 import { clip } from './ledger.ts'
@@ -259,7 +260,8 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     } catch { /* optional host settings reader */ }
   }
   syncHostLocale()
-  ctx.effect(() => (ctx as unknown as { on(name: string, listener: (ns: unknown) => void): () => void }).on('settings/document-updated', ns => {
+  const onHost = bindHostEvents<AgentLike>(ctx)
+  ctx.effect(() => onHost('settings/document-updated', ns => {
     if (String(ns) === 'locale') syncHostLocale()
   }), 'dot.locale-settings')
   const feed = new ChatFeed(host, store)
@@ -284,7 +286,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   // registered it; the catalog uses that for plugin attribution.
   ctx.effect(() => capabilities.installAttribution(), 'dot.capabilities-attribution')
   // A tool set change can mean a bundle came or went; refetch row mapping on the next catalog read.
-  ctx.effect(() => (ctx as unknown as { on(name: string, listener: () => void): () => void }).on('tools/change', () => capabilities.invalidateBundles()), 'dot.capabilities-bundles')
+  ctx.effect(() => onHost('tools/change', () => capabilities.invalidateBundles()), 'dot.capabilities-bundles')
   // Optional webhook ingress: only while the host provides webhookRuntime.
   installInboxIngress(ctx, service, log, {
     shouldAccept: (repo, receivedAt) => service.shouldAcceptWebhookDelivery(repo, receivedAt),
@@ -530,21 +532,20 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   })), 'dot.status')
   // Archive is not an agent status. The host keeps the session readable and
   // Dorothy's last idle status would otherwise stay on the board forever.
-  const onHost = (name: string, listener: (...args: never[]) => void) => (ctx as unknown as { on(event: string, fn: (...args: never[]) => void): () => void }).on(name, listener)
-  ctx.effect(() => onHost('agent/created', (({ agent }: { agent?: AgentLike }) => guard(() => {
+  ctx.effect(() => onHost('agent/created', ({ agent }) => guard(() => {
     const session = agent?.session
     const id = typeof session?.id === 'string' ? session.id : typeof agent?.id === 'string' ? agent.id : undefined
     if (!id) return
     const status = agent?.status === 'idle' ? 'idle' : 'running'
     service.onAgentCreated(id, status, readSessionSnapshot(session))
-  })) as never), 'dot.agent-created')
-  ctx.effect(() => onHost('workspace/session-archived', ((request: { sessionId?: string }) => {
+  })), 'dot.agent-created')
+  ctx.effect(() => onHost('workspace/session-archived', request => {
     const id = request?.sessionId
     if (typeof id === 'string' && id) guard(() => service.noteSessionArchived(id))
-  }) as never), 'dot.watch-archive')
-  ctx.effect(() => onHost('api-session/removed', ((sessionId: string) => {
+  }), 'dot.watch-archive')
+  ctx.effect(() => onHost('api-session/removed', sessionId => {
     if (typeof sessionId === 'string' && sessionId) guard(() => service.noteSessionRemoved(sessionId))
-  }) as never), 'dot.watch-removed')
+  }), 'dot.watch-removed')
   ctx.effect(() => ctx.on('agent/turn-stopping', ({ agent }: { agent: AgentLike }) => {
     const id = sessionIdOf(agent)
     // Read the reply after the boundary commits; the stopping hook must not wait on it.
@@ -557,7 +558,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       service.onError(id, error)
     }
   })), 'dot.error')
-  ctx.effect(() => (ctx as unknown as { on(name: string, listener: (...args: never[]) => void): () => void }).on('session/event', ((session: { id?: string }, event: RawEvent) => {
+  ctx.effect(() => onHost('session/event', (session, event) => {
     if (session?.id && feed.isDot(session.id)) guard(() => feed.onEvent(session.id!, event))
     if (session?.id) {
       const liveSession = agentsSafe()?.get?.(session.id)?.session
@@ -573,11 +574,11 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         linked.withdraw()
       }
     }
-  }) as never), 'dot.chat-events')
-  ctx.effect(() => (ctx as unknown as { on(name: string, listener: (...args: never[]) => void): () => void }).on('agent/assistant-stream', ((payload: { agent?: AgentLike; frame?: { type?: string; chunk?: { type?: string; text?: string } } }) => {
+  }), 'dot.chat-events')
+  ctx.effect(() => onHost('agent/assistant-stream', payload => {
     const id = payload?.agent?.session?.id
     if (id && payload.frame && feed.isDot(id)) guard(() => feed.onStream(id, payload.frame!))
-  }) as never), 'dot.chat-stream')
+  }), 'dot.chat-stream')
   service.backfillManagedRetryHealth()
 
   /** Top-level session a request belongs to: a subagent's popups show in its root session. */

@@ -9,7 +9,7 @@ import { fillText, t, type CopyLocale } from './ui-copy.ts'
 
 export const SELF_BACKUP_KEY = 'dsh-dot:self-backup'
 
-export interface SelfBackupRef {
+interface SelfBackupRef {
   readonly dir: string
   readonly lib: string
 }
@@ -42,7 +42,7 @@ export function resetBackendOutdated(): void {
 }
 
 /** The cached self-upgrade backup, last seen through self.status. */
-export function readSelfBackup(storage: Pick<Storage, 'getItem'> | undefined = safeStorage()): SelfBackupRef | undefined {
+function readSelfBackup(storage: Pick<Storage, 'getItem'> | undefined = safeStorage()): SelfBackupRef | undefined {
   if (!storage) return undefined
   try {
     const raw = storage.getItem(SELF_BACKUP_KEY)

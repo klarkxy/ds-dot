@@ -8,12 +8,12 @@ import { REMINDER_HEAD, TOOL, type ScheduleRecord, type ScheduleTiming } from '.
 import { stamp } from './transcript.ts'
 
 export const MAX_SCHEDULES = 50
-export const SCHEDULE_TITLE_MAX = 120
+const SCHEDULE_TITLE_MAX = 120
 export const SCHEDULE_PROMPT_MAX = 2000
 /** Every firing costs dot a model turn, so repeats stay at a minute or more. */
-export const MIN_EVERY_MINUTES = 1
-export const MAX_EVERY_MINUTES = 7 * 24 * 60
-export const MAX_AFTER_MINUTES = 366 * 24 * 60
+const MIN_EVERY_MINUTES = 1
+const MAX_EVERY_MINUTES = 7 * 24 * 60
+const MAX_AFTER_MINUTES = 366 * 24 * 60
 /** A reminder delivered this long after it was due is marked late. */
 const LATE_MS = 5 * 60_000
 const MINUTE_MS = 60_000

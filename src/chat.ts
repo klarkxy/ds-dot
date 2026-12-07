@@ -177,7 +177,7 @@ function compactArgs(raw: unknown): Rec | undefined {
 }
 
 /** Answer facts deep-view stores on the human's reply to a card. */
-export function viewAnswerOf(source: unknown): { id: string; action: string; values: Record<string, unknown> } | undefined {
+function viewAnswerOf(source: unknown): { id: string; action: string; values: Record<string, unknown> } | undefined {
   const answer = rec(rec(rec(source)?.deepView)?.answer)
   if (!answer || typeof answer.id !== 'string' || typeof answer.action !== 'string') return undefined
   return { id: answer.id, action: answer.action, values: rec(answer.values) ?? {} }

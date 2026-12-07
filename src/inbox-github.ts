@@ -31,7 +31,7 @@ export interface WebhookRuntimeLike {
   register(rule: WebhookRule): () => Promise<void>
 }
 
-export const INBOX_RULE_ID = 'ds-dot/inbox' as WebhookRuleId
+const INBOX_RULE_ID = 'ds-dot/inbox' as WebhookRuleId
 /** Persist attempts before the ingress treats storage failure as a failed run. */
 export const INBOX_PERSIST_ATTEMPTS = 3
 
@@ -60,7 +60,7 @@ async function persistInboxEvent(
   throw last instanceof Error ? last : new Error(String(last))
 }
 
-export interface InboxIngressOptions {
+interface InboxIngressOptions {
   /** Return false to ignore webhook deliveries (e.g., when a repo is configured for polling or before handoff watermark). */
   readonly shouldAccept?: (repo: string, receivedAt: number, event: InboxEventInput) => boolean
   readonly onDelivered?: (repo: string, event: InboxEventInput) => Promise<void> | void

@@ -4,7 +4,7 @@
  */
 import { type ReactElement } from 'react'
 
-export interface SliceRow {
+interface SliceRow {
   key: string
   color: string
   label: string
@@ -14,7 +14,7 @@ export interface SliceRow {
   dim?: boolean
 }
 
-export interface SliceListProps {
+interface SliceListProps {
   rows: SliceRow[]
   hoverKey?: string | null
   onHoverKey?: (key: string | null) => void

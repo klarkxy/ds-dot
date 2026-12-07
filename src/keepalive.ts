@@ -6,7 +6,7 @@
 import type { DotSettings } from './contracts.ts'
 
 /** Prompt-cache lifetime in minutes by model family, from the providers' published defaults. */
-export const CACHE_TTL_TABLE: readonly { readonly match: RegExp; readonly minutes: number }[] = [
+const CACHE_TTL_TABLE: readonly { readonly match: RegExp; readonly minutes: number }[] = [
   { match: /claude|anthropic/i, minutes: 5 },
   { match: /kimi|moonshot/i, minutes: 5 },
   { match: /gpt|openai|\bo[1-9]\b/i, minutes: 5 },
@@ -14,7 +14,7 @@ export const CACHE_TTL_TABLE: readonly { readonly match: RegExp; readonly minute
   { match: /deepseek/i, minutes: 60 },
 ]
 
-export const DEFAULT_CACHE_TTL_MINUTES = 5
+const DEFAULT_CACHE_TTL_MINUTES = 5
 export const CACHE_TTL_MAX_MINUTES = 1440
 /** Overrides the human may store, keyed by `provider/model`. */
 export const CACHE_TTL_MAX_ENTRIES = 200

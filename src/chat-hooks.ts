@@ -155,7 +155,7 @@ const CONFIG_TABS: ReadonlySet<DrawerTab> = new Set([
 export type DrawerAction = { readonly kind: 'close' } | { readonly kind: 'tab'; readonly tab: DrawerTab }
 
 /** A message shown in the log before the host feed confirms it was accepted. */
-export interface LocalEcho {
+interface LocalEcho {
   readonly text: string
   readonly at: number
   readonly images: readonly ChatImage[]
@@ -246,7 +246,7 @@ export function useScrollPin(activitySig: string, watch: readonly unknown[]): {
   return { scroller, pinned, unreadBelow, onScroll, scrollToBottom }
 }
 
-export interface DrawerGuard {
+interface DrawerGuard {
   readonly drawerTab: DrawerTab | null
   readonly drawerWide: boolean
   readonly drawerWidthPx: number | undefined
@@ -329,7 +329,7 @@ export function useDrawerGuard(): DrawerGuard {
   return { drawerTab, drawerWide, drawerWidthPx, personaDirty, discardSignal, pendingDrawerAction, configOpen: drawerTab !== null && CONFIG_TABS.has(drawerTab), requestDrawer, discardDrawerAction, cancelDrawerAction, setPersonaDirty, toggleDrawerWide, setDrawerWidthPx }
 }
 
-export interface ReminderRemoval {
+interface ReminderRemoval {
   readonly board: BoardView | undefined
   readonly pendingRemoval: { readonly id: string; readonly title: string } | undefined
   readonly removeSchedule: (id: string) => void

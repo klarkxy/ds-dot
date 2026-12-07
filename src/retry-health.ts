@@ -1,8 +1,8 @@
 // Adapted from deepseek-ai/dsh-superagent-prototype@8c32a9d (MIT).
-import type { RetryKind, WorkRunRetryStatus } from './contracts.ts'
+import type { RetryKind } from './contracts.ts'
 import { asRecord as record } from './narrow.ts'
 
-export type { RetryKind, WorkRunRetryStatus }
+export type { RetryKind }
 
 export interface RetryHealthEvent {
   readonly type: string
@@ -29,7 +29,7 @@ interface ActiveChain {
   readonly status: RetryStatus
 }
 
-export interface WaitInterval {
+interface WaitInterval {
   readonly start: number
   readonly end: number
 }

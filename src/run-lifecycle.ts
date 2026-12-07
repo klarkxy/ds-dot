@@ -15,10 +15,10 @@ export interface LifecycleWatchdogObserver {
 }
 
 
-export const FAKE_RUNNING_MS = 15 * 60_000
-export const FAKE_RUNNING_TOOL_GRACE_MS = 60 * 60_000
-export const FAKE_RUNNING_JOB_CACHE_MS = 60_000
-export interface FakeRunningRunInput {
+const FAKE_RUNNING_MS = 15 * 60_000
+const FAKE_RUNNING_TOOL_GRACE_MS = 60 * 60_000
+const FAKE_RUNNING_JOB_CACHE_MS = 60_000
+interface FakeRunningRunInput {
   readonly runId: string
   readonly changeId: string
   readonly sessionId: string
@@ -84,7 +84,7 @@ function probeSubagents(get: ServiceGetter | undefined, sessionId: string): bool
   return activeSubagentTree(get, sessionId)
 }
 
-export interface RunLifecycleTrackerOptions {
+interface RunLifecycleTrackerOptions {
   readonly getService?: ServiceGetter
   readonly isClosing?: () => boolean
   /** Whether a jobs event owner belongs to a live WorkBook run. */

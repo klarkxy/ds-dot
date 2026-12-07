@@ -6,8 +6,8 @@
 import type { Notice } from './batcher.ts'
 import type { TaskOrigin } from './contracts.ts'
 
-export type EventTier = 'wake' | 'hold' | 'ledger'
-export type TierEventKind = Notice['kind'] | 'status'
+type EventTier = 'wake' | 'hold' | 'ledger'
+type TierEventKind = Notice['kind'] | 'status'
 
 export function eventTier(kind: TierEventKind, origin?: TaskOrigin): EventTier {
   if (kind === 'status') return 'ledger'

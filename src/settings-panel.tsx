@@ -7,7 +7,6 @@ import { renderModelPicker, type RenderFactorySlot } from '@klarkxy/dsh-plugin-k
 import { Button, Checkbox, IconCheckOutlineRegular, IconInfoOutlineRegular, IconSearchOutlineRegular, IconWarningOutlineRegular, Input, Switch, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { SettingsSection } from './chat-hooks.ts'
-export type { SettingsSection } from './chat-hooks.ts'
 import { CapabilitiesMcpPanel, SegmentedChoice } from './capabilities-mcp-panel.tsx'
 import {
   DEFAULT_GITHUB_POLL_SETTINGS, GITHUB_ADMISSION_ACTIONS, GITHUB_EVENT_TYPES, GITHUB_POLL_DEFAULT_SOURCE_ID,
@@ -250,7 +249,7 @@ function formatProposalValue(locale: CopyLocale, field: SettingField, value: unk
   return { text, block: field !== 'address' && (text.includes('\n') || text.length > 56) }
 }
 
-export interface ProposalsState {
+interface ProposalsState {
   readonly rows: readonly ProposalView[]
   readonly error: string
   readonly loaded: boolean

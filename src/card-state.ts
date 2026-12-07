@@ -23,7 +23,7 @@ export interface DotCardRecord {
   /** An approval card whose request settles it: later cards and bulk expiry leave it live. */
   readonly keepAlive?: true
 }
-export type DotCardPresentation = ViewPresentation & { dotCard?: { number: number; expired?: boolean } }
+type DotCardPresentation = ViewPresentation & { dotCard?: { number: number; expired?: boolean } }
 
 export class DotCards {
   private readonly claims = new Set<string>()

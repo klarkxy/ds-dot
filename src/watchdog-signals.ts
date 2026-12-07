@@ -7,11 +7,11 @@ import type { WaitInterval } from './pending.ts'
 export const NO_PROGRESS_MS = 15 * 60_000
 export const BUDGET_STALL_MS = 15 * 60_000
 export const SILENT_STALL_MS = 10 * 60_000
-export const REPEAT_TOOL_CALL_THRESHOLD = 4
-export const REPEAT_TOOL_ERROR_THRESHOLD = 3
-export const SINGLE_TURN_ERROR_HARD_LIMIT = 8
-export const COMPACTION_LOOP_THRESHOLD = 2
-export const INFRA_API_ERROR_THRESHOLD = 2
+const REPEAT_TOOL_CALL_THRESHOLD = 4
+const REPEAT_TOOL_ERROR_THRESHOLD = 3
+const SINGLE_TURN_ERROR_HARD_LIMIT = 8
+const COMPACTION_LOOP_THRESHOLD = 2
+const INFRA_API_ERROR_THRESHOLD = 2
 
 const MAX_RECENT_CALLS = 200
 const MAX_SEEN_COMPACTIONS = 100
@@ -79,7 +79,7 @@ export interface WatchdogSignalHit {
   readonly detail?: string
 }
 
-export interface ObserveEventResult {
+interface ObserveEventResult {
   readonly hits: readonly WatchdogSignalHit[]
   readonly substantiveProgress: boolean
   readonly recovered: boolean
@@ -100,7 +100,7 @@ interface RecentCall {
   readonly command?: string
 }
 
-export interface RunSignalState {
+interface RunSignalState {
   readonly runKey: string
   readonly run: RunSignalContext
   lastToolName?: string
@@ -188,13 +188,13 @@ export function errorFingerprint(data: Record<string, unknown>): string {
   return code.slice(0, 200).toLowerCase()
 }
 
-export function isWriteOrEditTool(name: string): boolean {
+function isWriteOrEditTool(name: string): boolean {
   const lower = name.trim().toLowerCase()
   if (!lower) return false
   return WRITE_TOOLS.has(lower) || mcpToolMayWrite(name)
 }
 
-export function extractShellCommand(rawArgs: unknown): string {
+function extractShellCommand(rawArgs: unknown): string {
   if (typeof rawArgs === 'string') {
     const trimmed = rawArgs.trim()
     try {
@@ -214,7 +214,7 @@ export function extractShellCommand(rawArgs: unknown): string {
   return typeof cmd === 'string' ? cmd : ''
 }
 
-export function isTestRunnerCommand(toolName: string, commandText: string): boolean {
+function isTestRunnerCommand(toolName: string, commandText: string): boolean {
   if (!SHELL_TOOLS.has(toolName.trim().toLowerCase())) return false
   return TEST_COMMAND_RE.test(commandText)
 }

@@ -14,7 +14,7 @@ export interface Notice {
 
 export interface Timer { set(callback: () => void, ms: number): unknown; clear(handle: unknown): void; now(): number }
 export const realTimer: Timer = { set: (callback, ms) => setTimeout(callback, ms), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), now: () => Date.now() }
-export const HOLD_LIMIT = 20
+const HOLD_LIMIT = 20
 interface Entry { notice: Notice; wake: boolean; dueAt: number; quiet?: boolean }
 
 export class NoticeBatcher {

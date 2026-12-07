@@ -44,7 +44,7 @@ export function SegmentedChoice<T extends string>({ locale, label, value, option
 }
 
 /** Explicit text reset of one stored grant row. Never an icon, never next to a remove control. */
-export function GrantReset({ locale, selector, onPick }: {
+function GrantReset({ locale, selector, onPick }: {
   locale: CopyLocale
   selector: string
   onPick: (selector: string, grant: CapabilityGrant | undefined) => void
@@ -56,7 +56,7 @@ export function GrantReset({ locale, selector, onPick }: {
  * The off/ask/auto control of one row. A row without its own grant row shows
  * the value it inherits, dimmed; the clear button removes its own override.
  */
-export function GrantPicker({ locale, label, chain, grants, applied, onPick, hideClear }: {
+function GrantPicker({ locale, label, chain, grants, applied, onPick, hideClear }: {
   locale: CopyLocale
   label: string
   /** Selectors this row answers to, most specific first; the first owns the write. */

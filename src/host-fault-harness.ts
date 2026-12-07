@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import type { DotHost } from './host.ts'
 
-export interface HostFaultOptions {
+interface HostFaultOptions {
   /** After the real relay call succeeds, hide one proof read and surface an uncertain ack. */
   readonly relayAckUnknown?: boolean
   /** Keep owned-job confirmation past the timeout jobs.wait was given, then let the real wait finish. */
@@ -15,7 +15,7 @@ export interface HostFaultOptions {
   readonly releaseFile?: string
 }
 
-export interface HostFaultControl {
+interface HostFaultControl {
   readonly relayCalls: number
   wrapService<T>(name: string, value: T): T
   wrapHost(host: DotHost): DotHost

@@ -163,7 +163,10 @@ export function mergeRecipeOutcomes(stored: readonly RecipeOutcome[], live: read
   return merged.sort((a, b) => b.at - a.at || a.changeId.localeCompare(b.changeId))
 }
 
-/** Accepted/cancelled counts and total failed rounds of one revision, plus its live in-flight count. */
+/**
+ * Accepted/cancelled counts and total failed rounds of one revision, plus its live in-flight count.
+ * @inferred referenced through inline import('./recipes.ts') types in contracts.ts.
+ */
 export interface RecipeRevisionStats {
   readonly revision: number
   readonly accepted: number

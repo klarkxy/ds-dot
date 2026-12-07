@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto'
 import { APPROVAL_FENCE_PREFIX, mcpPrefix, mcpServerOf } from './contracts.ts'
 
-export const APPROVAL_NOTICE_LIMIT = 600
+const APPROVAL_NOTICE_LIMIT = 600
 export const APPROVAL_DETAIL_LIMIT = 40
 
 export interface TaskMerge {
@@ -27,7 +27,7 @@ export function isTaskMergeCommand(toolName: string, raw: string | undefined, me
   return SHELLS.has(toolName.trim().toLowerCase()) && approvalCommand(raw, true) === taskMergeCommand(merge)
 }
 
-export type ApprovalRiskCode =
+type ApprovalRiskCode =
   | 'truncated'
   | 'sandbox-escalation'
   | 'publish'

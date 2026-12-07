@@ -113,7 +113,7 @@ import { effectiveGithubPollSettings, normalizeGithubRepo } from './settings.ts'
 import type { GithubPollStatusView, GithubPollTestResult } from './contracts.ts'
 import { WatchdogRunner } from './watchdog.ts'
 
-export interface DotServiceOptions {
+interface DotServiceOptions {
   readonly host: DotHost
   /** Optional host service getter for duck-typed access to optional `jobs`, `subagents`, `agents`. */
   readonly get?: ServiceGetter
@@ -183,7 +183,7 @@ export class DotError extends HarnessError {
   constructor(code: string, message: string) { super(message, code) }
 }
 
-export type RelayOutcome =
+type RelayOutcome =
   | { readonly decided: 'pending'; readonly id: string; readonly settled: Promise<PendingAnswer | undefined>; readonly withdraw: () => void }
   | { readonly decided: 'deny' }
   | { readonly decided: 'skip' }

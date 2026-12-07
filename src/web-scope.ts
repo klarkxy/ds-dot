@@ -37,7 +37,7 @@ function canDelegateFetch(parent: ParentWeb | undefined): boolean {
   return typeof parent?.selectFetchProvider === 'function' && typeof parent.fetch === 'function'
 }
 
-export function dotSearchProvider(parent: ParentWeb | undefined, fetch: LookupFetch = globalThis.fetch.bind(globalThis)): WebSearchProvider | undefined {
+function dotSearchProvider(parent: ParentWeb | undefined, fetch: LookupFetch = globalThis.fetch.bind(globalThis)): WebSearchProvider | undefined {
   const pinned = process.env.DSH_WEB_SEARCH_PROVIDER?.trim() || undefined
   const id = isolatedProviderId(pinned, 'duckduckgo', canDelegateSearch(parent))
   if (!id) return undefined

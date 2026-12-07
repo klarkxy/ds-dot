@@ -60,7 +60,7 @@ export function buildPullInboxInput(params: {
   })
 }
 
-export interface PullClosureDeps {
+interface PullClosureDeps {
   readonly links: readonly TaskLink[]
   readonly putLink: (link: TaskLink) => Promise<void>
   readonly change: (id: string) => ChangeRecord | undefined

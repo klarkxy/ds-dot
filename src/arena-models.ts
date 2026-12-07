@@ -1,7 +1,7 @@
 /** Read-only aggregate recommendations over the pinned LMArena document. */
 import arenaJson from './model-arena.json' with { type: 'json' }
 
-export interface ArenaCatalogModel { readonly provider: string; readonly model: string; readonly name: string }
+interface ArenaCatalogModel { readonly provider: string; readonly model: string; readonly name: string }
 export interface ArenaModelQuery { readonly tags?: string; readonly limit?: number }
 
 export interface ArenaEvidence {
@@ -65,7 +65,7 @@ const TAG_ALIASES: Readonly<Record<string, keyof typeof SOURCES>> = {
   agent: 'general',
   chat: 'general',
 }
-export const ARENA_TAGS = Object.keys(SOURCES).sort() as Array<keyof typeof SOURCES>
+const ARENA_TAGS = Object.keys(SOURCES).sort() as Array<keyof typeof SOURCES>
 
 const EFFORT_LABELS = new Set(['max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'thinking', 'non-reasoning', 'non reasoning', 'reasoning', 'off'])
 const MODEL_ALIASES: Readonly<Record<string, string>> = {

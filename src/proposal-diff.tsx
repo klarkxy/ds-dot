@@ -4,7 +4,7 @@ import { t } from './ui-copy.ts'
 import { mergedRecipeBody } from './recipes.ts'
 
 /** The display form of one requirement: text plus the flags a revise can flip. */
-export function requirementSummary(row: import('./work.ts').Requirement): string {
+function requirementSummary(row: import('./work.ts').Requirement): string {
   return `${row.text}${row.required ? '' : ' (optional)'}${row.scenarios?.length ? ` [${row.scenarios.map(item => item.when).join('; ')}]` : ''}`
 }
 

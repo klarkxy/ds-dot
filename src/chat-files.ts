@@ -25,7 +25,7 @@ export interface ChatFileReceipt {
   readonly bytes: number
 }
 
-export type ChatFileError = 'too-large' | 'too-many' | 'invalid'
+type ChatFileError = 'too-large' | 'too-many' | 'invalid'
 
 /** Compact byte count shared by the composer rail and history file chips. */
 export function humanBytes(bytes: number): string {
@@ -40,7 +40,7 @@ const MESSAGES: Record<ChatFileError, string> = {
   invalid: 'That file could not be uploaded.',
 }
 
-export class ChatFileRejected extends Error {
+class ChatFileRejected extends Error {
   readonly code: ChatFileError
   constructor(code: ChatFileError) {
     super(MESSAGES[code])

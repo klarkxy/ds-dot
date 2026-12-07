@@ -44,13 +44,13 @@ interface SplitLoad {
 export const MAX_TASKS = 300
 
 /** Reflection runs remembered for the trajectory list. */
-export const MAX_REFLECTION_RUNS = 30
+const MAX_REFLECTION_RUNS = 30
 
 /** Interactive cards retained in the cards table; older settled/expired cards are evicted. */
 export const MAX_STORED_CARDS = 100
 
 /** Decided proposals retained for audit; every pending row is kept regardless of age. */
-export const DECIDED_PROPOSAL_LIMIT = 50
+const DECIDED_PROPOSAL_LIMIT = 50
 
 /** Newest decided rows first; pending rows are never eviction candidates. */
 function evictedDecidedProposals(rows: Iterable<Proposal>): readonly Proposal[] {

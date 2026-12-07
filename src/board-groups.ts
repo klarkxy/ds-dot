@@ -6,7 +6,7 @@ import { acceptPayload, groupWork, lookRequest, parseWorkLook } from './work-boa
 /** How many finished tasks the collapsed group lists once opened. */
 export const FINISHED_SHOWN = 50
 
-export interface BoardGroups {
+interface BoardGroups {
   /** Group 1: waiting requests. */
   readonly requests: readonly PendingView[]
   /** Sessions the human asked dot to watch. */

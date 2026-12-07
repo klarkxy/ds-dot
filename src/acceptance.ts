@@ -64,7 +64,7 @@ function scopeWrites(scope: WriteScope): boolean {
 }
 
 /** The subject must name every published baseline and every writer run's baseline. */
-export function subjectGap(subject: DeliverySubject, baselines: readonly BaselineRef[], runs: readonly RunRecord[]): string | undefined {
+function subjectGap(subject: DeliverySubject, baselines: readonly BaselineRef[], runs: readonly RunRecord[]): string | undefined {
   if (!subject.artifactRef || !subject.workspaceRoot || !subject.cwd) return 'subject is not recoverable'
   for (const ref of baselines) {
     const named = subject.baselineRefs.some(item => item.workspaceRoot === ref.workspaceRoot && item.scopeKey === ref.scopeKey && item.artifactRef === ref.artifactRef)
@@ -111,7 +111,7 @@ export interface SubjectLook {
  * matching bullet inside its `### Report` section, and `file:<relative path>` is
  * a file in the closeout's delivery subject (deletions count).
  */
-export type EvidenceRef =
+type EvidenceRef =
   | { readonly kind: 'run'; readonly runId: string; readonly scenario?: string }
   | { readonly kind: 'file'; readonly path: string }
 
@@ -150,7 +150,7 @@ export function reportBullet(report: string, scenarioRef: string): string | unde
 }
 
 /** Evidence must resolve to a run report or a delivered file; notes live on the check itself. */
-export function evidenceRefGap(ref: string): string | undefined {
+function evidenceRefGap(ref: string): string | undefined {
   if (!ref.trim()) return 'evidence reference is empty'
   if (!parseEvidenceRef(ref)) return `evidence ${ref} is not resolvable; use run:<runId>, run:<runId>#<scenarioRef>, or file:<relative path>`
   return undefined

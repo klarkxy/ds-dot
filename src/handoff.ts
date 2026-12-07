@@ -8,13 +8,13 @@
 import { clipTokens, estimateTokens, exchanges, formatRows, type TranscriptRow } from './transcript.ts'
 
 /** Up to this size the conversation is carried word for word. */
-export const VERBATIM_MAX_TOKENS = 16_384
+const VERBATIM_MAX_TOKENS = 16_384
 /** Exchanges kept word for word next to a note, and their size cap. */
-export const TAIL_EXCHANGES = 3
+const TAIL_EXCHANGES = 3
 export const TAIL_MAX_TOKENS = 6_000
 /** Size of the word-for-word tail when no note could be written. */
 export const FALLBACK_TAIL_TOKENS = 16_384
-export const FALLBACK_TAIL_RATIO = 0.3
+const FALLBACK_TAIL_RATIO = 0.3
 /** Output cap of the note request. */
 export const SUMMARY_MAX_TOKENS = 4_096
 
@@ -43,7 +43,7 @@ export const SUMMARY_INSTRUCTION = [
   'Write plain text in the language the human uses, with no preamble and at most ~600 words. Omit small talk and work that is already closed out and reported.',
 ].join('\n')
 
-export interface HandoffInput {
+interface HandoffInput {
   /** Conversation of the segment that ends. */
   readonly rows: readonly TranscriptRow[]
   /** The handoff that segment itself started with. */
@@ -58,7 +58,7 @@ const sizeOf = (summary: string | undefined, rows: readonly TranscriptRow[]): nu
   estimateTokens(summary ?? '') + (rows.length ? estimateTokens(formatRows(rows)) : 0)
 
 /** Latest rows that fit the budget; one oversized row is cut instead of dropped. */
-export function tailRows(rows: readonly TranscriptRow[], budget: number): TranscriptRow[] {
+function tailRows(rows: readonly TranscriptRow[], budget: number): TranscriptRow[] {
   const out: TranscriptRow[] = []
   let used = 0
   for (let index = rows.length - 1; index >= 0; index--) {

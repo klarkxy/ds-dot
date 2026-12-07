@@ -282,7 +282,7 @@ const CONTEXT_KEYS = ['contextPressure', 'contextBreakdown', 'tokenUsage'] as co
 /** A handoff note that takes longer than this is given up. */
 const SUMMARY_TIMEOUT_MS = 120_000
 
-export class HostUnavailable extends Error {
+class HostUnavailable extends Error {
   constructor(what: string) { super(`${what} is unavailable on this host`); this.name = 'HostUnavailable' }
 }
 

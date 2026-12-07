@@ -128,7 +128,7 @@ export function libHashOf(root: string): string | undefined {
 
 /** Durable in-progress self-upgrade transaction. The journal is filesystem state,
  * separate from the user-facing success marker stored in Dorothy's domain. */
-export interface SelfUpgradeJournal {
+interface SelfUpgradeJournal {
   readonly version: 1
   readonly phase: 'building'
   readonly root: string
@@ -138,7 +138,7 @@ export interface SelfUpgradeJournal {
   readonly sha: string
 }
 
-export type SelfUpgradeJournalRead =
+type SelfUpgradeJournalRead =
   | { readonly kind: 'none' }
   | { readonly kind: 'pending'; readonly journal: SelfUpgradeJournal; readonly path: string }
   | { readonly kind: 'corrupt'; readonly path: string; readonly reason: string }

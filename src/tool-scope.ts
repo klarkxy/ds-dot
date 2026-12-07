@@ -18,7 +18,7 @@ interface ToolScope {
 }
 
 /** What a `tools/pre-execute` gate observes of the pending call. */
-export interface GateExec {
+interface GateExec {
   readonly name: string
   readonly callId?: string
   readonly arguments?: unknown

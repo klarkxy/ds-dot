@@ -9,10 +9,10 @@ import type { InboxRecord, TaskLink } from './contracts.ts'
 import { changeIsTerminal, type ChangeRecord, type RunRecord } from './work.ts'
 
 /** Active-PR polling window for recently touched links (7 days). */
-export const POLL_ACTIVE_WINDOW_MS = 7 * 24 * 60 * 60_000
+const POLL_ACTIVE_WINDOW_MS = 7 * 24 * 60 * 60_000
 
 /** Auto-links one run report may add; a report quoting many PRs stays bounded. */
-export const REPORT_LINKS_MAX = 5
+const REPORT_LINKS_MAX = 5
 
 const OWNER = '[A-Za-z0-9][A-Za-z0-9_.-]*'
 /** Repo names may start with a dot or underscore (`org/.github`). */
@@ -20,7 +20,7 @@ const NAME = '[A-Za-z0-9_.][A-Za-z0-9_.-]*'
 const REPO_RE = new RegExp(`^(${OWNER}/${NAME})$`)
 
 /** A GitHub target parsed from a `ref` argument or a report URL. */
-export interface LinkTarget {
+interface LinkTarget {
   /** owner/repo, lower-cased. */
   readonly repo: string
   readonly number?: number
@@ -32,7 +32,7 @@ export interface LinkTarget {
 const URL_TARGET_KIND_RE = /^https?:\/\/[^/]+(?:\/(?:api\/v3\/repos|repos))?\/[^/]+\/[^/]+\/(pull|pulls|issues)\/\d+(?:[/?#]|$)/i
 
 /** Infer `'pr' | 'issue'` from a GitHub pull/issue URL when unambiguous. */
-export function urlTargetKind(url: string | undefined): 'pr' | 'issue' | undefined {
+function urlTargetKind(url: string | undefined): 'pr' | 'issue' | undefined {
   if (!url) return undefined
   const match = URL_TARGET_KIND_RE.exec(url.trim())
   if (!match) return undefined
@@ -40,7 +40,7 @@ export function urlTargetKind(url: string | undefined): 'pr' | 'issue' | undefin
 }
 
 /** Infer `'pr' | 'issue'` from an inbox event's type, branch metadata, or URL. */
-export function inferEventTargetKind(
+function inferEventTargetKind(
   record: Pick<InboxRecord, 'type' | 'url' | 'headRef' | 'headRepo'>,
 ): 'pr' | 'issue' | undefined {
   if (record.type.startsWith('pull_request')) return 'pr'
@@ -120,7 +120,7 @@ export function scanReportLinks(text: string): LinkTarget[] {
 }
 
 /** What one inbox subject binds to: a repo plus a number or a branch. */
-export interface SubjectTarget {
+interface SubjectTarget {
   readonly repo: string
   readonly number?: number
   readonly branch?: string
@@ -151,7 +151,7 @@ export function linkMatchesSubject(link: Pick<TaskLink, 'repo' | 'number' | 'bra
 }
 
 /** The link state an event type settles, when it settles one. */
-export function linkEventState(type: string): 'open' | 'closed' | 'merged' | undefined {
+function linkEventState(type: string): 'open' | 'closed' | 'merged' | undefined {
   if (type === 'pull_request.merged') return 'merged'
   if (type === 'pull_request.closed') return 'closed'
   if (type === 'pull_request.reopened') return 'open'
@@ -210,7 +210,7 @@ export function inboxBackfillOrder(records: readonly InboxRecord[]): InboxRecord
     || left.updatedAt - right.updatedAt)
 }
 
-export interface PolledTarget {
+interface PolledTarget {
   readonly repo: string
   readonly number: number
   readonly targetKind?: 'pr' | 'issue'

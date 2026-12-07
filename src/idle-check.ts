@@ -13,7 +13,7 @@ export interface WorkIdleItem {
   readonly readyToAccept?: boolean
 }
 
-export interface IdleCandidate {
+interface IdleCandidate {
   readonly id: string
   readonly title: string
   readonly status: string
@@ -50,11 +50,11 @@ export function idleCandidates(
   return out
 }
 
-export function idleFingerprint(candidates: readonly IdleCandidate[]): string {
+function idleFingerprint(candidates: readonly IdleCandidate[]): string {
   return candidates.map(row => row.dedupeKey ?? `${row.id}:${row.status}:${row.reason}`).sort().join('|')
 }
 
-export type IdleCheckMode = 'all' | 'fake-running'
+type IdleCheckMode = 'all' | 'fake-running'
 
 export class IdleChecker {
   private handle: unknown

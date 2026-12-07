@@ -30,7 +30,7 @@ function sameTiming(a: ScheduleTiming, b: ScheduleTiming): boolean {
   return false
 }
 
-export interface ReminderClockOptions {
+interface ReminderClockOptions {
   readonly store: DotStore
   /** Hand one message to dot; a rejection keeps the reminders due. */
   readonly deliver: (text: string) => Promise<void>

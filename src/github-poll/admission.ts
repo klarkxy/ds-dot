@@ -7,7 +7,7 @@ import { normalizeGithubRepo } from '../settings.ts'
 import { redactGithubTokens } from './gh-cli.ts'
 import { GITHUB_SUMMARY_MAX, clipText } from './triggers.ts'
 
-export const DEFAULT_IGNORED_BOTS: ReadonlySet<string> = new Set([
+const DEFAULT_IGNORED_BOTS: ReadonlySet<string> = new Set([
   'dependabot[bot]',
   'github-actions[bot]',
   'renovate[bot]',
@@ -73,14 +73,14 @@ export function resolveGithubAdmission(
   return 'ignore'
 }
 
-export interface InlineSpillInput {
+interface InlineSpillInput {
   readonly event: InboxEventInput
   readonly rawBody?: string
   readonly directContext?: string
   readonly homeDir?: string
 }
 
-export interface InlineSpillResult {
+interface InlineSpillResult {
   readonly clippedBody: string
   readonly directContext?: string
   readonly spillRelPath?: string

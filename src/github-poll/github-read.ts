@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { GhCli } from './gh-cli.ts'
 import { CommentSchema, type GhComment } from './triggers.ts'
 
-export const FAILING_CONCLUSIONS = new Set([
+const FAILING_CONCLUSIONS = new Set([
   'failure',
   'timed_out',
   'cancelled',
@@ -12,7 +12,7 @@ export const FAILING_CONCLUSIONS = new Set([
   'error',
 ])
 
-export const CheckRunSchema = z.object({
+const CheckRunSchema = z.object({
   id: z.number().int().optional(),
   name: z.string().min(1),
   status: z.string().optional(),
@@ -21,17 +21,17 @@ export const CheckRunSchema = z.object({
   details_url: z.string().nullable().optional(),
 }).loose()
 
-export const CommitStatusSchema = z.object({
+const CommitStatusSchema = z.object({
   context: z.string().min(1),
   state: z.string(),
   target_url: z.string().nullable().optional(),
   description: z.string().nullable().optional(),
 }).loose()
 
-export type GhCheckRun = z.infer<typeof CheckRunSchema>
-export type GhCommitStatus = z.infer<typeof CommitStatusSchema>
+type GhCheckRun = z.infer<typeof CheckRunSchema>
+type GhCommitStatus = z.infer<typeof CommitStatusSchema>
 
-export interface CheckSnapshot {
+interface CheckSnapshot {
   readonly sha: string
   readonly checkRuns: readonly GhCheckRun[]
   readonly statuses: readonly GhCommitStatus[]

@@ -32,22 +32,22 @@ export interface ListedPreset {
   readonly isDefault?: boolean
 }
 
-export interface PresetVisibilityRegistry {
+interface PresetVisibilityRegistry {
   list: () => Promise<readonly ListedPreset[]>
   remoteExportList?: () => Promise<{ presets: readonly ListedPreset[] }>
   resolve?: (id?: string) => Promise<ListedPreset>
   readonly defaultId?: string
 }
 
-export interface PresetVisibilityContext {
+interface PresetVisibilityContext {
   readonly on?: unknown
 }
 
-export interface PublicDefaultOptions {
+interface PublicDefaultOptions {
   readonly healthyOnly?: boolean
 }
 
-export interface SessionCreateController {
+interface SessionCreateController {
   create(request: Record<string, unknown>): Promise<{ sessionId: string }>
 }
 

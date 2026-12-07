@@ -15,7 +15,7 @@ export interface StopReport {
   readonly idle: boolean
   readonly jobsSettled: boolean | 'unknown'
 }
-export interface RelayEvent { readonly type?: string; readonly data?: unknown }
+interface RelayEvent { readonly type?: string; readonly data?: unknown }
 
 export interface RunSessionHost {
   findSession(sessionId: string): Promise<FoundSession | undefined>
@@ -483,7 +483,7 @@ function countMessages(events: readonly RelayEvent[], accept: (row: Record<strin
 
 const WRITABLE_PRESETS: readonly TaskPermission[] = ['safe-auto', 'workspace-write', 'danger-full-access', 'auto']
 
-export interface BindRunSessionOptions {
+interface BindRunSessionOptions {
   /**
    * Confirm the session is still writable without calling `setWritable`.
    * Used for pinned runs on `supplement` and for legacy runs that only

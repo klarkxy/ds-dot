@@ -35,13 +35,13 @@ export interface BackgroundJobEvent {
   readonly awaited?: boolean
 }
 
-export interface BackgroundJobChunk {
+interface BackgroundJobChunk {
   readonly at?: number
   readonly text?: string
   readonly channel?: string
 }
 
-export interface BackgroundJobsApi {
+interface BackgroundJobsApi {
   list?(caller?: string): readonly BackgroundJobView[]
   kill?(id: string, caller?: string, reason?: string): 'requested' | 'already-finished' | string
   wait?(id: string, timeoutMs: number, caller?: string, signal?: AbortSignal): Promise<BackgroundJobView | undefined>
@@ -62,17 +62,17 @@ export interface BackgroundAgentLike {
   whenIdle?(): Promise<void>
 }
 
-export interface BackgroundSubagentsApi {
+interface BackgroundSubagentsApi {
   waitForTreeWork?(root: BackgroundAgentLike): Promise<boolean>
   drainDescendants?(parents: readonly BackgroundAgentLike[]): Promise<void>
   listDescendants?(rootSessionId: string, signal?: AbortSignal): Promise<readonly unknown[]>
 }
 
-export interface BackgroundAgentsApi {
+interface BackgroundAgentsApi {
   get?(id: string): BackgroundAgentLike | undefined
 }
 
-export interface RunningJobInfo {
+interface RunningJobInfo {
   readonly id: string
   readonly name: string
 }
@@ -184,7 +184,7 @@ export function runningJobs(
 }
 
 /** Race `work` against an optional `AbortSignal` and millisecond timeout. */
-export function until<T>(work: Promise<T>, signal?: AbortSignal, ms?: number): Promise<T | false> {
+function until<T>(work: Promise<T>, signal?: AbortSignal, ms?: number): Promise<T | false> {
   if (signal?.aborted) return Promise.resolve(false)
   return new Promise<T | false>((resolve, reject) => {
     let settled = false
@@ -459,7 +459,7 @@ export function subscribeJobsEvents(
  * `AbortController`s, abandoned 30-min timeouts, and accumulated wait duration
  * (`quietWaitMs` for Watchdog netActiveMs).
  */
-export interface QuietWaitInterval {
+interface QuietWaitInterval {
   readonly start: number
   readonly end: number
 }

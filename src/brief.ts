@@ -18,7 +18,7 @@
 import { sanitizeRemoteDisplay } from './git-worktree.ts'
 import { onDiskPath } from './work.ts'
 
-export interface BriefScenario {
+interface BriefScenario {
   readonly scenarioRef: string
   readonly given?: string
   readonly when: string
@@ -50,7 +50,7 @@ export interface BriefInput {
   readonly userRequest?: string
   readonly deliverableLanguage?: string
 }
-export type BriefPath = { readonly path: string; readonly type: 'file' | 'directory' }
+type BriefPath = { readonly path: string; readonly type: 'file' | 'directory' }
 export type BriefScope = { readonly kind: 'paths'; readonly paths: readonly BriefPath[] } | { readonly kind: 'workspace-exclusive' }
 export interface BriefRun {
   readonly id: string

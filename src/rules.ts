@@ -1,7 +1,7 @@
 /** Code enforces the human's switches; dot applies the agreements and approval principles. */
 import type { PendingKind, RuleConfig } from './contracts.ts'
 
-export type Route =
+type Route =
   | { readonly action: 'skip' }
   | { readonly action: 'deny' }
   | { readonly action: 'dot'; readonly kind: PendingKind }

@@ -92,7 +92,7 @@ export function folderName(path: string | undefined): string | undefined {
   return parts.at(-1) || clean
 }
 
-export function shortSessionId(sessionId: string): string {
+function shortSessionId(sessionId: string): string {
   const clean = sessionId.trim()
   if (clean.startsWith('session-') && clean.length > 16) return `#${clean.slice(8, 14)}`
   return clean.length > 14 ? `#${clean.slice(0, 6)}` : clean
@@ -471,7 +471,7 @@ const DOT_READ_HEAD_RE = /^(RUNNING|IDLE|BLOCKED|ERROR|ARCHIVED)\s+"([\s\S]+?)"(
 const AGENT_HINT_CLAUSE_RE = /;\s*(?:omit\b|pass\b|leave\b|reuse\b|use\b|dot_\w+|only the human\b|tell them\b|ask the human\b)[\s\S]*$/i
 const TOOL_CALL_DUMP_RE = /^([a-z][a-z0-9_]{1,63})\r?\n(\{[\s\S]*)$/
 
-export interface ToolCallSummary {
+interface ToolCallSummary {
   readonly summary?: string
   readonly tone?: 'normal' | 'muted' | 'error'
   readonly sessionId?: string
@@ -800,7 +800,7 @@ export function summarizeToolGroup(items: readonly ToolItem[], locale: CopyLocal
   return clipInline(names.join(' → '), 56)
 }
 
-export interface FormattedToolDetail {
+interface FormattedToolDetail {
   readonly tone: 'normal' | 'muted' | 'error'
   readonly text: string
   readonly session?: SessionBadge

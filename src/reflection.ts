@@ -20,11 +20,10 @@
  * the same bridge-compatibility reason as tools.ts.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { defineTool } from '@deepseek-ai/dsh-tools'
 import { SERVICE_NAME, TOOL, type AgreementEntry, type CognitionEntry, type ReflectionRun } from './contracts.ts'
 import type { DotHost } from './host.ts'
 import type { DotStore } from './store.ts'
-import { gateToolExecution } from './tool-scope.ts'
+import { gateToolExecution, registerDefinedTool, type ToolInput } from './tool-scope.ts'
 import { cognitionWithActive } from './memory.ts'
 import { asRecord, messageOf } from './narrow.ts'
 
@@ -320,7 +319,6 @@ interface ReflectionDotService {
   reflectionSubmit(ops: string, agreementNotes: string | undefined, sessionId: string): Promise<string>
 }
 
-type ToolInput = Record<string, unknown>
 type ToolHost = Context
   & { tools: { register(definition: unknown): () => void } }
   & Record<typeof SERVICE_NAME, ReflectionDotService>
@@ -377,10 +375,7 @@ export function apply(ctx: Context): void {
   // Execution gate only; visibility is restricted on the agent scope in
   // setupFor, so only the three tools registered below may run here.
   gateToolExecution(ctx, [TOOL.searchHistory, TOOL.readHistory, REFLECTION_COGNITION_TOOL, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL])
-  const tool = (definition: ToolInput, readOnly = false) => {
-    const made = (defineTool as unknown as (input: ToolInput) => Record<string, unknown>)(definition)
-    ctx.effect(() => host.tools.register(readOnly ? { ...made, hostEffect: 'read-only' as const } : made))
-  }
+  const tool = (definition: ToolInput, readOnly = false) => registerDefinedTool(ctx, host.tools, definition, readOnly)
 
   // ── dot_search_history (read-only) ─────────────────────────────────────
   tool({

@@ -195,7 +195,6 @@ describe('DotStore & DotService locale persistence and sync', () => {
       host: host as never,
       store,
       homeDir: join(tmpdir(), `dot-locale-sync-${Date.now()}`),
-      notes: { path: 'memory.md', read: async () => '', readCognition: async () => '' },
     })
     try {
       expect(service.locale).toBe('zh')
@@ -232,7 +231,6 @@ describe('DotStore & DotService locale persistence and sync', () => {
         host: h2.host as never,
         store: s2,
         homeDir: join(tmpdir(), `dot-ctx-refreeze-${Date.now()}`),
-        notes: { path: 'memory.md', read: async () => '', readCognition: async () => '' },
         locale: 'zh',
       })
       await svc2.ensureDot()

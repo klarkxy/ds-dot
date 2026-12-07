@@ -10,7 +10,6 @@
  */
 import { isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { defineTool } from '@deepseek-ai/dsh-tools'
 import { checkShownView } from '@klarkxy/dsh-deep-view/core'
 import type { ShownView } from '@klarkxy/dsh-deep-view/contracts'
 import { SHOW_VIEW_DEFERRED_META, SHOW_VIEW_MIXED_SUMMARY, showViewSharesStep, type StepTranscript } from './card-step.ts'
@@ -18,12 +17,13 @@ import { cardPresentation, type DotCardMeta } from './cards.ts'
 import { SERVICE_NAME, TOOL } from './contracts.ts'
 import { personaSection } from './persona.ts'
 import type { SelfSettings } from './self-settings.ts'
-import { DotError, messageOf, type DotService } from './service.ts'
+import { DotError, type DotService } from './service.ts'
 import { DEV_INDEX_TOOLS, installDotDevIndex } from './dev-index-scope.ts'
 import { dotReadRefusal, expandHome, CREDENTIAL_READ_REFUSAL } from './read-guard.ts'
 import { readSearch, READ_SEARCH_TOOLS } from './read-search.ts'
 import { localReadShell, READ_SHELL_TOOL } from './read-shell.ts'
-import { gateToolExecution } from './tool-scope.ts'
+import { boolField as bool, messageOf, numField as num, strField as str } from './narrow.ts'
+import { gateToolExecution, registerDefinedTool, type ToolInput } from './tool-scope.ts'
 import { installDotWeb } from './web-scope.ts'
 import { toolDisplay } from './chat-format.ts'
 
@@ -54,9 +54,6 @@ const HANDOFF_ORDER = 4
 /** The part of an assembly context these sections read: the agent the prompt is built for. */
 interface AssemblyContext { readonly agent?: { readonly session?: { readonly id?: string } } }
 
-/** defineTool's input, kept opaque: its generic inference is too deep for these JSON schemas. */
-type ToolInput = Record<string, unknown>
-
 /**
  * The card-writing part of the root dot service (implemented in service.ts).
  * It registers a valid card and returns the presentation meta to persist.
@@ -75,19 +72,6 @@ const TEXT_OUTPUT = {
   schema: { type: 'string' as const },
   render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }],
 }
-
-const str = (args: unknown, key: string): string | undefined => {
-  const value = (args as Record<string, unknown> | null)?.[key]
-  return typeof value === 'string' ? value : undefined
-}
-
-const num = (args: unknown, key: string): number | undefined => {
-  const value = (args as Record<string, unknown> | null)?.[key]
-  return typeof value === 'number' ? value : undefined
-}
-
-const bool = (args: unknown, key: string): boolean =>
-  (args as Record<string, unknown> | null)?.[key] === true
 
 export const TASK_ACTIONS = ['create', 'revise', 'dispatch', 'check', 'read', 'list', 'supplement', 'finish', 'step', 'closeout', 'pause', 'resume', 'cancel', 'decide', 'reject', 'link', 'unlink', 'merge', 'presets'] as const
 
@@ -169,11 +153,7 @@ export function apply(ctx: Context): void {
   // Empty in dot's very first segment; the host drops empty sections.
   ctx.effect(() => host.systemPrompt.section({ name: 'dsh-dot:handoff', order: HANDOFF_ORDER, interpolate: false, text: context => segmentOf(context)?.opening ?? '' }))
 
-  // Attach hostEffect after defineTool: the standard host drops unknown options.
-  const tool = (definition: ToolInput, readOnly = false) => {
-    const made = (defineTool as unknown as (input: ToolInput) => Record<string, unknown>)(definition)
-    ctx.effect(() => host.tools.register(readOnly ? { ...made, hostEffect: 'read-only' as const } : made))
-  }
+  const tool = (definition: ToolInput, readOnly = false) => registerDefinedTool(ctx, host.tools, definition, readOnly)
 
   for (const name of READ_SEARCH_TOOLS) {
     tool(defineToolInput({

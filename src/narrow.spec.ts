@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asRecord, finiteNum, isRecord, nonNegativeNum, strOrEmpty, messageOf } from './narrow.ts'
+import { asRecord, boolField, finiteNum, isRecord, messageOf, nonNegativeNum, numField, strField, strOrEmpty } from './narrow.ts'
 
 describe('narrow helpers', () => {
   it('identifies plain objects and rejects null, primitives, and arrays', () => {
@@ -36,5 +36,17 @@ describe('narrow helpers', () => {
     expect(messageOf('plain failure')).toBe('plain failure')
     expect(messageOf(null)).toBe('unknown error')
     expect(messageOf({ message: 'ignored' })).toBe('unknown error')
+  })
+
+  it('reads typed scalar fields from unknown tool arg payloads', () => {
+    const args = { name: 'dot', limit: 12, ok: true, bad: 'true' }
+    expect(strField(args, 'name')).toBe('dot')
+    expect(strField(args, 'limit')).toBeUndefined()
+    expect(strField(null, 'name')).toBeUndefined()
+    expect(numField(args, 'limit')).toBe(12)
+    expect(numField(args, 'name')).toBeUndefined()
+    expect(boolField(args, 'ok')).toBe(true)
+    expect(boolField(args, 'bad')).toBe(false)
+    expect(boolField(undefined, 'ok')).toBe(false)
   })
 })

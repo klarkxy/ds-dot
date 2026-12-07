@@ -25,7 +25,7 @@ import type { DotHost } from './host.ts'
 import type { DotStore } from './store.ts'
 import { gateToolExecution, registerDefinedTool, type ToolInput } from './tool-scope.ts'
 import { cognitionWithActive } from './memory.ts'
-import { asRecord, messageOf } from './narrow.ts'
+import { boolField as bool, messageOf, numField as num, strField as str } from './narrow.ts'
 
 /** The internal preset the reflection session runs on. Kept out of the task preset roster. */
 export const REFLECTION_PRESET_ID = 'dot-reflection'
@@ -342,16 +342,6 @@ const SUBMIT_OUTPUT = {
     return [{ type: 'text' as const, text: typeof row.message === 'string' ? row.message : String(row.status ?? 'saved') }]
   },
 }
-
-const str = (args: unknown, key: string): string | undefined => {
-  const value = asRecord(args)?.[key]
-  return typeof value === 'string' ? value : undefined
-}
-const num = (args: unknown, key: string): number | undefined => {
-  const value = asRecord(args)?.[key]
-  return typeof value === 'number' ? value : undefined
-}
-const bool = (args: unknown, key: string): boolean => asRecord(args)?.[key] === true
 
 async function run(work: () => Promise<string> | string): Promise<string> {
   try {

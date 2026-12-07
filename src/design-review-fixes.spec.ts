@@ -773,7 +773,8 @@ describe('8. Localized cardAnswerText, 8-locale parity, and ChatFeed boardRev wa
 describe('9. Board RPC names reach the host transport', () => {
   const source = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8')
   const clientEndpoints = [...source('./client.tsx').matchAll(/\bcall(?:<[^>]*>)?\('([A-Za-z][\w.]*)'/g)].map(match => match[1])
-  const serverEndpoints = [...source('./index.ts').matchAll(/case '([A-Za-z][\w.]*)':/g)].map(match => match[1])
+  const rpcRoutesBlock = source('./index.ts').match(/const rpcRoutes:\s*Record<string,\s*RpcRoute>\s*=\s*\{([\s\S]*?)\n  \}/)?.[1] ?? ''
+  const serverEndpoints = [...rpcRoutesBlock.matchAll(/^    '([A-Za-z][\w.]*)':\s*\{/gm)].map(match => match[1])
 
   it('sends every client call under a name the host RPC transport routes', () => {
     expect(clientEndpoints.length).toBeGreaterThan(10)

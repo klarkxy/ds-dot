@@ -62,7 +62,6 @@ function harness(lookup: 'absent' | 'present' | 'throws' = 'absent') {
   }
   const service = new DotService({
     host: host as never, store, homeDir: home,
-    notes: { path: join(home, 'memory.md'), read: async () => '', readCognition: async () => '' },
     approvalGraceMs: 0,
     timer: { set: () => 1, clear: () => {}, now: () => 1000 },
     now: () => 1000,

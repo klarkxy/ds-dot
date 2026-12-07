@@ -102,7 +102,6 @@
     "@klarkxy/dsh-plugin-kit": "^0.8.1",
     "diff": "^8.0.4",
     "picomatch": "^4.0.7",
-    "typescript": "^5.9.2",
     "zod": "4.6.6"
   },
   "peerDependencies": {
@@ -188,7 +187,6 @@
     "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.5",
     "@deepseek-ai/dsh-storage-json": "0.2.2-rc.5",
     "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.2-rc.5",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "@types/react": "18.3.31",
@@ -213,14 +211,11 @@
     "@deepseek-ai/dsh-sandbox": "0.2.2-rc.5",
     "@deepseek-ai/dsh-workspace": "0.2.2-rc.5",
     "@deepseek-ai/dsh-settings": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-compaction": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-commands": "0.2.2-rc.5",
     "@deepseek-ai/dsh-attachment": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-launch-environment": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-home-paths": "0.2.2-rc.5",
     "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
     "@klarkxy/dsh-safe-auto": "0.5.12",
     "tsdown": "^0.22.14",
+    "typescript": "^5.9.2",
     "vitest": "^3.2.4"
   },
   "pnpm": {

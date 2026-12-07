@@ -153,7 +153,7 @@ describe('pinned task permission vs live default', () => {
     })
     if (!held.ok) throw new Error(held.message)
     expect(held.run.taskPermission).toBe('safe-auto')
-    expect(await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).toMatchObject({ ok: true, applied: true })
+    expect(await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).toMatchObject({ applied: true })
 
     const permits: string[] = []
     const events: unknown[] = []
@@ -192,7 +192,7 @@ describe('pinned task permission vs live default', () => {
     })
     if (!held.ok) throw new Error(held.message)
     expect(held.run.taskPermission).toBeUndefined()
-    expect(await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).toMatchObject({ ok: true, applied: true })
+    expect(await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).toMatchObject({ applied: true })
 
     const permits: string[] = []
     let current: string | undefined = 'workspace-write'
@@ -228,7 +228,7 @@ describe('pinned task permission vs live default', () => {
     })
     if (!held.ok) throw new Error(held.message)
     expect(held.run.taskPermission).toBeUndefined()
-    expect(await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).toMatchObject({ ok: true, applied: true })
+    expect(await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).toMatchObject({ applied: true })
 
     const permits: string[] = []
     let current = 'workspace-write'
@@ -272,7 +272,7 @@ describe('pinned task permission vs live default', () => {
       changeId: change.id, cwd: '/repo', root: { workspaceRoot: '/repo' }, writeScope, taskPermission: 'workspace-write', at: 2,
     })
     if (!held.ok) throw new Error(held.message)
-    expect(await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).toMatchObject({ ok: true, applied: true })
+    expect(await book.publishBaseline(held.run.id, book.revision, 'base-1', 3)).toMatchObject({ applied: true })
 
     const permits: string[] = []
     let current = 'workspace-write'

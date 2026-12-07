@@ -55,7 +55,7 @@ describe('preset visibility', () => {
     expect(publicDefaultId(ROWS.map(row => ({ ...row, isDefault: row.id === 'mine' })), 'mine')).toBe('standard')
     expect(publicDefaultId([{ id: 'ptc' }, { id: 'mine', broken: 'no', isDefault: true }], 'mine')).toBe('ptc')
     expect(publicDefaultId([{ id: 'ptc' }, { id: 'standard' }, { id: 'mine', broken: 'no' }], 'mine')).toBe('standard')
-    // Uninstalled default stays absent from rows and falls back to healthy standard / first healthy preset.
+    // Uninstalled default stays absent from rows and falls back to healthy standard / first healthy public preset.
     expect(publicDefaultId([{ id: 'ptc' }, { id: 'standard' }], 'uninstalled')).toBe('standard')
     expect(publicDefaultId([{ id: 'ptc' }, { id: 'cordis' }], 'uninstalled')).toBe('ptc')
     // healthyOnly refuses to pick a broken preset when no healthy public preset exists.
@@ -115,7 +115,7 @@ describe('preset visibility on a Cordis registry', () => {
     } as never)
     const api = ctx.agentPresets
     expect(api.list === api.list).toBe(false)
-    expect(api[symbols.original]).toBe(raw)
+    expect(Reflect.get(api, symbols.original)).toBe(raw)
     const releasePresets = await Promise.all([
       api.register({ id: 'dot', name: 'Dorothy', plugins: [] }),
       api.register({ id: 'dot-reflection', name: 'Dot reflection', plugins: [] }),
@@ -148,7 +148,7 @@ describe('preset visibility on a Cordis registry', () => {
       selectedDefault: { get: () => undefined },
     } as never)
     const api = ctx.agentPresets
-    const raw = api[symbols.original] as AgentPresetRegistry
+    const raw = Reflect.get(api, symbols.original) as AgentPresetRegistry
     await api.register({ id: 'standard', name: 'Standard', plugins: [] })
     const release = installPresetVisibility(api)
     const replacement = async () => [{ id: 'replaced' }]
@@ -188,7 +188,7 @@ describe('preset visibility on a Cordis registry', () => {
       const listed = await api.list()
       expect(listed.map(row => row.id)).toEqual(['standard', 'ptc'])
       expect(listed[0]?.id).toBe('standard')
-      expect(listed.every(row => row.isDefault !== true)).toBe(true)
+      expect(listed.every(row => (row as ListedPreset).isDefault !== true)).toBe(true)
       expect(api.composedPreset(ctx)).toBe('dot')
       const roster = await api.remoteExportList()
       expect(roster.presets.find(row => row.isDefault)?.id).toBe('ptc')
@@ -285,17 +285,17 @@ describe('scoped preset visibility for dsh-tool-schedule and HOST_SCHEDULE_MUTAT
       h.ctx.plugin({
         name: '@klarkxy/dsh-unrestricted',
         inject: ['agentPresets'],
-        apply(pCtx) { seenByUnrestricted = pCtx.agentPresets.composedPreset(dot.agent.ctx) },
+        apply(pCtx: Context) { seenByUnrestricted = pCtx.agentPresets.composedPreset(dot.agent.ctx) },
       })
       h.ctx.plugin({
         name: '@klarkxy/dsh-dev-index',
         inject: ['agentPresets'],
-        apply(pCtx) { seenByDevIndex = pCtx.agentPresets.composedPreset(refl.agent.ctx) },
+        apply(pCtx: Context) { seenByDevIndex = pCtx.agentPresets.composedPreset(refl.agent.ctx) },
       })
       h.ctx.plugin({
         name: '@klarkxy/dsh-prompt-override',
         inject: ['agentPresets'],
-        apply(pCtx) { seenByPromptOverride = pCtx.agentPresets.composedPreset(dot.agent.ctx) },
+        apply(pCtx: Context) { seenByPromptOverride = pCtx.agentPresets.composedPreset(dot.agent.ctx) },
       })
       await Promise.resolve()
 
@@ -312,8 +312,8 @@ describe('scoped preset visibility for dsh-tool-schedule and HOST_SCHEDULE_MUTAT
         name: 'schedule_create',
         description: 'create schedule',
         parameters: { type: 'object', properties: {} },
-        output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
-        async execute(_args, exec) {
+        output: { schema: { type: 'string' }, render: (_a: unknown, v: unknown) => [{ type: 'text', text: String(v) }] },
+        async execute(_args: unknown, exec: { agent?: { ctx: Context } }) {
           await Promise.resolve()
           concurrentReflection = h.ctx.agentPresets.composedPreset(refl.agent.ctx)
           return exec.agent?.ctx.get('agentPresets')?.composedPreset(exec.agent.ctx) ?? 'none'
@@ -352,7 +352,7 @@ describe('scoped preset visibility for dsh-tool-schedule and HOST_SCHEDULE_MUTAT
       h.ctx.plugin({
         name: '@deepseek-ai/dsh-tool-schedule',
         inject: ['agentPresets'],
-        apply(pCtx) { schedulePresets = pCtx.agentPresets },
+        apply(pCtx: Context) { schedulePresets = pCtx.agentPresets },
       })
       await Promise.resolve()
       expect(schedulePresets?.composedPreset(dot.agent.ctx)).toBe('ptc')
@@ -388,8 +388,8 @@ describe('scoped preset visibility for dsh-tool-schedule and HOST_SCHEDULE_MUTAT
         name: 'schedule_create',
         description: 'create',
         parameters: { type: 'object', properties: {} },
-        output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
-        execute: (_a, exec) => uninstalled.ctx.agentPresets.composedPreset((exec.agent as { ctx: never }).ctx) ?? 'none',
+        output: { schema: { type: 'string' }, render: (_a: unknown, v: unknown) => [{ type: 'text', text: String(v) }] },
+        execute: (_a: unknown, exec: { agent?: { ctx: Context } }) => uninstalled.ctx.agentPresets.composedPreset((exec.agent as { ctx: never }).ctx) ?? 'none',
       } as never)
       const res = await uninstalled.ctx.tools.execute({
         agent: dot1.agent as never,
@@ -425,8 +425,8 @@ describe('scoped preset visibility for dsh-tool-schedule and HOST_SCHEDULE_MUTAT
         name: 'schedule_edit',
         description: 'edit',
         parameters: { type: 'object', properties: {} },
-        output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
-        execute: (_a, exec) => broken.ctx.agentPresets.composedPreset((exec.agent as { ctx: never }).ctx) ?? 'none',
+        output: { schema: { type: 'string' }, render: (_a: unknown, v: unknown) => [{ type: 'text', text: String(v) }] },
+        execute: (_a: unknown, exec: { agent?: { ctx: Context } }) => broken.ctx.agentPresets.composedPreset((exec.agent as { ctx: never }).ctx) ?? 'none',
       } as never)
       const res = await broken.ctx.tools.execute({
         agent: dot2.agent as never,
@@ -461,8 +461,8 @@ describe('scoped preset visibility for dsh-tool-schedule and HOST_SCHEDULE_MUTAT
           name: 'schedule_create',
           description: 'create',
           parameters: { type: 'object', properties: {} },
-          output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
-          execute: (_a, exec) => brokenPreferStandard.ctx.agentPresets.composedPreset((exec.agent as { ctx: never }).ctx) ?? 'none',
+          output: { schema: { type: 'string' }, render: (_a: unknown, v: unknown) => [{ type: 'text', text: String(v) }] },
+          execute: (_a: unknown, exec: { agent?: { ctx: Context } }) => brokenPreferStandard.ctx.agentPresets.composedPreset((exec.agent as { ctx: never }).ctx) ?? 'none',
         } as never)
         const res = await brokenPreferStandard.ctx.tools.execute({
           agent: dot3.agent as never,
@@ -508,13 +508,13 @@ describe('scoped preset visibility for dsh-tool-schedule and HOST_SCHEDULE_MUTAT
       h.ctx.plugin({
         name: '@deepseek-ai/dsh-tool-schedule',
         inject: ['tools', 'agentPresets'],
-        apply(sCtx) {
+        apply(sCtx: Context) {
           sCtx.tools.register({
             name: 'schedule_create',
             description: 'save host schedule',
             parameters: { type: 'object', properties: { target: { type: 'string' }, cwd: { type: 'string' } } },
-            output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
-            execute(args, exec) {
+            output: { schema: { type: 'string' }, render: (_a: unknown, v: unknown) => [{ type: 'text', text: String(v) }] },
+            execute(args: unknown, exec: { agent?: { ctx: Context } }) {
               const input = args as { target: 'new' | 'new_once'; cwd: string }
               const preset = sCtx.agentPresets.composedPreset((exec.agent as { ctx: never }).ctx)
               const id = `sch-${savedSchedules.length + 1}`

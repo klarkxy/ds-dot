@@ -2,7 +2,7 @@
  * A live agent that is still running must stay occupied when the last state
  * read fails. That failure is not the same as never finding the agent.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { bindRunSession, finishWork, launchReservedRun } from './execution.ts'
 import { bindHost } from './host.ts'
 import { WorkBook } from './work.ts'
@@ -28,31 +28,40 @@ async function active() {
 
 describe('an archive label does not prove a live agent stopped', () => {
   it('keeps the known live busy agent occupied if the last state read fails', async () => {
-    const { book, run } = await active()
-    const agent = { status: 'idle' as 'idle' | 'running', session: { id: run.requestedSessionId }, cancel() {}, whenIdle: () => new Promise<void>(() => undefined) }
-    const host = bindHost(name => {
-      if (name === 'agents') return { get: () => agent }
-      if (name === 'workspaceRegistry') return { archivedSessionIds: [run.requestedSessionId] }
-      if (name === 'jobs') return { list: () => [] }
-      if (name === 'sessionQuery') return { readSession: async () => ({ events: [] }) }
-      if (name === 'sessionController') return {
-        cancel: async () => ({ accepted: true }),
-        state: async () => { agent.status = 'running'; throw new Error('latest state unavailable') },
-      }
-      return undefined
-    })
-    const report = await host.stopActivity!(run.requestedSessionId)
-    expect(agent.status).toBe('running')
-    expect(report.idle).toBe(false)
-    agent.status = 'idle'
-    const result = await finishWork(book, bindRunSession({
-      ...host,
-      async findSession() { return { cwd: 'H:\\audit-project', preset: 'standard' } },
-    }), run.id, 'completed', 3)
-    expect(result.ok).toBe(false)
-    expect(book.run(run.id)?.phase).toBe('settling')
-    expect(book.occupying().map(item => item.id)).toEqual([run.id])
-  }, 10_000)
+    vi.useFakeTimers()
+    try {
+      const { book, run } = await active()
+      const agent = { status: 'idle' as 'idle' | 'running', session: { id: run.requestedSessionId }, cancel() {}, whenIdle: () => new Promise<void>(() => undefined) }
+      const host = bindHost(name => {
+        if (name === 'agents') return { get: () => agent }
+        if (name === 'workspaceRegistry') return { archivedSessionIds: [run.requestedSessionId] }
+        if (name === 'jobs') return { list: () => [] }
+        if (name === 'sessionQuery') return { readSession: async () => ({ events: [] }) }
+        if (name === 'sessionController') return {
+          cancel: async () => ({ accepted: true }),
+          state: async () => { agent.status = 'running'; throw new Error('latest state unavailable') },
+        }
+        return undefined
+      })
+      const reportPromise = host.stopActivity!(run.requestedSessionId)
+      await vi.advanceTimersByTimeAsync(2_000)
+      const report = await reportPromise
+      expect(agent.status).toBe('running')
+      expect(report.idle).toBe(false)
+      agent.status = 'idle'
+      const resultPromise = finishWork(book, bindRunSession({
+        ...host,
+        async findSession() { return { cwd: 'H:\\audit-project', preset: 'standard' } },
+      }), run.id, 'completed', 3)
+      await vi.advanceTimersByTimeAsync(2_000)
+      const result = await resultPromise
+      expect(result.ok).toBe(false)
+      expect(book.run(run.id)?.phase).toBe('settling')
+      expect(book.occupying().map(item => item.id)).toEqual([run.id])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('does not equate a synchronous whenIdle error with an absent agent', async () => {
     const id = 'session-running'

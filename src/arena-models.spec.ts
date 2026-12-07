@@ -80,9 +80,15 @@ describe('aggregate Arena ranking', () => {
 
   it('shrinks low-vote evidence toward neutral', () => {
     const lowVotes = rankArenaModels(models, { tags: 'coding' }, document)
-    const highVotesDocument = structuredClone(document)
-    highVotesDocument.models[0]!.evidence[0]!.votes = 0
-    const zeroVotes = rankArenaModels(models, { tags: 'coding' }, highVotesDocument)
+    const zeroVotesDocument: ArenaDocument = {
+      ...document,
+      models: document.models.map((model, mi) =>
+        mi === 0
+          ? { ...model, evidence: model.evidence.map((row, ei) => ei === 0 ? { ...row, votes: 0 } : row) }
+          : model,
+      ),
+    }
+    const zeroVotes = rankArenaModels(models, { tags: 'coding' }, zeroVotesDocument)
     expect(zeroVotes[0]!.evidence.find(row => row.source.category === 'coding')!.adjusted).toBe(50)
     expect(lowVotes[0]!.evidence.find(row => row.source.category === 'coding')!.adjusted).toBeGreaterThan(90)
   })

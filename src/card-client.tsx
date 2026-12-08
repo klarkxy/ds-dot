@@ -186,12 +186,11 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     const expired = rpcExpired || presentationExpired
     useEffect(() => {
       let cancelled = false
-      const needsDetail = Boolean(valid?.interactive && id)
-      setLoadingDetail(needsDetail)
+      setLoadingDetail(Boolean(valid?.interactive && id))
       setPending(false); setRpcExpired(false); setDetailFailed(false); setAnswerStatus(undefined); setFailed(false); setAnswer(null)
       setApprovalDetail(undefined); setDetailMissing(false)
       setNotifyPending(false); setRetryFailed(false)
-      if (!needsDetail || !id) return
+      if (!valid?.interactive || !id) return
       // Restore card state from persisted record via card.detail.
       void call('card.detail', { viewId: id }).then(record => {
         if (cancelled) return

@@ -263,15 +263,11 @@ describe('unified capabilities & MCP panel', () => {
     await act(async () => root.unmount())
   })
 
-  it('backs off steady-state polling to 30s, keeps 5s while connecting, and pauses when hidden', async () => {
+  it('backs off capabilities polling to 30s and pauses both pollers while the tab is hidden', async () => {
     vi.useFakeTimers()
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
-    let mcpState: 'connected' | 'connecting' = 'connected'
     const capabilities = vi.fn(async () => capabilitiesView())
-    const mcpList = vi.fn(async (): Promise<DotMcpListView> => ({
-      ...mcpListView(),
-      servers: [{ name: 'deepwiki', url: 'https://mcp.deepwiki.com/mcp', enabled: true, auth: 'none', status: { state: mcpState, toolCount: 1 } }],
-    }))
+    const mcpList = vi.fn(async () => mcpListView())
     const api = apiStub({ capabilities, mcpList })
     const root = createRoot(document.getElementById('root')!)
 
@@ -279,32 +275,26 @@ describe('unified capabilities & MCP panel', () => {
     expect(capabilities).toHaveBeenCalledTimes(1)
     expect(mcpList).toHaveBeenCalledTimes(1)
 
-    // Steady-state connected: no 5s poll storm at 10s, refreshes at 30s.
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
-    expect(capabilities).toHaveBeenCalledTimes(1)
-    expect(mcpList).toHaveBeenCalledTimes(1)
-
-    mcpState = 'connecting'
-    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
-    expect(capabilities).toHaveBeenCalledTimes(2)
-    expect(mcpList).toHaveBeenCalledTimes(2)
-
-    // Connecting state stays on 5s cadence for MCP while capabilities stays at 30s.
+    // At 5s, mcpList refreshes while capabilities stays idle until 30s.
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
-    expect(mcpList).toHaveBeenCalledTimes(3)
-    expect(capabilities).toHaveBeenCalledTimes(2)
+    expect(mcpList).toHaveBeenCalledTimes(2)
+    expect(capabilities).toHaveBeenCalledTimes(1)
 
-    // Hidden tab pauses timers; becoming visible polls immediately.
+    await act(async () => { await vi.advanceTimersByTimeAsync(25_000) })
+    expect(capabilities).toHaveBeenCalledTimes(2)
+    const mcpBeforeHide = mcpList.mock.calls.length
+
+    // Hidden tab pauses both timers; becoming visible refreshes immediately.
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
     await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
-    expect(mcpList).toHaveBeenCalledTimes(3)
+    expect(mcpList).toHaveBeenCalledTimes(mcpBeforeHide)
     expect(capabilities).toHaveBeenCalledTimes(2)
 
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
     await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
     await act(async () => { await Promise.resolve() })
-    expect(mcpList).toHaveBeenCalledTimes(4)
+    expect(mcpList).toHaveBeenCalledTimes(mcpBeforeHide + 1)
     expect(capabilities).toHaveBeenCalledTimes(3)
 
     await act(async () => root.unmount())

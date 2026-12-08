@@ -15,8 +15,8 @@ import { PaneSkeleton } from './settings-panel.tsx'
 import { t, type CopyLocale, type TextKey } from './ui-copy.ts'
 
 const GRANT_MODES: readonly [CapabilityGrant, CapabilityGrant, CapabilityGrant] = ['off', 'ask', 'auto']
-const ACTIVE_POLL_MS = 5_000
-const IDLE_POLL_MS = 30_000
+const MCP_POLL_MS = 5_000
+const CAPABILITIES_POLL_MS = 30_000
 
 function isPageHidden(): boolean {
   return typeof document !== 'undefined' && document.visibilityState === 'hidden'
@@ -126,25 +126,22 @@ function usePolledView<T>(
   enabled: boolean,
   fetchView: (signal: AbortSignal) => Promise<T>,
   dep: SettingsApi,
-  intervalOf: (view: T | undefined) => number,
+  intervalMs: number,
 ): PolledViewState<T> {
   const [state, setState] = useState<{ readonly view: T | undefined; readonly error: string }>({ view: undefined, error: '' })
   const [round, setRound] = useState(0)
   const lastTextRef = useRef('')
   const fetchRef = useRef(fetchView)
   fetchRef.current = fetchView
-  const intervalOfRef = useRef(intervalOf)
-  intervalOfRef.current = intervalOf
   useEffect(() => {
     if (!enabled) return
     const life = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     let inFlight = false
-    let latest: T | undefined
     const schedule = () => {
       if (life.signal.aborted || isPageHidden() || inFlight) return
       if (timer !== undefined) clearTimeout(timer)
-      timer = setTimeout(() => { timer = undefined; void load() }, intervalOfRef.current(latest))
+      timer = setTimeout(() => { timer = undefined; void load() }, intervalMs)
     }
     const load = () => {
       if (life.signal.aborted || inFlight) return
@@ -153,7 +150,6 @@ function usePolledView<T>(
       return fetchRef.current(life.signal).then(
         next => {
           if (life.signal.aborted) return
-          latest = next
           const text = JSON.stringify(next)
           if (text !== lastTextRef.current) {
             lastTextRef.current = text
@@ -184,7 +180,7 @@ function usePolledView<T>(
       if (timer !== undefined) clearTimeout(timer)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [enabled, dep, round])
+  }, [enabled, dep, intervalMs, round])
   const refresh = useCallback(() => setRound(value => value + 1), [])
   return { ...state, refresh }
 }
@@ -194,7 +190,7 @@ function useCapabilityCatalog(api: SettingsApi): PolledViewState<CapabilityCatal
     api.capabilities !== undefined,
     signal => api.capabilities!(signal),
     api,
-    () => IDLE_POLL_MS,
+    CAPABILITIES_POLL_MS,
   )
 }
 
@@ -203,7 +199,7 @@ function useMcpList(api: SettingsApi): PolledViewState<DotMcpListView> {
     api.mcpList !== undefined,
     signal => api.mcpList!(signal),
     api,
-    view => view?.servers.some(server => server.enabled && (server.status === undefined || server.status.state === 'connecting' || server.status.state === 'reconnecting')) ? ACTIVE_POLL_MS : IDLE_POLL_MS,
+    MCP_POLL_MS,
   )
 }
 

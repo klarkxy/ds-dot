@@ -7,6 +7,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, type BigIntStats } fr
 import path from 'node:path'
 import { subjectKey, subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
 import { totalUsage } from './context.ts'
+import { workStatus } from './work-stage.ts'
 import type { DotContextUsage, TaskPermission } from './contracts.ts'
 import { z } from 'zod'
 
@@ -1019,16 +1020,19 @@ export class WorkBook {
     const verification = history.at(-1)
     const review = runs.find(run => run.kind === 'review' && !TERMINAL.has(run.phase))
     const open = runs.filter(run => !TERMINAL.has(run.phase))
-    const verdictBlocks = verification?.inputRef === change.currentInputRef && (verification.verdict === 'rework' || verification.verdict === 'unverified')
-    const closeoutCurrent = !!change.closeout && verification?.id === change.closeout.verificationId && !verdictBlocks
+    const verdictBlock = verification?.inputRef === change.currentInputRef && (verification.verdict === 'rework' || verification.verdict === 'unverified')
+      ? verification.verdict
+      : undefined
+    const closeoutCurrent = !!change.closeout && verification?.id === change.closeout.verificationId && verdictBlock === undefined
     const done = closeoutCurrent && open.length === 0
-    const status = change.control === 'cancelled' ? 'cancelled' as const
-      : verdictBlocks ? verification!.verdict === 'unverified' ? 'unverified' as const : 'rework' as const
-      : done ? 'done' as const
-      : review ? 'review' as const
-      : runs.some(run => run.phase === 'settling') ? 'settling' as const
-      : open.length ? 'running' as const
-      : 'waiting' as const
+    const status = workStatus({
+      cancelled: change.control === 'cancelled',
+      ...(verdictBlock ? { verdictBlock } : {}),
+      closedOut: done,
+      reviewOpen: review !== undefined,
+      settling: runs.some(run => run.phase === 'settling'),
+      openRuns: open.length > 0,
+    })
     const material = this.inputs.get(change.currentInputRef)
     const oversight = change.oversight
     const awaitsHumanDecision = oversight?.requested && oversight.inputRef === change.currentInputRef
@@ -1071,7 +1075,7 @@ export class WorkBook {
       closeout: closeoutCurrent ? change.closeout : undefined,
       ...(change.isolation ? { isolation: change.isolation } : {}),
       oversight: change.oversight,
-      humanAction: !change.closeout && !verdictBlocks && !awaitsHumanDecision && verification?.verdict === 'accept' && verification.subjectKey
+      humanAction: !change.closeout && verdictBlock === undefined && !awaitsHumanDecision && verification?.verdict === 'accept' && verification.subjectKey
         && verification.inputRef === change.currentInputRef && verification.inputRevision === change.currentRevision ? {
         action: 'accept' as const,
         expectedInputRef: change.currentInputRef,

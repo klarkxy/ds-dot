@@ -5,7 +5,8 @@
  */
 import type { DotContextUsage, WorkRunRetryStatus } from './contracts.ts'
 import type { TextKey } from './ui-copy.ts'
-export type WorkStatus = 'cancelled' | 'rework' | 'unverified' | 'done' | 'review' | 'settling' | 'running' | 'waiting'
+import { workLaneForFacts, type WorkLane, type WorkStatus } from './work-stage.ts'
+export type { WorkStatus } from './work-stage.ts'
 
 export interface WorkScopeView {
   readonly kind: 'paths' | 'workspace-exclusive'
@@ -265,14 +266,23 @@ export function workFailure(error: { readonly code?: string; readonly message?: 
   return 'unknown'
 }
 
+export function workLane(item: WorkBoardItem, pending: readonly PendingGlance[]): WorkLane {
+  const look = lookRequest(item, pending)
+  return workLaneForFacts({
+    status: item.status,
+    awaitsAccept: acceptPayload(item) !== undefined,
+    awaitsLook: typeof look === 'object' && look !== null,
+  })
+}
+
 export function groupWork(items: readonly WorkBoardItem[], pending: readonly PendingGlance[] = []): { readonly needsHuman: readonly WorkBoardItem[]; readonly active: readonly WorkBoardItem[]; readonly done: readonly WorkBoardItem[] } {
   const needsHuman: WorkBoardItem[] = []
   const active: WorkBoardItem[] = []
   const done: WorkBoardItem[] = []
   for (const item of items) {
-    const look = lookRequest(item, pending)
-    if (item.status === 'done' || item.status === 'cancelled') done.push(item)
-    else if (acceptPayload(item) || (typeof look === 'object' && look !== null)) needsHuman.push(item)
+    const lane = workLane(item, pending)
+    if (lane === 'ended') done.push(item)
+    else if (lane === 'person') needsHuman.push(item)
     else active.push(item)
   }
   return { needsHuman, active, done }

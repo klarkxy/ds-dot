@@ -103,10 +103,11 @@ export class InboxLedger {
 
   /**
    * The row a submit would write — merged into the pending row when one
-   * matches — without storing it. Read-only, so a caller can do dependent
-   * bookkeeping before the event exists and a retry still redoes both.
+   * matches and is not already in flight — without storing it. Read-only, so
+   * a caller can do dependent bookkeeping before the event exists and a retry
+   * still redoes both.
    */
-  peek(input: InboxEventInput, now: number): InboxSubmit {
+  peek(input: InboxEventInput, now: number, options?: { readonly inFlight?: (id: string) => boolean }): InboxSubmit {
     const rows = this.load()
     for (const row of rows.values()) {
       if (row.source === input.source && row.sourceId === input.sourceId && row.deliveryIds.includes(input.deliveryId)) {
@@ -121,7 +122,8 @@ export class InboxLedger {
       && subjectKey(row.subject) === subjectKey(input.subject)
       && (row.headRepo ?? '') === (input.headRepo ?? '')
       && (row.headRef ?? '') === (input.headRef ?? '')
-      && (row.quiet === true) === (input.quiet === true))
+      && (row.quiet === true) === (input.quiet === true)
+      && options?.inFlight?.(row.id) !== true)
     if (pending) {
       const record: InboxRecord = {
         ...pending,
@@ -158,11 +160,11 @@ export class InboxLedger {
   /**
    * Store one event. A seen delivery id is a no-op; a pending record on the
    * same source, source id and subject takes the latest fields and the event's
-   * delivery id instead of a new row. Callers serialize, so the
-   * read-modify-write cannot race.
+   * delivery id instead of a new row unless that record is already in flight.
+   * Callers serialize, so the read-modify-write cannot race.
    */
-  async submit(input: InboxEventInput, now: number): Promise<InboxSubmit> {
-    const classified = this.peek(input, now)
+  async submit(input: InboxEventInput, now: number, options?: { readonly inFlight?: (id: string) => boolean }): Promise<InboxSubmit> {
+    const classified = this.peek(input, now, options)
     if (!classified.record) return classified
     const rows = this.load()
     await this.table.put(classified.record.id, classified.record)

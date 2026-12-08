@@ -38,6 +38,7 @@ import { CHAT_FILE_RECEIPT_LIMIT, CHAT_FILE_RECEIPT_TTL_MS, checkChatFileData, c
 import { approvalDisplay, parseNotice } from './chat-format.ts'
 import { cardText } from './cards.ts'
 import { NoticeBatcher, formatNotices, formatNoticeDisplay, realTimer, type Notice, type Timer } from './batcher.ts'
+import { NoticeReadLedger, readBatches, readOutcome, type NoticeBatch, type NoticeBatchRef } from './notice-reads.ts'
 import { ZERO_USAGE, addUsage, combineUsage, netSegmentUsage, totalUsage, usageFromEvents } from './context.ts'
 import { parseEvidenceRef, PRESET_ID, TOOL, type AttentionView, type BoardView, type DotContextSections, type DotContextUsage, type DotContextView, type FactoryResetPreview, type FactoryResetResult, type InboxEventInput, type InboxRecord, type InboxSubmitResult, type KeepaliveInfo, type KnowledgeView, type ModelChoice, type PendingKind, type PendingQuestionItem, type Proposal, type ProposalView, type RecipeBody, type RecipeProposalPatch, type RecipeProposalView, type RecipeRecord, type ReflectionRun, type RolloverReason, type RuleConfig, type TaskPermission, type TrajectoryView } from './contracts.ts'
 import { SUMMARY_INSTRUCTION, SUMMARY_MAX_TOKENS, buildHandoff, type Handoff } from './handoff.ts'
@@ -233,6 +234,8 @@ export class DotService {
   readonly pending: PendingHub
   readonly selfSettings: SelfSettings
   private readonly batcher: NoticeBatcher
+  private readonly noticeReads = new NoticeReadLedger()
+  private readonly noticeReadScans = new Set<string>()
   private readonly idleChecker: IdleChecker
   private readonly reminders: ReminderClock
   private readonly inbox: InboxLedger
@@ -920,15 +923,17 @@ export class DotService {
         agreementNotes ? agreementNotesBlock(agreementNotes) : '',
         notices.length > 0 ? this.formatQueuedNotices(notices) : '',
       ].filter(Boolean).join('\n\n')
+      const batch = notices.length ? this.makeNoticeBatch(dot, 'say', notices) : undefined
+      if (batch) this.noticeReads.register(batch)
       try {
-        await this.host.say(dot, message, carried || undefined, cardReply?.answer, pictures.length > 0 ? pictures : undefined, notices.length ? formatNoticeDisplay(notices) : undefined, documents)
+        await this.host.say(dot, message, carried || undefined, cardReply?.answer, pictures.length > 0 ? pictures : undefined, notices.length ? formatNoticeDisplay(notices) : undefined, documents, batch ? { id: batch.id, refs: batch.refs } : undefined)
       } catch (error) {
+        if (batch) this.noticeReads.delete(batch.id)
         this.batcher.requeueCarried(this.liveNotices(notices))
         throw error
       }
       if (settingsUpdate) await this.acknowledgeSettingsUpdate(settingsUpdate)
       for (const id of fileIds) this.fileReceipts.delete(id)
-      await this.ackInboxWakes(notices).catch(error => this.options.log?.(`dsh-dot: inbox event was not marked delivered: ${messageOf(error)}`))
       this.recoverInbox()
       // Delivery already succeeded: a bookkeeping failure must never requeue
       // carried notices or invite the human to send the same answer twice.
@@ -1469,6 +1474,7 @@ export class DotService {
     return this.serial(async () => {
       if (!this.isDot(sessionId) || !this.store.segment || this.host.isRunning(sessionId)) return
       const events = await this.host.readEvents(sessionId)
+      await this.settleNoticeReads(sessionId, events)
       const latest = transcriptRows(events).filter(row => row.role === 'dot').at(-1)
       if (latest) await this.store.noteConversation(latest.at, true)
       const requested = this.requestedSegment
@@ -1486,7 +1492,7 @@ export class DotService {
         return
       }
       this.cancelKeepalive()
-      await this.rollover(sessionId, reason)
+      await this.rollover(sessionId, reason, events)
       this.requestedSegment = undefined
     }).catch(error => { this.options.log?.(`dsh-dot: segment check failed: ${messageOf(error)}`) })
   }
@@ -1733,6 +1739,8 @@ export class DotService {
       this.fileReceipts.clear()
       this.diffPriors.clear()
       this.lifecycle.clearAll(this.now())
+      this.noticeReads.clear()
+      this.noticeReadScans.clear()
       this.batcher.take()
       // A reset starts a new Dorothy conversation with factory settings; a
       // pre-reset values block must not surface there as if it were current.
@@ -2197,8 +2205,11 @@ export class DotService {
     }
     this.backfillManagedRetryHealth()
     if (this.canIdleCheck()) this.idleChecker.run()
-    this.recoverDecisionWakes()
-    this.recoverInbox()
+    await this.serial(async () => {
+      if (this.store.dotSessionId) await this.recoverNoticeReads(this.store.dotSessionId).catch(error => this.options.log?.(`dsh-dot: notice read recovery failed: ${messageOf(error)}`))
+      this.recoverDecisionWakes()
+      this.recoverInbox()
+    })
     this.armIdleCheck()
     // Runs that terminalized before this start still have their sessions'
     // events around, so one capture pass backfills their cost up front.
@@ -4140,7 +4151,8 @@ export class DotService {
       return 'duplicate'
     }
     const done = await this.serial(async () => {
-      const preview = this.inbox.peek(input, this.now())
+      const inFlight = (id: string) => this.noticeReads.carriesInbox(id)
+      const preview = this.inbox.peek(input, this.now(), { inFlight })
       if (!preview.record) return preview
       // Link and closure updates land BEFORE the inbox record: a failing table
       // throws here, so a webhook retry finds no stored record and redoes them.
@@ -4167,7 +4179,7 @@ export class DotService {
           })
         }
       }
-      return this.inbox.submit(input, this.now())
+      return this.inbox.submit(input, this.now(), { inFlight })
     })
     // queueInboxNotice itself skips a record that already has a queued notice.
     if (done.record) this.queueInboxNotice(done.record)
@@ -4246,6 +4258,8 @@ export class DotService {
     this.lifecycle.dispose()
     this.ensureDotFailure = undefined
     this.selfDeployAbort.abort()
+    this.noticeReads.clear()
+    this.noticeReadScans.clear()
     this.batcher.dispose()
     this.idleChecker.cancel()
     this.cancelFakeRunningTimer()
@@ -4283,12 +4297,14 @@ export class DotService {
       ].filter(Boolean).join('\n\n')
       const reminder = parseNotice(text)
       const display = formatNoticeDisplay(notices)
-      try { await this.host.relay(dot, dot, message, undefined, undefined, { ...reminder, entries: [...reminder.entries, ...display.entries] }) } catch (error) {
+      const batch = notices.length ? this.makeNoticeBatch(dot, 'remind', notices) : undefined
+      if (batch) this.noticeReads.register(batch)
+      try { await this.host.relay(dot, dot, message, undefined, undefined, { ...reminder, entries: [...reminder.entries, ...display.entries] }, batch ? { id: batch.id, refs: batch.refs } : undefined) } catch (error) {
+        if (batch) this.noticeReads.delete(batch.id)
         this.batcher.requeueCarried(this.liveNotices(notices))
         throw error
       }
       if (settingsUpdate) await this.acknowledgeSettingsUpdate(settingsUpdate)
-      await this.ackInboxWakes(notices).catch(error => this.options.log?.(`dsh-dot: inbox event was not marked delivered: ${messageOf(error)}`))
       this.recoverInbox()
     })
   }
@@ -4308,15 +4324,16 @@ export class DotService {
       this.activeTurnOrigin = turnOrigin
       const settingsUpdate = this.settingsUpdateForDelivery(dot)
       const message = [settingsUpdate?.block ?? '', this.formatQueuedNotices(live)].filter(Boolean).join('\n\n')
+      const batch = this.makeNoticeBatch(dot, 'relay', live)
+      if (batch) this.noticeReads.register(batch)
       try {
-        await this.host.relay(dot, live[0]!.sessionId, message, undefined, undefined, formatNoticeDisplay(live))
+        await this.host.relay(dot, live[0]!.sessionId, message, undefined, undefined, formatNoticeDisplay(live), batch ? { id: batch.id, refs: batch.refs } : undefined)
       } catch (error) {
+        if (batch) this.noticeReads.delete(batch.id)
         this.activeTurnOrigin = undefined
         throw error
       }
       if (settingsUpdate) await this.acknowledgeSettingsUpdate(settingsUpdate)
-      await this.ackDecisionWakes(live).catch(error => this.options.log?.(`dsh-dot: decision wake was not marked: ${messageOf(error)}`))
-      await this.ackInboxWakes(live).catch(error => this.options.log?.(`dsh-dot: inbox event was not marked delivered: ${messageOf(error)}`))
       // Inbox records skipped by the per-batch cap get queued for the next flush.
       this.recoverInbox()
       this.emit({ event: DOT_TRACE.noticeDelivered, message: `Delivered ${live.length} notice(s).`, sessionId: dot, data: { count: live.length, kinds: live.map(item => item.kind).join(',') } })
@@ -6095,10 +6112,128 @@ export class DotService {
     return `user ${allow ? 'accepted' : 'rejected'} ${binding.changeId}`
   }
 
+  private makeNoticeBatch(dotSessionId: string, kind: NoticeBatch['kind'], notices: readonly Notice[]): NoticeBatch | undefined {
+    const refs: NoticeBatchRef[] = []
+    const seen = new Set<string>()
+    for (const notice of notices) {
+      if (!notice.wakeKey) continue
+      if (notice.kind === 'inbox') {
+        const key = `inbox\0${notice.wakeKey}`
+        const count = this.inbox.get(notice.wakeKey)?.count
+        if (!seen.has(key)) {
+          seen.add(key)
+          refs.push({ kind: 'inbox', id: notice.wakeKey, ...(count !== undefined ? { count } : {}) })
+        }
+        continue
+      }
+      const parts = notice.wakeKey.split('\0')
+      if (parts.length === 4 && parts.every(part => part.length > 0)) {
+        const key = `decision\0${notice.wakeKey}`
+        if (!seen.has(key)) { seen.add(key); refs.push({ kind: 'decision', key: notice.wakeKey }) }
+      }
+    }
+    if (notices.length === 0) return undefined
+    return { id: `notice-batch-${randomUUID()}`, dotSessionId, notices: [...notices], refs, kind, at: this.now() }
+  }
+
+  /** Ack durable refs proven read. Inbox rows that merged newer events while the batch was in flight stay pending and are returned for requeueing. */
+  private async ackNoticeRefs(refs: readonly NoticeBatchRef[]): Promise<readonly InboxRecord[]> {
+    const inboxIds: string[] = []
+    const merged: InboxRecord[] = []
+    for (const ref of refs) {
+      if (ref.kind !== 'inbox') continue
+      const current = this.inbox.get(ref.id)
+      if (current?.status === 'pending' && ref.count !== undefined && current.count !== ref.count) {
+        merged.push(current)
+        continue
+      }
+      inboxIds.push(ref.id)
+    }
+    if (inboxIds.length > 0) await this.inbox.markDelivered(inboxIds, this.now())
+    for (const ref of refs) {
+      if (ref.kind !== 'decision') continue
+      const [changeId, verificationId, subjectKey, atText] = ref.key.split('\0')
+      const at = Number(atText)
+      if (!changeId || !verificationId || !subjectKey || !Number.isFinite(at)) continue
+      await this.store.work.markDecisionNotified(changeId, { verificationId, subjectKey, at }, this.now())
+    }
+    return merged
+  }
+
+  /** Quiet inbox rows stay quiet when a read check holds their notice again. */
+  private holdNotice(notice: Notice): void {
+    const quiet = notice.kind === 'inbox' && notice.wakeKey !== undefined && this.inbox.get(notice.wakeKey)?.quiet === true
+    this.batcher.hold(notice, quiet ? { quiet: true } : undefined)
+  }
+
+  /** Settle batches whose turn ended in this segment before any rollover decision. */
+  private async settleNoticeReads(sessionId: string, events: readonly RawEvent[]): Promise<void> {
+    for (const batch of this.noticeReads.forSession(sessionId)) {
+      const outcome = readOutcome(events, batch.id, batch.at)
+      if (outcome === 'pending') continue
+      this.noticeReads.delete(batch.id)
+      if (outcome === 'read') {
+        this.noticeReads.clearAttempts(batch.notices)
+        const merged = await this.ackNoticeRefs(batch.refs).catch(error => {
+          this.options.log?.(`dsh-dot: read notice was not marked delivered: ${messageOf(error)}`)
+          return [] as readonly InboxRecord[]
+        })
+        for (const record of merged) this.queueInboxNotice(record)
+      } else if (outcome === 'unread-wake') {
+        const immediate: Notice[] = []
+        const backoff: Notice[] = []
+        const held: Notice[] = []
+        for (const notice of this.liveNotices(batch.notices)) {
+          const attempt = this.noticeReads.fail(notice)
+          if (attempt === 1) immediate.push(notice)
+          else if (attempt === 2) backoff.push(notice)
+          else held.push(notice)
+        }
+        this.batcher.requeueUnread(immediate)
+        this.batcher.requeueBackoff(backoff)
+        for (const notice of held) this.holdNotice(notice)
+      } else {
+        for (const notice of this.liveNotices(batch.notices)) this.holdNotice(notice)
+      }
+    }
+  }
+
+  /** A segment is closed only after accounting; an unproven batch must not leak into the next segment. */
+  private requeuePendingNoticeReads(sessionId: string): void {
+    for (const batch of this.noticeReads.forSession(sessionId)) {
+      this.noticeReads.delete(batch.id)
+      this.batcher.requeueUnread(this.liveNotices(batch.notices))
+    }
+  }
+
+  /** Restart recovery: durable refs in batches proven read are acknowledged instead of re-queued. */
+  private async recoverNoticeReads(sessionId: string): Promise<void> {
+    if (this.noticeReadScans.has(sessionId)) return
+    const events = await this.host.readEvents(sessionId)
+    this.noticeReadScans.add(sessionId)
+    for (const batch of readBatches(events)) {
+      if (readOutcome(events, batch.id) !== 'read') continue
+      const merged = await this.ackNoticeRefs(batch.refs).catch(error => {
+        this.options.log?.(`dsh-dot: recovered read notice was not marked delivered: ${messageOf(error)}`)
+        return [] as readonly InboxRecord[]
+      })
+      for (const record of merged) this.queueInboxNotice(record)
+      const inboxIds = new Set(batch.refs.filter(ref => ref.kind === 'inbox').map(ref => ref.id))
+      const decisionKeys = new Set(batch.refs.filter(ref => ref.kind === 'decision').map(ref => ref.key))
+      this.batcher.dropWhere(notice => notice.wakeKey !== undefined && ((notice.kind === 'inbox' && inboxIds.has(notice.wakeKey)) || decisionKeys.has(notice.wakeKey)))
+    }
+  }
+
   /** A version-matched user decision wakes dot once. It does not call decide, accept, or reject, and it does not open a session. */
   private openedDot(sessionId: string): string {
     this.backfillManagedRetryHealth()
-    this.recoverDecisionWakes()
+    void this.serial(async () => {
+      if (this.closing || this.resetting || !this.isDot(sessionId)) return
+      try { await this.recoverNoticeReads(sessionId) } catch (error) { this.options.log?.(`dsh-dot: notice read recovery failed: ${messageOf(error)}`) }
+      if (this.closing || this.resetting || !this.isDot(sessionId)) return
+      this.recoverDecisionWakes()
+      this.recoverInbox()
+    }).catch(error => this.options.log?.(`dsh-dot: notice read recovery failed: ${messageOf(error)}`))
     if (this.store.selfUpgrade) {
       void this.resolveSelfUpgrade().catch(error => this.options.log?.(`dsh-dot: self-upgrade marker check failed: ${messageOf(error)}`))
     }
@@ -6136,24 +6271,15 @@ export class DotService {
     })
   }
 
-  private async ackDecisionWakes(items: readonly Notice[]): Promise<void> {
-    for (const item of items) {
-      if (!item.wakeKey) continue
-      const [changeId, verificationId, subjectKey, atText] = item.wakeKey.split('\0')
-      const at = Number(atText)
-      if (!changeId || !verificationId || !subjectKey || !Number.isFinite(at)) continue
-      await this.store.work.markDecisionNotified(changeId, { verificationId, subjectKey, at }, this.now())
-    }
-  }
-
   /** Pending inbox rows re-queue one notice each after a restart, like undelivered wakes do. */
   private recoverInbox(): void {
     for (const record of this.inbox.list()) {
-      if (record.status === 'pending') this.queueInboxNotice(record)
+      if (record.status === 'pending' && !this.noticeReads.carriesInbox(record.id)) this.queueInboxNotice(record)
     }
   }
 
   private queueInboxNotice(record: InboxRecord): void {
+    if (record.status !== 'pending' || this.noticeReads.carriesInbox(record.id)) return
     const matches = (item: Notice) => item.kind === 'inbox' && item.wakeKey === record.id
     if (this.batcher.some(matches)) return
     const sessionId = this.store.dotSessionId ?? ''
@@ -6168,12 +6294,6 @@ export class DotService {
     }
     if (record.quiet === true) this.batcher.hold(item, { quiet: true })
     else this.notify(item)
-  }
-
-  /** Inbox rows the delivered batch carried become delivered; a failed relay leaves them pending. */
-  private async ackInboxWakes(items: readonly Notice[]): Promise<void> {
-    const ids = items.filter(item => item.kind === 'inbox' && item.wakeKey !== undefined).map(item => item.wakeKey!)
-    if (ids.length > 0) await this.inbox.markDelivered(ids, this.now())
   }
 
   /** Continue one reserved run. Omitting access does not choose a different run, and it does not lower that run's scope. */
@@ -6687,13 +6807,14 @@ export class DotService {
    * Move dot's conversation into a fresh session that opens with a handoff.
    * @returns the session dot is in afterwards: the old one when the move could not be made.
    */
-  private async rollover(from: string, reason: RolloverReason): Promise<string> {
+  private async rollover(from: string, reason: RolloverReason, knownEvents?: readonly RawEvent[]): Promise<string> {
     const requestedFocus = reason === 'dot-requested' ? this.requestedSegment?.focus : undefined
     const live = reason !== 'lost'
-    let events: Awaited<ReturnType<DotHost['readEvents']>> = []
-    try { events = await this.host.readEvents(from) } catch (error) {
+    let events: Awaited<ReturnType<DotHost['readEvents']>> = knownEvents ? [...knownEvents] : []
+    if (!knownEvents) try { events = await this.host.readEvents(from) } catch (error) {
       this.options.log?.(`dsh-dot: reading the log of ${from} failed: ${messageOf(error)}`)
     }
+    await this.settleNoticeReads(from, events)
     const fromContext = live ? await this.host.dotContext(from).catch(() => undefined) : undefined
     let summaryUsage: DotContextUsage | undefined
     const handoff = await this.handoffFrom(from, live, events, fromContext?.contextWindow, usage => {
@@ -6701,6 +6822,7 @@ export class DotService {
     })
     // A turn that started while the note was being written keeps the segment; the next check moves it.
     if (live && this.host.isRunning(from)) return from
+    this.requeuePendingNoticeReads(from)
     let sessionId: string
     try {
       sessionId = await this.host.createDot(this.options.homeDir, PRESET_ID)

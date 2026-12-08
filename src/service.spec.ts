@@ -5435,7 +5435,7 @@ describe('DotService attention projection', () => {
     await h.service.dispose()
   })
 
-  it('does not build the board or schedule run usage', async () => {
+  it('does not build the board, schedule run usage, or view cancelled changes', async () => {
     const h = setup()
     const state = await variedAttentionState(h)
     const boardSpy = vi.spyOn(h.store, 'board')
@@ -5445,7 +5445,7 @@ describe('DotService attention projection', () => {
     h.service.attention()
     expect(boardSpy).not.toHaveBeenCalled()
     expect(usageSpy).not.toHaveBeenCalled()
-    expect(workViewSpy.mock.calls.map(([changeId]) => changeId).sort()).toEqual([state.acceptChange.id, state.lookChange.id].sort())
+    expect(workViewSpy.mock.calls.map(([changeId]) => changeId).sort()).toEqual([state.acceptChange.id, state.lookChange.id, state.doneChange.id].sort())
     boardSpy.mockRestore()
     workViewSpy.mockRestore()
     usageSpy.mockRestore()

@@ -944,20 +944,10 @@ export class DotStore {
 
   /** Work rows that can still enter the board's needs-human set. */
   attentionWork() {
-    const open = new Set(this.work.occupying().map(run => run.changeId))
     return this.work.listChanges()
-      .filter(change => !this.workChangeTerminal(change, open))
+      .filter(change => change.control !== 'cancelled')
       .map(change => this.workViewWithLinks(change.id))
-      .filter((row): row is NonNullable<typeof row> => row !== undefined)
-  }
-
-  private workChangeTerminal(change: ChangeRecord, open: ReadonlySet<string>): boolean {
-    if (change.control === 'cancelled') return true
-    if (!change.closeout) return false
-    const verification = this.work.latestVerification(change.id)
-    const verdictBlocks = verification?.inputRef === change.currentInputRef && (verification.verdict === 'rework' || verification.verdict === 'unverified')
-    const closeoutCurrent = !!change.closeout && verification?.id === change.closeout.verificationId && !verdictBlocks
-    return closeoutCurrent && !open.has(change.id)
+      .filter((row): row is NonNullable<typeof row> => row !== undefined && row.status !== 'done')
   }
 
   linksFor(changeId: string): readonly TaskLink[] {

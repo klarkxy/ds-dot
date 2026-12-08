@@ -96,6 +96,16 @@ export class NoticeBatcher {
     this.schedule(0)
   }
 
+  /** Retry a second failed read after a minute without delaying immediate retries queued with it. */
+  requeueBackoff(batch: readonly Notice[]): void {
+    if (this.disposed || !batch.length) return
+    this.options.onEnqueue?.()
+    const dueAt = this.timer.now() + 60_000
+    this.items.unshift(...batch.map(notice => ({ notice, wake: true, dueAt })))
+    this.armGrace()
+    this.schedule(Math.max(0, dueAt - this.timer.now()))
+  }
+
   /** Requeue notices already taken for an explicit human/reminder delivery that failed. */
   requeueCarried(batch: readonly Notice[]): void {
     if (this.disposed || !batch.length) return

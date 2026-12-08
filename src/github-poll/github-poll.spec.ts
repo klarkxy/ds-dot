@@ -83,12 +83,25 @@ function makeFakeHost(home: string) {
   const completeNoticeTurn = (target: string) => {
     noticeTurn += 1
     const rows = sessionEvents.get(target) ?? []
+    const lastEnd = rows.map((row, index) => row.type === 'turn/end' ? index : -1).reduce((a, b) => Math.max(a, b), -1)
+    let messageIndex = -1
+    for (let i = rows.length - 1; i > lastEnd; i--) {
+      const data = rows[i]!.data as { dshDot?: unknown } | undefined
+      if (rows[i]!.type === 'user/message' && data?.dshDot !== undefined) { messageIndex = i; break }
+    }
     const at = Math.max(0, ...rows.map(row => row.time))
+    const open = [
+      { type: 'turn/start', seq: 0, time: at + 1, data: { turn: noticeTurn } },
+      { type: 'step/start', seq: 0, time: at + 2, data: { turn: noticeTurn } },
+      { type: 'system/message', seq: 0, time: at + 3, data: { turn: noticeTurn, step: 1 } },
+    ]
+    if (messageIndex >= 0) rows.splice(messageIndex, 0, ...open)
+    else rows.push(...open)
     rows.push(
-      { type: 'turn/start', seq: rows.length + 1, time: at + 1, data: { turn: noticeTurn } },
-      { type: 'step/start', seq: rows.length + 2, time: at + 2, data: { turn: noticeTurn } },
-      { type: 'turn/end', seq: rows.length + 3, time: at + 3, data: { turn: noticeTurn, reason: { kind: 'completed' } } },
+      { type: 'step/end', seq: 0, time: at + 4, data: { turn: noticeTurn, step: 1 } },
+      { type: 'turn/end', seq: 0, time: at + 5, data: { turn: noticeTurn, reason: { kind: 'completed' } } },
     )
+    rows.forEach((row, index) => { row.seq = index + 1; row.time = index + 1 })
     sessionEvents.set(target, rows)
   }
   const host = {

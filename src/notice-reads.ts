@@ -10,7 +10,7 @@ import type { RawEvent } from './chat.ts'
 import { asRecord as rec } from './narrow.ts'
 
 export type NoticeBatchRef =
-  | { readonly kind: 'inbox'; readonly id: string }
+  | { readonly kind: 'inbox'; readonly id: string; readonly count?: number }
   | { readonly kind: 'decision'; readonly key: string }
 
 export interface NoticeBatch {
@@ -32,7 +32,7 @@ function batchOf(event: RawEvent): { readonly id: string; readonly refs: readonl
   const refs: NoticeBatchRef[] = []
   for (const value of batch.refs as unknown[]) {
     const row = rec(value)
-    if (row?.kind === 'inbox' && typeof row.id === 'string') refs.push({ kind: 'inbox', id: row.id })
+    if (row?.kind === 'inbox' && typeof row.id === 'string') refs.push({ kind: 'inbox', id: row.id, ...(typeof row.count === 'number' ? { count: row.count } : {}) })
     else if (row?.kind === 'decision' && typeof row.key === 'string') refs.push({ kind: 'decision', key: row.key })
   }
   return { id: batch.id as string, refs }
@@ -41,12 +41,6 @@ function batchOf(event: RawEvent): { readonly id: string; readonly refs: readonl
 function turnOf(event: RawEvent): number | undefined {
   const turn = rec(event.data)?.turn
   return typeof turn === 'number' ? turn : undefined
-}
-
-function endReasonKind(event: RawEvent): string | undefined {
-  if (event.type !== 'turn/end') return undefined
-  const kind = rec(rec(event.data)?.reason)?.kind
-  return typeof kind === 'string' ? kind : undefined
 }
 
 /**
@@ -117,14 +111,12 @@ function folded(events: readonly RawEvent[]): ReturnType<typeof foldConsumedWork
 export function readOutcome(events: readonly RawEvent[], batchId: string, at = Number.NEGATIVE_INFINITY): NoticeReadOutcome {
   const index = events.findIndex(event => batchOf(event)?.id === batchId)
   if (index < 0) {
-    // Without the message there is no position to compare against. Only a
-    // turn ending after this batch was registered can have overtaken it; an
-    // older turn must not make a stale idle callback re-send a live followup.
-    const later = events.filter(event => (event.time ?? Number.POSITIVE_INFINITY) >= at)
-    const laterEnd = later.find(event => event.type === 'turn/end')
-    if (laterEnd) return endReasonKind(laterEnd) === 'aborted' ? 'unread-hold' : 'unread-wake'
-    if (folded(later).droppedUnrun) return 'unread-wake'
-    return 'pending'
+    // A turn stopped or failed before its first step returns its claim to the
+    // host queue, and a host-cancelled but still queued followup can be absent
+    // from the log and run later on its own. Only proof that the host dropped
+    // it unrun makes us deliver a replacement; any turn/end by itself does not.
+    const later = events.filter(event => (event.time ?? Number.NEGATIVE_INFINITY) >= at)
+    return folded(later).droppedUnrun ? 'unread-wake' : 'pending'
   }
   const result = folded(consumingTurnSlice(events, index))
   const reason = result.end?.data.reason

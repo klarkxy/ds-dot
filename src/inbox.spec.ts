@@ -66,10 +66,12 @@ function harness(domain: DotDomainHandle, home: string) {
         turn += 1
         const rows = events.get(target) ?? []
         rows.push(
-          { type: 'user/message', seq: rows.length + 1, time: rows.length + 1, data: { content: [{ type: 'text', text }], source: { kind: 'agent-message', dshDot: { batch } } } },
-          { type: 'turn/start', seq: rows.length + 2, time: rows.length + 2, data: { turn } },
-          { type: 'step/start', seq: rows.length + 3, time: rows.length + 3, data: { turn } },
-          { type: 'turn/end', seq: rows.length + 4, time: rows.length + 4, data: { turn, reason: { kind: 'completed' } } },
+          { type: 'turn/start', seq: rows.length + 1, time: rows.length + 1, data: { turn } },
+          { type: 'step/start', seq: rows.length + 2, time: rows.length + 2, data: { turn } },
+          { type: 'system/message', seq: rows.length + 3, time: rows.length + 3, data: { turn, step: 1 } },
+          { type: 'user/message', seq: rows.length + 4, time: rows.length + 4, data: { turn, step: 1, content: [{ type: 'text', text }], source: { kind: 'agent-message', dshDot: { batch } } } },
+          { type: 'step/end', seq: rows.length + 5, time: rows.length + 5, data: { turn, step: 1 } },
+          { type: 'turn/end', seq: rows.length + 6, time: rows.length + 6, data: { turn, reason: { kind: 'completed' } } },
         )
         events.set(target, rows)
       }

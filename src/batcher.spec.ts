@@ -47,6 +47,21 @@ describe('idle notice queue', () => {
     await b.drain()
     expect(batches[0]).toHaveLength(26)
   })
+  it('backs off second-read retries per entry without delaying immediate retries', async () => {
+    const c = clock(), batches: string[][] = []
+    const b = new NoticeBatcher(async items => { batches.push(items.map(item => item.sessionId)) }, { timer: c.timer, isIdle: () => true })
+    b.requeueBackoff([n('backoff')])
+    b.requeueUnread([n('immediate')])
+    await b.drain()
+    expect(batches).toEqual([['immediate']])
+    c.advance(59_999)
+    await b.drain()
+    expect(batches).toEqual([['immediate']])
+    c.advance(1)
+    await b.drain()
+    expect(batches).toEqual([['immediate'], ['backoff']])
+  })
+
   it('requeues failed delivery ahead of new items with a 60 second retry', async () => {
     const c = clock(), batches: string[][] = []
     let fail = true

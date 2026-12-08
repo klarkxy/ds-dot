@@ -1,83 +1,113 @@
+/**
+ * Read accounting fixtures follow the host's real order: a turn opens, claims
+ * its inbox input, opens a step, writes the step system message and only then
+ * the user message carrying the batch metadata.
+ */
 import { describe, expect, it } from 'vitest'
 import type { RawEvent } from './chat.ts'
 import { NoticeReadLedger, readBatches, readOutcome, type NoticeBatchRef } from './notice-reads.ts'
 
-const refs: readonly NoticeBatchRef[] = [{ kind: 'inbox', id: 'inbox-1' }]
-const batchMessage = (id = 'batch-1'): RawEvent => ({
-  type: 'user/message', seq: 1, time: 1,
-  data: { content: [{ type: 'text', text: 'notice' }], source: { kind: 'agent-message', dshDot: { batch: { id, refs } } } },
-})
-const steppedTurn = (kind: string, startSeq = 2): RawEvent[] => [
-  { type: 'turn/start', seq: startSeq, time: startSeq, data: { turn: 1 } },
-  { type: 'step/start', seq: startSeq + 1, time: startSeq + 1, data: { turn: 1 } },
-  { type: 'turn/end', seq: startSeq + 2, time: startSeq + 2, data: { turn: 1, reason: { kind } } },
-]
-const claimedTurn = (kind: string): RawEvent[] => [
-  { type: 'turn/start', seq: 2, time: 2, data: { turn: 1 } },
-  { type: 'agent/inbox/spliced', seq: 3, time: 3, data: { removedCount: 1, inserted: [] } },
-  { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind } } },
-]
+const refs: readonly NoticeBatchRef[] = [{ kind: 'inbox', id: 'inbox-1', count: 1 }]
+
+function event(type: string, seq: number, data: unknown): RawEvent {
+  return { type, seq, time: seq, data } as RawEvent
+}
+
+function renumber(events: RawEvent[]): RawEvent[] {
+  return events.map((row, index) => ({ ...row, seq: index + 1, time: index + 1 }))
+}
+
+function batchMessage(id: string, turn: number, seq: number): RawEvent {
+  return event('user/message', seq, {
+    turn, step: 1,
+    content: [{ type: 'text', text: 'notice' }],
+    source: { kind: 'agent-message', dshDot: { batch: { id, refs } } },
+  })
+}
+
+function consumingTurn(id: string, kind: string, turn = 1): RawEvent[] {
+  return renumber([
+    event('turn/start', 1, { turn }),
+    event('agent/inbox/spliced', 2, { removedCount: 1, inserted: [] }),
+    event('step/start', 3, { turn, step: 1 }),
+    event('system/message', 4, { turn, step: 1 }),
+    batchMessage(id, turn, 5),
+    event('step/end', 6, { turn, step: 1 }),
+    event('turn/end', 7, { turn, reason: { kind } }),
+  ])
+}
 
 describe('notice read outcomes', () => {
-  it.each(['completed', 'max-tokens', 'blocked'])('reads a batch after a %s turn', kind => {
-    const events = [batchMessage(), ...steppedTurn(kind)]
-    expect(readOutcome(events, 'batch-1')).toBe('read')
+  it.each(['completed', 'max-tokens', 'blocked'])('reads a single-step batch after a %s turn', kind => {
+    expect(readOutcome(consumingTurn('batch-1', kind), 'batch-1')).toBe('read')
   })
 
   it('reads a batch spanning a turn with tool steps', () => {
-    const events = [
-      batchMessage(),
-      { type: 'turn/start', seq: 2, time: 2, data: { turn: 1 } },
-      { type: 'step/start', seq: 3, time: 3, data: { turn: 1 } },
-      { type: 'tool/call', seq: 4, time: 4, data: { toolCallId: 'call-1' } },
-      { type: 'tool/result', seq: 5, time: 5, data: { message: { toolCallId: 'call-1', content: 'ok' } } },
-      { type: 'turn/end', seq: 6, time: 6, data: { turn: 1, reason: { kind: 'completed' } } },
-    ]
+    const events = renumber([
+      event('turn/start', 1, { turn: 1 }),
+      event('agent/inbox/spliced', 2, { removedCount: 1, inserted: [] }),
+      event('step/start', 3, { turn: 1, step: 1 }),
+      event('system/message', 4, { turn: 1, step: 1 }),
+      batchMessage('batch-1', 1, 5),
+      event('tool/call', 6, { toolCallId: 'call-1' }),
+      event('tool/result', 7, { message: { toolCallId: 'call-1', content: 'ok' } }),
+      event('step/end', 8, { turn: 1, step: 1 }),
+      event('turn/end', 9, { turn: 1, reason: { kind: 'completed' } }),
+    ])
     expect(readOutcome(events, 'batch-1')).toBe('read')
   })
 
-  it.each(['error', 'interrupted'])('requires a wake after an %s turn', kind => {
-    expect(readOutcome([batchMessage(), ...steppedTurn(kind)], 'batch-1')).toBe('unread-wake')
+  it.each(['error', 'interrupted'])('requires a wake after an %s consuming turn', kind => {
+    expect(readOutcome(consumingTurn('batch-1', kind), 'batch-1')).toBe('unread-wake')
   })
 
-  it('requires a wake when a claimed turn errors before its first step', () => {
-    expect(readOutcome([batchMessage(), ...claimedTurn('error')], 'batch-1')).toBe('unread-wake')
-  })
-
-  it('holds without a wake after an aborted turn', () => {
-    expect(readOutcome([batchMessage(), ...steppedTurn('aborted')], 'batch-1')).toBe('unread-hold')
-    expect(readOutcome([batchMessage(), ...claimedTurn('aborted')], 'batch-1')).toBe('unread-hold')
+  it('holds without a wake after an aborted consuming turn', () => {
+    expect(readOutcome(consumingTurn('batch-1', 'aborted'), 'batch-1')).toBe('unread-hold')
   })
 
   it('stays pending while the consuming turn has not closed', () => {
-    expect(readOutcome([batchMessage(), { type: 'turn/start', seq: 2, time: 2, data: { turn: 1 } }], 'batch-1')).toBe('pending')
-    expect(readOutcome([batchMessage()], 'batch-1')).toBe('pending')
+    const events = consumingTurn('batch-1', 'completed').filter(row => row.type !== 'turn/end')
+    expect(readOutcome(events, 'batch-1')).toBe('pending')
   })
 
-  it('wakes when accepted work is dropped unrun', () => {
-    const events = [
-      batchMessage(),
-      { type: 'agent/inbox/spliced', seq: 2, time: 2, data: { removedCount: 1, inserted: [], outcome: 'canceled' } },
-    ]
+  it('classifies consecutive batches by their own turns: error then completed', () => {
+    const events = [...consumingTurn('batch-error', 'error', 1), ...consumingTurn('batch-done', 'completed', 2)]
+    expect(readOutcome(events, 'batch-error')).toBe('unread-wake')
+    expect(readOutcome(events, 'batch-done')).toBe('read')
+  })
+
+  it('classifies consecutive batches by their own turns: completed then error', () => {
+    const events = [...consumingTurn('batch-done', 'completed', 1), ...consumingTurn('batch-error', 'error', 2)]
+    expect(readOutcome(events, 'batch-done')).toBe('read')
+    expect(readOutcome(events, 'batch-error')).toBe('unread-wake')
+  })
+
+  it('keeps an absent batch pending when a later turn aborts or completes', () => {
+    expect(readOutcome(consumingTurn('other', 'aborted'), 'batch-1')).toBe('pending')
+    expect(readOutcome(consumingTurn('other', 'completed'), 'batch-1')).toBe('pending')
+  })
+
+  it('wakes an absent batch only when the host dropped accepted work unrun', () => {
+    const events = renumber([
+      event('turn/start', 1, { turn: 1 }),
+      event('agent/inbox/spliced', 2, { removedCount: 1, inserted: [], outcome: 'canceled' }),
+      event('turn/end', 3, { turn: 1, reason: { kind: 'aborted' } }),
+    ])
     expect(readOutcome(events, 'batch-1')).toBe('unread-wake')
   })
 
-  it('wakes when the batch message is absent but a later turn ended', () => {
-    expect(readOutcome(steppedTurn('completed'), 'batch-1')).toBe('unread-wake')
+  it('reads a batch whose message appears in a later completed turn', () => {
+    const events = [...consumingTurn('other', 'aborted', 1), ...consumingTurn('batch-1', 'completed', 2)]
+    expect(readOutcome(events, 'batch-1')).toBe('read')
   })
 
-  it('stays pending when only a turn from before batch registration has ended', () => {
-    const events = [
-      { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
-      { type: 'step/start', seq: 2, time: 2, data: { turn: 1 } },
-      { type: 'turn/end', seq: 3, time: 3, data: { turn: 1, reason: { kind: 'completed' } } },
-    ]
+  it('ignores pre-registration events while checking an absent batch for dropped work', () => {
+    const events = renumber([
+      event('turn/start', 1, { turn: 1 }),
+      event('agent/inbox/spliced', 2, { removedCount: 1, inserted: [], outcome: 'canceled' }),
+      event('turn/end', 3, { turn: 1, reason: { kind: 'aborted' } }),
+    ])
     expect(readOutcome(events, 'batch-1', 1000)).toBe('pending')
-    expect(readOutcome([...events, { type: 'turn/end', seq: 4, time: 1000, data: { turn: 2, reason: { kind: 'completed' } } }], 'batch-1', 1000)).toBe('unread-wake')
-  })
-
-  it('stays pending when the batch message is absent and nothing has closed', () => {
-    expect(readOutcome([], 'batch-1')).toBe('pending')
   })
 
   it('reads a single-step turn in real DSH event order (turn/start -> step/start -> user/message -> turn/end)', () => {
@@ -118,13 +148,15 @@ describe('notice read outcomes', () => {
   })
 
   it('extracts batch refs from user and relay messages once', () => {
-    const events = [batchMessage(), batchMessage(), {
-      type: 'user/message', seq: 3, time: 3,
-      data: { source: { kind: 'user', dshDot: { batch: { id: 'batch-2', refs: [{ kind: 'decision', key: 'c\u0000v\u0000s\u00001' }] } } } },
-    }]
-    expect(readBatches(events)).toEqual([
+    const secondRefs = [{ kind: 'decision' as const, key: 'c\u0000v\u0000s\u00001' }]
+    const first = consumingTurn('batch-1', 'completed', 1)
+    const second = consumingTurn('batch-1', 'completed', 2)
+    const third = consumingTurn('batch-2', 'completed', 3)
+    const batch2 = third.find(row => row.type === 'user/message')!
+    ;(batch2.data as { source: { dshDot: { batch: { refs: unknown } } } }).source.dshDot.batch.refs = secondRefs
+    expect(readBatches([...first, ...second, ...third])).toEqual([
       { id: 'batch-1', refs },
-      { id: 'batch-2', refs: [{ kind: 'decision', key: 'c\u0000v\u0000s\u00001' }] },
+      { id: 'batch-2', refs: secondRefs },
     ])
   })
 })
@@ -138,5 +170,15 @@ describe('NoticeReadLedger', () => {
     ledger.delete('batch-1')
     expect(ledger.forSession('dot')).toEqual([])
     expect(ledger.carriesInbox('inbox-1')).toBe(false)
+  })
+
+  it('clears batches and retry attempts together', () => {
+    const ledger = new NoticeReadLedger()
+    const notice = { sessionId: 'dot', kind: 'inbox' as const, wakeKey: 'inbox-1', text: 'inbox', at: 1 }
+    ledger.register({ id: 'batch-1', dotSessionId: 'dot', kind: 'relay', refs, notices: [notice], at: 1 })
+    expect(ledger.fail(notice)).toBe(1)
+    ledger.clear()
+    expect(ledger.forSession('dot')).toEqual([])
+    expect(ledger.fail(notice)).toBe(1)
   })
 })

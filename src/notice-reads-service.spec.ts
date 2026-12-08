@@ -50,9 +50,24 @@ function harness(domain: DotDomainHandle, home: string, events: Map<string, RawE
   const message = (target: string, text: string, source: Record<string, unknown>) => append(target, 'user/message', { content: [{ type: 'text', text }], source })
   const closeTurn = (target: string, kind: string) => {
     turn += 1
-    append(target, 'turn/start', { turn })
-    append(target, 'step/start', { turn })
-    append(target, 'turn/end', { turn, reason: { kind } })
+    const rows = events.get(target) ?? []
+    const lastEnd = rows.map((row, index) => row.type === 'turn/end' ? index : -1).reduce((a, b) => Math.max(a, b), -1)
+    let messageIndex = -1
+    for (let i = rows.length - 1; i > lastEnd; i--) {
+      if (rows[i]!.type === 'user/message') { messageIndex = i; break }
+    }
+    const open: RawEvent[] = [
+      { type: 'turn/start', seq: 0, time: 0, data: { turn } } as RawEvent,
+      { type: 'step/start', seq: 0, time: 0, data: { turn, step: 1 } } as RawEvent,
+      { type: 'system/message', seq: 0, time: 0, data: { turn, step: 1 } } as RawEvent,
+    ]
+    if (messageIndex >= 0) rows.splice(messageIndex, 0, ...open)
+    else rows.push(...open)
+    rows.push(
+      { type: 'step/end', seq: 0, time: 0, data: { turn, step: 1 } } as RawEvent,
+      { type: 'turn/end', seq: 0, time: 0, data: { turn, reason: { kind } } } as RawEvent,
+    )
+    events.set(target, rows.map((row, index) => ({ ...row, seq: index + 1, time: index + 1 })))
   }
   const host = {
     isRunning: () => false,
@@ -260,6 +275,64 @@ describe('notice read accounting in DotService', () => {
       await h.service.flushNotices()
       expect(h.relayed).toHaveLength(3)
       expect(h.inbox.list()[0]!.status).toBe('pending')
+    } finally { rmSync(home, { recursive: true, force: true }) }
+  })
+
+
+  it('leaves an inbox row pending when it merged newer events while its batch was in flight', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-read-merge-race-'))
+    const domain = memoryDomain()
+    const events = new Map<string, RawEvent[]>()
+    const h = harness(domain, home, events)
+    try {
+      await h.store.setSettings({ ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0 })
+      await h.service.ensureDot()
+      await h.service.submitInbox(inboxEvent({ deliveryId: 'd-1', title: 'First' }))
+      await h.service.flushNotices()
+      expect(h.relayed).toHaveLength(1)
+      expect(h.relayed[0]!.batch?.refs).toEqual([{ kind: 'inbox', id: h.inbox.list()[0]!.id, count: 1 }])
+
+      expect(await h.service.submitInbox(inboxEvent({ deliveryId: 'd-2', title: 'Merged latest' }))).toBe('merged')
+      expect(h.inbox.list()[0]!.count).toBe(2)
+      h.closeTurn('dot-1', 'completed')
+      await h.service.onDotIdle('dot-1')
+      expect(h.inbox.list()[0]!.status).toBe('pending')
+
+      await h.service.flushNotices()
+      expect(h.relayed).toHaveLength(2)
+      expect(h.relayed[1]!.text).toContain('×2')
+      expect(h.relayed[1]!.text).toContain('"Merged latest"')
+      h.closeTurn('dot-1', 'completed')
+      await h.service.onDotIdle('dot-1')
+      expect(h.inbox.list()[0]!.status).toBe('delivered')
+    } finally { rmSync(home, { recursive: true, force: true }) }
+  })
+
+  it('restart recovery classifies two batches by their own consecutive turns', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-read-two-turn-recovery-'))
+    const domain = memoryDomain()
+    const events = new Map<string, RawEvent[]>()
+    const first = harness(domain, home, events)
+    try {
+      await first.store.setSettings({ ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0 })
+      await first.service.ensureDot()
+      await first.service.submitInbox(inboxEvent({ deliveryId: 'd-error', subject: 'acme/widgets#error', title: 'Error batch' }))
+      await first.service.flushNotices()
+      first.closeTurn('dot-1', 'error')
+      await first.service.submitInbox(inboxEvent({ deliveryId: 'd-done', subject: 'acme/widgets#done', title: 'Done batch' }))
+      await first.service.flushNotices()
+      first.closeTurn('dot-1', 'completed')
+      expect(first.inbox.list().map(row => row.status)).toEqual(['pending', 'pending'])
+
+      const second = harness(domain, home, events)
+      await second.service.reconcile()
+      const rows = second.inbox.list()
+      expect(rows.find(row => row.subject === 'acme/widgets#error')?.status).toBe('pending')
+      expect(rows.find(row => row.subject === 'acme/widgets#done')?.status).toBe('delivered')
+      await second.service.flushNotices()
+      expect(second.relayed).toHaveLength(1)
+      expect(second.relayed[0]!.text).toContain('acme/widgets#error')
+      expect(second.relayed[0]!.text).not.toContain('acme/widgets#done')
     } finally { rmSync(home, { recursive: true, force: true }) }
   })
 

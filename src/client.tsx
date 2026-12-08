@@ -17,7 +17,7 @@ import { attentionValue, createAttentionWatcher, DESKTOP_NOTIFY_KEY, type Attent
 import { contextCss } from './context-panel.tsx'
 import { personaCss } from './persona-panel.tsx'
 import { trajectoryCss } from './trajectory-panel.tsx'
-import { PLUGIN_NAME, RPC_CHANNEL, type AttentionView, type BoardView, type RecipeBoardRow, type CapabilityCatalogView, type ChatSnapshot, type DotContextView, type DotMcpListView, type DotSettings, type FactoryResetPreview, type FactoryResetResult, type GithubPollStatusView, type GithubPollTestResult, type KeepaliveInfo, type KnowledgeView, type ReflectionRun, type SelfStatusView, type ProposalView, type TrajectoryView, type TaskPermission, type WatchdogAnnotation, type WatchdogDiagnosticsView } from './contracts.ts'
+import { PLUGIN_NAME, RPC_CHANNEL, type AttentionView, type BoardView, type RecipeBoardRow, type CapabilityCatalogView, type ChatSnapshot, type DotContextView, type DotMcpListView, type DotSettings, type FactoryResetPreview, type FactoryResetResult, type GithubPollStatusView, type GithubPollTestResult, type KeepaliveInfo, type KnowledgeView, type ReflectionRun, type SelfStatusView, type ProposalView, type TrajectoryView, type TaskPermission } from './contracts.ts'
 import type { UpdateStatus } from './auto-update.ts'
 import { copyLocale, t, type CopyLocale } from './ui-copy.ts'
 import type { ChatFileReceipt } from './chat-files.ts'
@@ -116,8 +116,6 @@ export function apply(ctx: Context): void {
     restoreCognition: at => call<KnowledgeView>('cognition.restore', { at }),
     context: signal => call<DotContextView>('context', {}, signal),
     clearUsage: () => call<DotContextView>('context.clear'),
-    watchdogDiagnostics: signal => call<WatchdogDiagnosticsView>('watchdog.diagnostics', {}, signal),
-    annotateWatchdog: (id, annotation) => call<WatchdogDiagnosticsView>('watchdog.annotate', { id, annotation }),
     trajectory: signal => call<TrajectoryView>('trajectory', {}, signal),
     reflectionRuns: signal => call<readonly ReflectionRun[]>('reflection.runs', {}, signal),
     reflectionTrajectory: (sessionId, signal) => call<TrajectoryView>('reflection.trajectory', { sessionId }, signal),

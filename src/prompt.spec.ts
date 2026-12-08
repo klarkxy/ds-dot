@@ -39,6 +39,11 @@ describe('coordinator prompt contract', () => {
     expect(approvals).toContain(COORDINATOR_DISCIPLINES.singleQuestion)
     expect(DOT_INSTRUCTIONS).not.toMatch(/irreversible, external, or costly action|Always ask before deleting data outside the project, pushing or publishing/)
   })
+  it('keeps the fake-running cancel and redispatch authority', () => {
+    expect(DOT_INSTRUCTIONS).toContain('On a fake-running routine-check notice, you may cancel the named run with action=cancel plus task_id and run_id')
+    expect(DOT_INSTRUCTIONS).toContain('Do not cancel the whole task')
+    expect(DOT_INSTRUCTIONS).toContain('restart the same task and revision, keeping its original role and scope')
+  })
   it('keeps capability-specific gates until their implementation changes', () => {
     expect(DOT_INSTRUCTIONS).toContain('Acceptance never authorizes publishing or spending.')
     expect(DOT_INSTRUCTIONS).toContain(`With ${TOOL.settings} action=propose, unlocked defaultTaskPreset, reflection, idleCheckMinutes, and narrowing scope to tracked take effect immediately; report what changed and how to undo it`)

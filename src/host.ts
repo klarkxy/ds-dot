@@ -841,7 +841,7 @@ export function bindHost(get: Get, log?: (message: string) => void, modelOf?: ()
     },
     async createInternal(cwd, preset, options) {
       await mkdir(cwd, { recursive: true })
-      const allow = options?.allow ?? (preset === WATCHDOG_PRESET_ID ? [] : REFLECTION_ALLOW)
+      const allow = options?.allow ?? REFLECTION_ALLOW
       const { id, setup } = await setupFor(preset, allow)
       const sessionId = `session-${randomUUID()}` as SessionId
       // Internal passes need no file system or shell access, so they keep the

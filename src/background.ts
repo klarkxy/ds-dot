@@ -457,7 +457,7 @@ export function subscribeJobsEvents(
 /**
  * In-memory per-session quiet-wait state for `DotService`, tracking active
  * `AbortController`s, abandoned 30-min timeouts, and accumulated wait duration
- * (`quietWaitMs` for Watchdog netActiveMs).
+ * for lifecycle idle-time accounting.
  */
 interface QuietWaitInterval {
   readonly start: number

@@ -39,7 +39,7 @@ import { approvalDisplay, parseNotice } from './chat-format.ts'
 import { cardText } from './cards.ts'
 import { NoticeBatcher, formatNotices, formatNoticeDisplay, realTimer, type Notice, type Timer } from './batcher.ts'
 import { ZERO_USAGE, addUsage, combineUsage, netSegmentUsage, totalUsage, usageFromEvents } from './context.ts'
-import { parseEvidenceRef, PRESET_ID, TOOL, type AttentionView, type BoardView, type DotContextSections, type DotContextUsage, type DotContextView, type FactoryResetPreview, type FactoryResetResult, type InboxEventInput, type InboxRecord, type InboxSubmitResult, type KeepaliveInfo, type KnowledgeView, type ModelChoice, type PendingKind, type PendingQuestionItem, type Proposal, type ProposalView, type RecipeBody, type RecipeProposalPatch, type RecipeProposalView, type RecipeRecord, type ReflectionRun, type RolloverReason, type RuleConfig, type TaskPermission, type TrajectoryView, type WatchdogAnnotation, type WatchdogDiagnosticsView } from './contracts.ts'
+import { parseEvidenceRef, PRESET_ID, TOOL, type AttentionView, type BoardView, type DotContextSections, type DotContextUsage, type DotContextView, type FactoryResetPreview, type FactoryResetResult, type InboxEventInput, type InboxRecord, type InboxSubmitResult, type KeepaliveInfo, type KnowledgeView, type ModelChoice, type PendingKind, type PendingQuestionItem, type Proposal, type ProposalView, type RecipeBody, type RecipeProposalPatch, type RecipeProposalView, type RecipeRecord, type ReflectionRun, type RolloverReason, type RuleConfig, type TaskPermission, type TrajectoryView } from './contracts.ts'
 import { SUMMARY_INSTRUCTION, SUMMARY_MAX_TOKENS, buildHandoff, type Handoff } from './handoff.ts'
 import { READ_ROWS_DEFAULT, READ_ROWS_MAX, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX, SEARCH_SESSIONS_MAX, formatRead, formatSearch, historyRows, queryTerms, searchRows, windowRows, type SessionHits } from './history.ts'
 import { InboxLedger, fenceUntrusted, inboxNotice, memoryInboxTable } from './inbox.ts'
@@ -111,7 +111,6 @@ import {
 import { githubJson, verifyTaskMerge } from './github-poll/task-merge.ts'
 import { effectiveGithubPollSettings, normalizeGithubRepo } from './settings.ts'
 import type { GithubPollStatusView, GithubPollTestResult } from './contracts.ts'
-import { WatchdogRunner } from './watchdog.ts'
 
 interface DotServiceOptions {
   readonly host: DotHost
@@ -304,8 +303,6 @@ export class DotService {
   private readonly githubPollAdapter: GithubPollSourceAdapter
   private readonly githubPoller: GithubPoller
   private readonly taskMerges = new Map<string, TaskMerge & { branch: string; lineLimit: number }>()
-  readonly watchdog: WatchdogRunner
-  private readonly watchdogListeners = new Set<() => void>()
   private settlingTimer?: ReturnType<typeof setInterval>
   private readonly settlingRetries = new Map<string, { attempts: number; nextAt: number }>()
   private settlingTickRunning = false
@@ -508,69 +505,6 @@ export class DotService {
       now: this.now,
       ...(options.ghExec ? { exec: options.ghExec } : {}),
     })
-    this.watchdog = new WatchdogRunner({
-      host: options.host,
-      table: options.store.watchdogTable(),
-      homeDir: options.homeDir,
-      now: this.now,
-      timer: this.timer,
-      settings: () => this.store.settings,
-      runs: () => this.store.work.listRuns(),
-      sessionRun: sessionId => this.store.work.sessionRun(sessionId),
-      change: changeId => this.store.work.change(changeId),
-      input: inputRef => this.store.work.input(inputRef),
-      isQuietWaitActive: sessionId => this.lifecycle.hasQuietWait(sessionId),
-      pendingWaitIntervals: (sessionId, now) => this.pending.waitIntervals(sessionId, now),
-      hasOpenPending: sessionId => this.pending.forSession(sessionId).length > 0,
-      retryStatus: sessionId => {
-        const status = this.lifecycle.retryStatus(sessionId)
-        return status ? { kind: status.kind, since: status.since, accumulatedMs: status.accumulatedMs } : undefined
-      },
-      stopRun: async run => {
-        const sessionId = run.sessionId ?? run.requestedSessionId
-        if (sessionId) this.abortQuietWait(sessionId, 'watchdog', true)
-        const finished = await finishWork(this.store.work, this.runHost(), run.id, 'stopped', this.now(), 'watchdog')
-        if (finished.ok) await this.captureRunReport(run.id).catch(() => undefined)
-        this.store.workChanged()
-        return finished.ok
-      },
-      notifyDorothy: notice => {
-        let requestId: string | undefined
-        if (notice.humanRequired) {
-          const opened = this.pending.open({
-            kind: 'approval',
-            humanRequired: true,
-            sessionId: notice.sessionId,
-            subject: notice.subject,
-            detail: notice.detail ?? notice.summary,
-          })
-          requestId = opened.id
-        }
-        this.notify({
-          sessionId: notice.sessionId,
-          kind: 'task-human',
-          ...(requestId ? { requestId } : {}),
-          changeId: notice.changeId,
-          at: this.now(),
-          text: notice.text,
-          display: {
-            kind: 'task-human',
-            sessionId: notice.sessionId,
-            ...(requestId ? { requestId } : {}),
-            subject: notice.subject,
-            summary: notice.summary,
-          },
-        }, true)
-      },
-      trace: input => this.emit(input),
-      log: options.log,
-      onChange: () => {
-        for (const listener of [...this.watchdogListeners]) {
-          try { listener() } catch { /* observer only */ }
-        }
-      },
-    })
-    this.lifecycle.attachWatchdog(this.watchdog)
   }
 
   get store(): DotStore { return this.options.store }
@@ -703,10 +637,7 @@ export class DotService {
     let live: ReturnType<NonNullable<DotHost['listLiveAgents']>>
     try {
       live = this.host.listLiveAgents?.() ?? []
-    } catch (error) {
-      for (const run of this.store.work.occupying()) {
-        if (run.phase === 'active') this.watchdog.noteStreamBackfillFailure(run, messageOf(error))
-      }
+    } catch {
       return
     }
     for (const agent of live) {
@@ -1481,7 +1412,6 @@ export class DotService {
     this.armIdleCheck()
     this.updates.settingsChanged()
     this.githubPoller.settingsChanged()
-    this.watchdog.onSettingsChanged()
     // The ds-dot/mcp preset row reconciles its mounts against the new settings.
     sharedDotMcp().onSettingsChanged?.()
     // A grant revoked while its approval card waits settles the ask at once:
@@ -1576,27 +1506,13 @@ export class DotService {
     const raw = await this.host.dotContext(id)
     const visible = this.visibleContext(raw, id)
     const sections = this.contextSections()
-    const watchdog = this.watchdogDiagnostics()
-    if (!visible.live) return { ...visible, sections, watchdog }
+    if (!visible.live) return { ...visible, sections }
     const segmentRaw = visible.usage ?? usageFromEvents(await this.host.readEvents(id).catch(() => []))
     return {
       ...visible,
       sections,
       usage: combineUsage(segmentRaw, id, this.store.usageCarry, this.store.usageOffset),
-      watchdog,
     }
-  }
-
-  startWatchdog(): void { this.watchdog.start() }
-  patrolWatchdogNow() { return this.watchdog.patrolNow() }
-  watchdogDiagnostics(): WatchdogDiagnosticsView { return this.watchdog.diagnosticsView() }
-  annotateWatchdogHit(id: string, annotation: WatchdogAnnotation) { return this.watchdog.annotateHit(id, annotation) }
-  queryWatchdog(query?: { readonly runId?: string; readonly changeId?: string; readonly signal?: string; readonly limit?: number }): string {
-    return this.watchdog.formatDiagnosticsReport(query)
-  }
-  onWatchdogChange(listener: () => void): () => void {
-    this.watchdogListeners.add(listener)
-    return () => { this.watchdogListeners.delete(listener) }
   }
 
   /** A context-full segment already full after its first inbound turn cannot be relieved by another move; latch it. */
@@ -1828,12 +1744,10 @@ export class DotService {
       this.emittedClosures.clear()
       this.activeTurnOrigin = undefined
       await this.githubPollCursorStore.clear()
-      await this.watchdog.reset()
       this.releaseChildSeals()
       this.reminders.refresh()
       this.updates.settingsChanged()
       this.githubPoller.settingsChanged()
-      this.watchdog.onSettingsChanged()
       this.homeRegistered = false
       this.ensuring = undefined
       this.ensureDotFailure = undefined
@@ -2227,11 +2141,8 @@ export class DotService {
             if ((settled?.phase === 'completed' || settled?.phase === 'failed' || settled?.phase === 'stopped') && run.phase === 'settling') await this.captureRunReport(run.id)
             return result
           })
-          if (res.ok) this.watchdog.noteReconcileSuccess(run)
-          else this.watchdog.noteReconcileFailure(run, res.message)
         } catch (error) {
           this.options.log?.(`dsh-dot: settling run ${run.id} retry failed: ${messageOf(error)}`)
-          this.watchdog.noteReconcileFailure(run, messageOf(error))
         }
         const current = this.store.work.run(run.id)
         if (!current || runIsTerminal(current)) {
@@ -2273,11 +2184,8 @@ export class DotService {
       if (this.closing) return
       try {
         const res = await reconcileRun(this.store.work, this.runHost(), run.id, this.now(), { startup: true })
-        if (res.ok) this.watchdog.noteReconcileSuccess(run)
-        else this.watchdog.noteReconcileFailure(run, res.message)
       } catch (error) {
         this.options.log?.(`dsh-dot: run ${run.id} was not reconciled: ${messageOf(error)}`)
-        this.watchdog.noteReconcileFailure(run, messageOf(error))
       }
       const current = this.store.work.run(run.id)
       if (current?.creation === 'confirmed' && current.sessionId && current.sessionId === current.requestedSessionId && !this.store.tracks(current.sessionId)) {
@@ -2563,7 +2471,6 @@ export class DotService {
     if (action === 'decide') return this.decideFromTool(args)
     throw new DotError('dot/invalid', `unknown task action ${action}`)
   }
-
 
   /** Agent-attributed delivery: the target sees dot as the sender, not the human. */
   send(sessionId: string, text: string): Promise<string> {
@@ -3822,7 +3729,6 @@ export class DotService {
   onStatus(sessionId: string, status: 'running' | 'idle'): void {
     if (this.closing) return
     if (status === 'idle') this.lifecycle.clearRetry(sessionId)
-    this.watchdog.onAgentStatus(sessionId, status)
     if (this.isDot(sessionId)) {
       if (status === 'running') { this.idleSince = undefined; this.idleChecker.cancel(); this.cancelFakeRunningTimer() }
       else { this.idleSince ??= this.now(); this.batcher.wake(); this.armIdleCheck() }
@@ -3937,7 +3843,6 @@ export class DotService {
 
   onError(sessionId: string, error: unknown): void {
     if (this.closing || this.isDot(sessionId)) return
-    this.watchdog.onAgentError(sessionId, error)
     if (!this.liveTask(sessionId)) return
     const message = messageOf(error)
     void this.store.apply({ type: 'error', sessionId, at: this.now(), message }, this.pending.list())
@@ -4350,7 +4255,6 @@ export class DotService {
     this.pending.dispose()
     this.disposal = (async () => {
       await this.selfDeployChain
-      await this.watchdog.dispose()
       await this.reflection.dispose()
       await this.lane
       await Promise.allSettled([...this.inFlight])
@@ -4359,7 +4263,6 @@ export class DotService {
       await this.knowledgeLane
       await this.store.flush()
     })()
-    this.watchdogListeners.clear()
     return this.disposal
   }
 

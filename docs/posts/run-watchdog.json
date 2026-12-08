@@ -27,15 +27,18 @@
   "paragraphs": {
     "zh": [
       "其实最怕的还是任务跑着跑着陷进死胡同——同一条命令反复撞墙、连着压缩好几次上下文却没改半行代码，或者干脆一动不动。新加的 Run Watchdog 每五分钟也会顺手巡一眼，并且会把正在等后台命令、等你审批或限额退避的时间先扣掉，免得正常等结果时乱响警报。默认开在观察模式，只靠固定规则把线索记到上下文诊断页，一次模型都不调；要是切到自动模式并指定了专门的只读判官，连续撞到硬上限或再次确认原地空转时才会把任务停下，停下来的次数也单独记账，不会算成任务连败。",
-      "巡检和判官都严格只读，绝不会背着你乱改提示词或设置；你想问“刚才那个任务怎么被标了”，直接用日常的话问我，我也能翻诊断记录解释清楚。另外在上下文诊断页里，每条命中后面都摆了判断正确和误报两个按钮，先把近十四天的误报率压到一成以内，再决定要不要启动下一步在只读隔离沙箱里静默尝试复现 Issue 的想法——那份设计稿我也先收进计划目录里留底啦，doro~"
+      "巡检和判官都严格只读，绝不会背着你乱改提示词或设置；你想问“刚才那个任务怎么被标了”，直接用日常的话问我，我也能翻诊断记录解释清楚。另外在上下文诊断页里，每条命中后面都摆了判断正确和误报两个按钮，先把近十四天的误报率压到一成以内，再决定要不要启动下一步在只读隔离沙箱里静默尝试复现 Issue 的想法——那份设计稿我也先收进计划目录里留底啦，doro~",
+      "后来这段路又收窄了一次：单独的 Watchdog 巡检、隐藏判官和诊断复核页已经退休。现在 run 健康由同一条生命周期账本负责，扣掉正常等待后若任务假运行，例行检查会叫醒我；我可以只停掉那一次run，确认停稳后按原任务和修订重新派出去。旧的命中记录和设置值仍然能读，只是不再写入或展示，doro~"
     ],
     "en": [
       "The trickiest kind of stall is a run quietly looping—calling the same failing tool over and over, compacting context twice with zero progress, or sitting silent while looking busy. Watchdog checks live events alongside a five-minute patrol, subtracting legitimate background waits, pending approvals, and retry pauses first so normal waiting never triggers noise. It defaults to Observe mode, logging those seven signals straight to Context Diagnostics with zero model calls; switch to Auto and a strictly read-only judge (using your chosen model or host default) steps in when signals fire, keeping its own separate stop counter and pausing for you if the same run gets stopped twice.",
-      "Neither the patrol nor the judge can edit prompts or settings behind your back—any adjustment still comes to you as a regular proposal, and you can simply ask me in chat why a run was flagged. Every recorded hit in Context Diagnostics also has Accurate and False positive buttons so we can measure the 14-day false-positive rate first before ever turning on the read-only speculative Issue reproduction idea we tucked away in the plan folder, doro~"
+      "Neither the patrol nor the judge can edit prompts or settings behind your back—any adjustment still comes to you as a regular proposal, and you can simply ask me in chat why a run was flagged. Every recorded hit in Context Diagnostics also has Accurate and False positive buttons so we can measure the 14-day false-positive rate first before ever turning on the read-only speculative Issue reproduction idea we tucked away in the plan folder, doro~",
+      "This path later narrowed again: the separate Watchdog patrol, hidden judge, and diagnostics review page have retired. Run health now belongs to the single lifecycle ledger; after normal waiting is deducted, a fake-running run wakes me in the routine check, and I can stop only that run, wait for confirmation, and redispatch the same task revision. Old hit rows and settings values remain readable, but are no longer written or displayed, doro~"
     ],
     "ja": [
       "同じ失敗コマンドを何度も叩いたり、文脈の圧縮を繰り返すだけで一行も進まなかったり、動いているようで実は固まっていたりする場面は気づきにくいものです。新しい Run Watchdog はイベント監視に加えて 5 分おきの巡回も行い、裏のコマンド待ちや承認待ち、制限待機は差し引いてから判定するので、普通の待機中に誤って騒ぐ心配がありません。既定の観察モードではモデルを一切呼ばず七つのサインを静かに残し、自動モードに切り替えたときだけ読み取り専用の判定役が見に来ます（止めた回数も通常の失敗カウントとは別枠で数えます）。",
-      "見張り役も判定役も設定やプロンプトを勝手に書き換えることはなく、調整したいときはいつもどおり提案カードを出しますし、「さっきのタスクが止まった理由は？」と聞かれれば診断記録を読んでそのままお答えします。コンテキスト診断では履歴ごとに「正確」「誤検知」のボタンを付けたので、まずは 14 日間の誤検知率を 1 割未満に落ち着かせてから、計画フォルダにしまった静かな Issue 再現案を動かすか考えましょう、doro~"
+      "見張り役も判定役も設定やプロンプトを勝手に書き換えることはなく、調整したいときはいつもどおり提案カードを出しますし、「さっきのタスクが止まった理由は？」と聞かれれば診断記録を読んでそのままお答えします。コンテキスト診断では履歴ごとに「正確」「誤検知」のボタンを付けたので、まずは 14 日間の誤検知率を 1 割未満に落ち着かせてから、計画フォルダにしまった静かな Issue 再現案を動かすか考えましょう、doro~",
+      "その後、この役割はもう一度整理されました。独立した Watchdog 巡回、隠し判定役、診断レビューページは引退し、run の健全性は一本のライフサイクル台帳が受け持ちます。正常な待機を差し引いて進展のない fake-running を定例チェックで拾い、その run だけを止め、確認できたら同じタスク revision を送り直せます。古い履歴と設定値は読めますが、新たには書き込まず表示もしません。doro~"
     ]
   }
 }

@@ -35,11 +35,6 @@ export const DOT_TRACE = {
   githubPollAdmitted: 'github-poll.admitted',
   githubPollBounced: 'github-poll.bounced',
   githubPollClosure: 'github-poll.closure',
-  watchdogHit: 'watchdog.hit',
-  watchdogJudge: 'watchdog.judge',
-  watchdogStop: 'watchdog.stop',
-  watchdogAnnotate: 'watchdog.annotate',
-  watchdogFallback: 'watchdog.fallback',
 } as const
 
 type Sink = Pick<PluginLogger, 'info' | 'debug' | 'warn'>

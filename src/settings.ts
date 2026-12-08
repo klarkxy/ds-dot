@@ -5,7 +5,7 @@
  */
 import { z } from 'zod'
 import { isTaskOnlySelector } from './capabilities.ts'
-import { DEFAULT_GITHUB_POLL_SETTINGS, DEFAULT_SETTINGS, GITHUB_ADMISSION_ACTIONS, GITHUB_EVENT_TYPES, GITHUB_POLL_DEFAULT_INTERVAL_SEC, GITHUB_POLL_DEFAULT_SOURCE_ID, GITHUB_POLL_MAX_INTERVAL_SEC, GITHUB_POLL_MIN_INTERVAL_SEC, GITHUB_SENDER_CLASSES, SETTING_FIELDS, TASK_MODEL_LIST_MAX, TASK_PRESET_OPTIONS, WATCHDOG_MODES, isMcpServerHeaders, isMcpServerUrl, MCP_NEW_SERVER_NAME_PATTERN, MCP_SERVER_NAME_PATTERN, mcpServerOf, type CapabilityGroupView, type DotMcpServer, type DotSettings, type GithubPollSettings, type ModelChoice, type SettingField, type SettingLocks } from './contracts.ts'
+import { DEFAULT_GITHUB_POLL_SETTINGS, DEFAULT_SETTINGS, GITHUB_ADMISSION_ACTIONS, GITHUB_EVENT_TYPES, GITHUB_POLL_DEFAULT_INTERVAL_SEC, GITHUB_POLL_DEFAULT_SOURCE_ID, GITHUB_POLL_MAX_INTERVAL_SEC, GITHUB_POLL_MIN_INTERVAL_SEC, GITHUB_SENDER_CLASSES, SETTING_FIELDS, TASK_MODEL_LIST_MAX, TASK_PRESET_OPTIONS, WATCHDOG_MODES, isMcpServerHeaders, isMcpServerUrl, MCP_NEW_SERVER_NAME_PATTERN, MCP_SERVER_NAME_PATTERN, mcpServerOf, type CapabilityGroupView, type DotMcpServer, type DotSettings, type WatchdogMode, type GithubPollSettings, type ModelChoice, type SettingField, type SettingLocks } from './contracts.ts'
 import { type CopyLocale } from './i18n/index.ts'
 import { CACHE_TTL_MAX_ENTRIES, CACHE_TTL_MAX_MINUTES } from './keepalive.ts'
 import { isRecord } from './narrow.ts'
@@ -97,6 +97,8 @@ const MCP_SERVER_ROW = z.object({
   enabled: z.boolean(),
 }).strict()
 
+const WATCHDOG_MODE_SCHEMA: z.ZodType<WatchdogMode> = z.enum(WATCHDOG_MODES)
+
 const FIELDS = {
   model: z.object({
     provider: z.string().trim().min(1).max(200),
@@ -115,7 +117,7 @@ const FIELDS = {
   reflection: z.boolean(),
   autoUpdate: z.boolean(),
   idleCheckMinutes: z.number().int().min(0).max(1440),
-  watchdogMode: z.enum(WATCHDOG_MODES),
+  watchdogMode: WATCHDOG_MODE_SCHEMA,
   watchdogModel: z.union([
     z.string().trim().max(400).refine(v => v === '' || parseWatchdogModelChoice(v) !== undefined),
     z.object({
@@ -160,7 +162,7 @@ export const CAPABILITY_GRANTS_MAX = 500
 const MCP_SERVERS_MAX = 100
 
 /** Settings a patch may clear with null, going back to their defaults. */
-const CLEARABLE = new Set<string>(['model', 'watchdogModel', 'persona', 'address', 'mcpServers', 'githubPoll'])
+const CLEARABLE = new Set<string>(['model', 'persona', 'address', 'mcpServers', 'githubPoll'])
 
 type Field = keyof typeof FIELDS
 
@@ -181,7 +183,7 @@ export function migrateTaskPermissionBaseline(value: unknown): unknown {
  * the option was dropped migrates to 'workspace-write'.
  */
 type Mutable<T> = { -readonly [K in keyof T]: T[K] }
-type ClearableField = 'model' | 'watchdogModel' | 'persona' | 'address' | 'mcpServers' | 'githubPoll'
+type ClearableField = 'model' | 'persona' | 'address' | 'mcpServers' | 'githubPoll'
 
 function isField(key: string): key is Field {
   return Object.prototype.hasOwnProperty.call(FIELDS, key)
@@ -233,15 +235,29 @@ export function parseSettings(value: unknown): DotSettings {
   return out
 }
 
-/** Apply a patch from the settings view; null on model, watchdogModel, persona or address goes back to the default. */
+/** Apply a patch from the settings view; null on model, persona or address goes back to the default. */
 export function patchSettings(current: DotSettings, patch: unknown, locale: CopyLocale = 'zh', groups?: readonly CapabilityGroupView[]): DotSettings {
   if (!isRecord(patch)) throw new SettingsError('settings patch must be an object')
   const defaults = { persona: defaultPersona(locale), address: defaultAddress(locale) }
   const next: Mutable<DotSettings> = { ...current }
   for (const [key, value] of Object.entries(patch)) {
+    // Retired with the run watchdog (#107): full-object client saves may still
+    // carry these stored fields, but patch writes must not change them.
+    if (key === 'watchdogMode' || key === 'watchdogModel') continue
     if (!isField(key)) throw new SettingsError(`unknown setting: ${key}`)
-    if (isClearableField(key) && (value === null || (key === 'watchdogModel' && typeof value === 'string' && value.trim() === ''))) {
+    if (isClearableField(key) && value === null) {
       delete next[key]
+      continue
+    }
+    if (key === 'locks') {
+      const parsed = FIELDS.locks.safeParse(value)
+      if (!parsed.success) throw new SettingsError(`invalid value for ${key}`)
+      const locks: Mutable<SettingLocks> = { ...parsed.data }
+      delete locks.watchdogMode
+      delete locks.watchdogModel
+      if (typeof current.locks?.watchdogMode === 'boolean') locks.watchdogMode = current.locks.watchdogMode
+      if (typeof current.locks?.watchdogModel === 'boolean') locks.watchdogModel = current.locks.watchdogModel
+      next.locks = locks
       continue
     }
     if (key === 'mcpServers') {

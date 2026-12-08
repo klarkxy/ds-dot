@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
 import { openCompatibleDomain } from '@klarkxy/dsh-plugin-kit/domain'
-import { STATE_KEY, dotDomain } from './storage.ts'
+import { STATE_KEY, dotDomain, parseWatchdogStoredEntry } from './storage.ts'
 import { DotStore, MAX_STORED_CARDS } from './store.ts'
 import { COGNITION_HISTORY_MAX } from './contracts.ts'
 import { MAX_PAST_SEGMENTS } from './segments.ts'
@@ -221,6 +221,7 @@ describe('old data directory', () => {
       const again = await openCompatibleDomain(spec => facility.open(spec), dotDomain)
       const store2 = new DotStore(again)
       expect(store2.watchdogTable()!.get('meta')).toEqual({ kind: 'meta', watchdogStops: 3 })
+      expect(parseWatchdogStoredEntry(store2.watchdogTable()!.get('meta'))).toEqual({ kind: 'meta', watchdogStops: 3 })
       await again.close()
     } finally {
       await facility.closeAll()

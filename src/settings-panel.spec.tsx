@@ -88,13 +88,13 @@ describe('routine check setting', () => {
     const cards = [...document.querySelectorAll<HTMLElement>('.dsh-dot-pane-section')]
     expect(cards[0]?.textContent).toContain('Cache duration')
     expect(cards[0]?.textContent).not.toContain('Task preset')
-    expect(cards[0]?.textContent).toContain('Stall detection')
+    expect(cards[0]?.textContent).not.toContain('Stall detection')
     expect(cards[1]?.textContent).toContain('Locked settings')
     const lockRows = [...document.querySelectorAll<HTMLElement>('.dsh-dot-lock-check')]
     expect(lockRows.map(row => row.textContent)).toEqual([
       'Model', 'Background reflection', 'Scope', 'Approvals', 'Questions', 'Task permissions', 'Available models',
       'Routine check interval', 'Tool access', 'What she calls you', 'Voice & personality', 'Agreements',
-      'Stall detection', 'Review model', 'MCP servers',
+      'MCP servers',
     ])
     const lock = lockRows.find(row => row.textContent?.includes('Routine check interval'))!
     expect(lock).toBeDefined()
@@ -1855,32 +1855,41 @@ describe('GitHub poll-primary settings', () => {
   })
 })
 
-describe('Run Watchdog settings', () => {
-  const catalog = {
-    groups: [
-      { id: 'deepseek', name: 'DeepSeek', models: [
-        { id: 'chat', name: 'DeepSeek Chat' },
-        { id: 'reasoner', name: 'DeepSeek Reasoner' },
-      ] },
-    ],
-  }
-  const selectChange = (el: HTMLSelectElement, value: string) => {
-    el.value = value
-    const propsKey = Object.keys(el).find(key => key.startsWith('__reactProps'))
-    const props = propsKey ? (el as unknown as Record<string, { onChange?: (event: { target: HTMLSelectElement }) => void }>)[propsKey] : undefined
-    props?.onChange?.({ target: el })
-  }
+describe('retired Run Watchdog settings', () => {
+  it('renders no watchdog controls or lock checkboxes even when legacy values are stored', async () => {
+    const api = {
+      models: async () => ({ groups: [] }),
+      settings: async () => DEFAULT_SETTINGS,
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
+      setSettings: async () => DEFAULT_SETTINGS,
+    }
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(<SettingsPanel
+      locale="en"
+      section="advanced"
+      api={api as never}
+      settings={{ ...DEFAULT_SETTINGS, watchdogMode: 'auto', watchdogModel: 'deepseek/reasoner' }}
+      onSaved={() => {}}
+    />))
+    await act(async () => { await Promise.resolve() })
 
-  it('switches watchdogMode (off|observe|auto), picks/clears watchdogModel, toggles locks, and formats proposals', async () => {
-    const saves: Array<Partial<DotSettings>> = []
-    let current: DotSettings = { ...DEFAULT_SETTINGS }
+    expect(document.querySelector('.dsh-dot-watchdog-card')).toBeNull()
+    expect(document.querySelector('[role="tablist"][aria-label="Stall detection"]')).toBeNull()
+    expect(document.querySelector('select[aria-label="Review model"]')).toBeNull()
+    expect(document.body.textContent).not.toContain('Stall detection')
+    expect(document.body.textContent).not.toContain('Review model')
+    await act(async () => root.unmount())
+  })
+
+  it('still formats already-stored legacy watchdog proposals readably', async () => {
     const proposals = [
       {
         id: 'p-wd-mode',
         target: { kind: 'setting' as const, field: 'watchdogMode' as const },
         before: 'observe',
         after: 'auto',
-        reason: 'enable read-only judge',
+        reason: 'legacy proposal',
         createdAt: 1,
       },
       {
@@ -1888,65 +1897,26 @@ describe('Run Watchdog settings', () => {
         target: { kind: 'setting' as const, field: 'watchdogModel' as const },
         before: null,
         after: 'deepseek/reasoner',
-        reason: 'use reasoner for judge',
+        reason: 'legacy proposal',
         createdAt: 2,
       },
     ]
     const api = {
-      models: async () => catalog,
-      settings: async () => current,
+      models: async () => ({ groups: [
+        { id: 'deepseek', name: 'DeepSeek', models: [
+          { id: 'chat', name: 'DeepSeek Chat' },
+          { id: 'reasoner', name: 'DeepSeek Reasoner' },
+        ] },
+      ] }),
+      settings: async () => DEFAULT_SETTINGS,
       proposals: async () => proposals,
       decideProposal: async () => 'ok',
-      setSettings: async (patch: Partial<DotSettings>) => {
-        saves.push(patch)
-        if ('watchdogModel' in patch) {
-          if (patch.watchdogModel === null) {
-            const { watchdogModel: _drop, ...rest } = current
-            current = rest as DotSettings
-          } else {
-            current = { ...current, watchdogModel: patch.watchdogModel } as DotSettings
-          }
-        } else {
-          current = { ...current, ...patch } as DotSettings
-        }
-        return current
-      },
-    }
-    function Harness({ locale, section }: { locale: 'en' | 'zh'; section: 'advanced' | 'proposals' }) {
-      const [settings, setSettings] = useState<DotSettings>(current)
-      return <SettingsPanel locale={locale} section={section} api={api as never} settings={settings} onSaved={setSettings} />
+      setSettings: async () => DEFAULT_SETTINGS,
     }
     const root = createRoot(document.getElementById('root')!)
-    await act(async () => root.render(<Harness locale="en" section="advanced" />))
+    await act(async () => root.render(<SettingsPanel locale="en" section="proposals" api={api as never} settings={DEFAULT_SETTINGS} onSaved={() => {}} />))
     await act(async () => { await Promise.resolve() })
 
-    expect(document.querySelector('.dsh-dot-watchdog-card')).toBeNull()
-    expect(document.querySelector('[role="tablist"][aria-label="Stall detection"]')).not.toBeNull()
-
-    // Default mode is observe.
-    const modeTab = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="tablist"][aria-label="Stall detection"] [role="tab"]')].find(el => el.textContent === label)!
-    expect(modeTab('Record only').getAttribute('aria-selected')).toBe('true')
-    await act(async () => modeTab('Auto-stop').click())
-    expect(saves.at(-1)).toEqual({ watchdogMode: 'auto' })
-
-    // Model dropdown is populated from the catalog while auto-stop is active.
-    const modelSelect = () => document.querySelector<HTMLSelectElement>('select[aria-label="Review model"]')!
-    expect([...modelSelect().options].map(o => o.textContent)).toEqual([
-      'Follow default model',
-      'DeepSeek / DeepSeek Chat',
-      'DeepSeek / DeepSeek Reasoner',
-    ])
-    await act(async () => selectChange(modelSelect(), JSON.stringify(['deepseek', 'reasoner'])))
-    expect(saves.at(-1)).toEqual({ watchdogModel: 'deepseek/reasoner' })
-    await act(async () => selectChange(modelSelect(), ''))
-    expect(saves.at(-1)).toEqual({ watchdogModel: null })
-    await act(async () => modeTab('Off').click())
-    expect(saves.at(-1)).toEqual({ watchdogMode: 'off' })
-    expect(document.querySelector('select[aria-label="Review model"]')).toBeNull()
-
-    // SettingProposal formatting in en and zh.
-    await act(async () => root.render(<Harness locale="en" section="proposals" />))
-    await act(async () => { await Promise.resolve() })
     expect([...document.querySelectorAll('.dsh-dot-proposal-head strong')].map(el => el.textContent)).toEqual([
       'Stall detection',
       'Review model',
@@ -1957,47 +1927,6 @@ describe('Run Watchdog settings', () => {
       'Follow default model',
       'DeepSeek / DeepSeek Reasoner',
     ])
-
-    await act(async () => root.render(<Harness locale="zh" section="proposals" />))
-    expect([...document.querySelectorAll('.dsh-dot-proposal-head strong')].map(el => el.textContent)).toEqual([
-      '卡住检测',
-      '复核模型',
-    ])
-    expect([...document.querySelectorAll('.dsh-dot-proposal-chip')].map(el => el.textContent)).toEqual([
-      '仅记录',
-      '自动叫停',
-      '跟随默认模型',
-      'DeepSeek / DeepSeek Reasoner',
-    ])
-
-    await act(async () => root.unmount())
-  })
-
-  it('keeps a saved watchdogModel visible in observe mode and hides it when unset', async () => {
-    const api = {
-      models: async () => catalog,
-      settings: async () => DEFAULT_SETTINGS,
-      proposals: async () => [],
-      decideProposal: async () => 'ok',
-      setSettings: async () => DEFAULT_SETTINGS,
-    }
-    const root = createRoot(document.getElementById('root')!)
-    const render = async (settings: DotSettings) => {
-      await act(async () => root.render(<SettingsPanel locale="en" section="advanced" api={api as never} settings={settings} onSaved={() => {}} />))
-      await act(async () => { await Promise.resolve() })
-    }
-    const modelSelect = () => document.querySelector<HTMLSelectElement>('select[aria-label="Review model"]')
-
-    await render({ ...DEFAULT_SETTINGS, watchdogMode: 'observe', watchdogModel: 'deepseek/reasoner' })
-    expect(modelSelect()).not.toBeNull()
-    expect(modelSelect()?.value).toBe(JSON.stringify(['deepseek', 'reasoner']))
-
-    await render({ ...DEFAULT_SETTINGS, watchdogMode: 'observe' })
-    expect(modelSelect()).toBeNull()
-
-    await render({ ...DEFAULT_SETTINGS, watchdogMode: 'observe', watchdogModel: undefined })
-    expect(modelSelect()).toBeNull()
-
     await act(async () => root.unmount())
   })
 })

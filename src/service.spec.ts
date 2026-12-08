@@ -23,7 +23,7 @@ import { PACKAGE_NAME, type PluginManagerLike } from './auto-update.ts'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
 import { openCompatibleDomain } from '@klarkxy/dsh-plugin-kit/domain'
-import { dotDomain, parseInboxRecord } from './storage.ts'
+import { dotDomain, parseInboxRecord, STATE_KEY } from './storage.ts'
 import { fenceUntrustedBlock, InboxLedger } from './inbox.ts'
 import { DotStore, type DotDomainHandle } from './store.ts'
 import { TASK_BRANCH_PREFIX, TASK_WORKTREES_DIR, deliveryRef, listTaskWorktrees, runGit } from './git-worktree.ts'
@@ -4215,8 +4215,8 @@ describe('DotService work dispatch', () => {
   })
 })
 
-function memoryDomain(seed: Record<string, Record<string, unknown>> = {}, options: { failPut?: (table: string, key: string) => boolean } = {}) {
-  const names = ['state', 'cards', 'past_segments', 'cognition', 'cognition_history', 'tasks', 'tickets', 'schedules', 'proposals', 'recipes', 'links', 'recipe_proposals', 'changes', 'inputs', 'runs', 'verifications', 'peers', 'inbox']
+function memoryDomain(seed: Record<string, Record<string, unknown>> = {}, options: { failPut?: (table: string, key: string) => boolean; onPut?: (table: string, key: string, value: unknown) => void } = {}) {
+  const names = ['state', 'cards', 'past_segments', 'cognition', 'cognition_history', 'tasks', 'tickets', 'schedules', 'proposals', 'recipes', 'links', 'recipe_proposals', 'changes', 'inputs', 'runs', 'verifications', 'peers', 'inbox', 'github_poll', 'watchdog']
   const tables: Record<string, Map<string, unknown>> = {}
   for (const name of names) tables[name] = new Map(Object.entries(seed[name] ?? {}))
   const domain: DotDomainHandle = {
@@ -4225,6 +4225,7 @@ function memoryDomain(seed: Record<string, Record<string, unknown>> = {}, option
       get: key => tables[name]!.get(key),
       put: async (key, value) => {
         if (options.failPut?.(name, key)) throw new Error(`injected put failure: ${name}:${key}`)
+        options.onPut?.(name, key, value)
         tables[name]!.set(key, value)
       },
       delete: async key => tables[name]!.delete(key),
@@ -4237,6 +4238,7 @@ function memoryDomain(seed: Record<string, Record<string, unknown>> = {}, option
           throw error
         }
         const next = recipe(rows.get(key))
+        options.onPut?.(name, key, next)
         rows.set(key, next)
         return next
       },
@@ -10279,14 +10281,73 @@ describe('task preset selection and security hook parity', () => {
     }
   })
 
-  it('integrates Watchdog observe default, auto hard-stop keeping failedRounds isolated, annotation, and factoryReset cleanup', async () => {
-    const h = setup({ scope: 'all', watchdogMode: 'observe' })
-    const change = await h.service.createWorkChange({ title: 'WD', cwd: '/repo', goal: 'fix bug', at: 1 })
+  it('loads legacy watchdog settings, acknowledgement, and hits readably while a run lifecycle writes none', async () => {
+    const legacySettings = {
+      ...DEFAULT_SETTINGS,
+      reflection: false,
+      idleCheckMinutes: 0,
+      autoUpdate: false,
+      scope: 'all' as const,
+      watchdogMode: 'auto' as const,
+      watchdogModel: 'p/m',
+      locks: { watchdogMode: true },
+    }
+    const seed = {
+      state: {
+        [STATE_KEY]: {
+          settings: legacySettings,
+          coreSettingsAcknowledged: {
+            scope: 'all',
+            approvals: 'dot',
+            questions: 'dot',
+            taskPermission: 'workspace-write',
+            defaultTaskPreset: 'standard',
+            reflection: false,
+            idleCheckMinutes: 0,
+            watchdogMode: 'auto',
+          },
+        },
+      },
+      watchdog: {
+        meta: { kind: 'meta', watchdogStops: 1 },
+        'hit-1': {
+          kind: 'hit',
+          id: 'hit-1',
+          at: 10,
+          runId: 'run-legacy',
+          changeId: 'chg-legacy',
+          inputRef: 'in-legacy',
+          inputRevision: 1,
+          sessionId: 'sess-legacy',
+          signal: 'repeat-tool-call',
+          runPhase: 'active',
+          mode: 'auto',
+          evidence: ['legacy evidence'],
+          stopped: true,
+        },
+      },
+    }
+    const writes: string[] = []
+    const memory = memoryDomain(seed, { onPut: table => { writes.push(table) } })
+    const store = new DotStore(memory.domain)
+    expect(store.settings.watchdogMode).toBe('auto')
+    expect(store.settings.watchdogModel).toBe('p/m')
+    expect(store.settings.locks?.watchdogMode).toBe(true)
+    expect(store.coreSettingsAcknowledged?.watchdogMode).toBe('auto')
+    expect(store.watchdogTable()?.get('meta')).toEqual({ kind: 'meta', watchdogStops: 1 })
+    expect(store.watchdogTable()?.get('hit-1')).toMatchObject({ id: 'hit-1', signal: 'repeat-tool-call', stopped: true })
+
+    const h = setup({
+      scope: 'all',
+      watchdogMode: 'auto',
+      watchdogModel: 'p/m',
+      locks: { watchdogMode: true },
+    }, undefined, join(tmpdir(), 'dsh-dot-spec'), { store })
+    writes.length = 0
+    const change = await h.service.createWorkChange({ title: 'WD freeze', cwd: '/repo', goal: 'fix bug', at: 1 })
     const res = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'go' })
     const runId = /started (run-\d+)/.exec(res)![1]!
     const sid = h.store.work.run(runId)!.sessionId!
-
-    // Default observe mode: 4 repeat tool calls -> records hit & contextView.watchdog, 0 internal judge calls
     for (let i = 1; i <= 4; i++) {
       h.service.onSessionEvent(sid, {
         type: 'tool/call',
@@ -10295,49 +10356,15 @@ describe('task preset selection and security hook parity', () => {
         data: { callId: `c-${i}`, name: 'read_file', arguments: '{"path":"a.ts"}' },
       })
     }
-    await h.service.watchdog.flushJudge()
-    const ctxView = await h.service.contextView()
-    expect(ctxView.watchdog?.mode).toBe('observe')
-    expect(ctxView.watchdog?.hits).toHaveLength(1)
-    expect(ctxView.watchdog?.hits[0]?.signal).toBe('repeat-tool-call')
-    expect(h.calls.some(c => c.includes('internal'))).toBe(false)
 
-    // Annotation updates 14d calibration metrics
-    const hitId = ctxView.watchdog!.hits[0]!.id
-    await h.service.annotateWatchdogHit(hitId, 'accurate')
-    expect(h.service.watchdogDiagnostics().calibration).toMatchObject({
-      total14d: 1,
-      reviewed14d: 1,
-      accurate14d: 1,
-      falsePositive14d: 0,
-      falsePositiveRate: 0,
-    })
-
-    // Switch to auto mode -> single-turn >=8 errors triggers watchdog stop without incrementing failedRounds
-    await h.store.setSettings({ ...h.store.settings, watchdogMode: 'auto' })
-    h.service.settingsChanged()
-    h.service.onSessionEvent(sid, { type: 'turn/start', seq: 10, time: 2000, data: { turn: 2 } })
-    for (let i = 1; i <= 8; i++) {
-      h.service.onSessionEvent(sid, {
-        type: 'tool/result',
-        seq: 10 + i,
-        time: 2000 + i,
-        data: { turn: 2, message: { toolCallId: `e-${i}`, isError: true, content: 'ENOENT' } },
-      })
-    }
-    await h.service.watchdog.flushJudge()
-    expect(h.store.work.run(runId)?.phase).toBe('stopped')
-    expect(h.store.work.run(runId)?.closeReason).toBe('watchdog')
-    expect(h.store.work.failedRounds(change.id)).toBe(0)
-    expect(h.service.watchdogDiagnostics().watchdogStops).toBe(1)
-
-    // Factory reset wipes Watchdog hits and counters
-    const preview = h.service.previewFactoryReset()
-    await h.service.confirmFactoryReset(preview.token)
-    expect(h.service.watchdogDiagnostics().watchdogStops).toBe(0)
-    expect(h.service.watchdogDiagnostics().hits).toEqual([])
+    expect(writes).not.toContain('watchdog')
+    expect(store.watchdogTable()?.get('meta')).toEqual({ kind: 'meta', watchdogStops: 1 })
+    expect(store.watchdogTable()?.get('hit-1')).toMatchObject({ id: 'hit-1' })
+    const view = await h.service.contextView()
+    expect(view).not.toHaveProperty('watchdog')
     await h.service.dispose()
   })
+
 })
 
 describe('crash-safe prune recovery at service level', () => {

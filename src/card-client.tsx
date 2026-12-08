@@ -164,6 +164,7 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     const id = meta?.viewId
     const restored = useMemo(() => valid ? checkedAnswer(props.answer, id, valid.view) : null, [props.answer, id, valid])
     const [localAnswer, setAnswer] = useState<Answer | null>(null)
+    const [loadingDetail, setLoadingDetail] = useState(() => Boolean(valid?.interactive && id))
     const [pending, setPending] = useState(false)
     const [rpcExpired, setRpcExpired] = useState(false)
     const [busy, setBusy] = useState(false)
@@ -185,6 +186,7 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     const expired = rpcExpired || presentationExpired
     useEffect(() => {
       let cancelled = false
+      setLoadingDetail(Boolean(valid?.interactive && id))
       setPending(false); setRpcExpired(false); setDetailFailed(false); setAnswerStatus(undefined); setFailed(false); setAnswer(null)
       setApprovalDetail(undefined); setDetailMissing(false)
       setNotifyPending(false); setRetryFailed(false)
@@ -192,6 +194,7 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
       // Restore card state from persisted record via card.detail.
       void call('card.detail', { viewId: id }).then(record => {
         if (cancelled) return
+        setLoadingDetail(false)
         if (record !== null && typeof record === 'object') {
           const rec = record as { id?: unknown; expired?: unknown; approvalId?: unknown; approvalDetail?: unknown; notificationPending?: unknown; answer?: unknown }
           const matched = rec.id === id
@@ -213,7 +216,7 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
             setAnswerStatus('answered')
           } else setPending(true)
         } else setDetailFailed(true)
-      }, () => { if (!cancelled) setDetailFailed(true) })
+      }, () => { if (!cancelled) { setDetailFailed(true); setLoadingDetail(false) } })
       return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [call, id, valid?.interactive])
@@ -280,11 +283,11 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     )
     const widget = (
       <WidgetCard title={approval ? '' : valid.title} view={shownView}
-        onSubmit={canAnswer ? submit : undefined} busy={busy} answer={answer}
-        settled={answer !== null || (valid.interactive && !pending && answer === null) || notifyPending}
+        onSubmit={canAnswer ? submit : undefined} busy={busy || loadingDetail} answer={answer}
+        settled={answer !== null || (valid.interactive && !loadingDetail && !pending && answer === null) || notifyPending}
         closed={expired && !answer}
         embedded={approval}
-        localOnly={valid.interactive && (!pending || expired) && answer === null && !notifyPending}
+        localOnly={valid.interactive && !loadingDetail && (!pending || expired) && answer === null && !notifyPending}
         localNote={localNote} t={t} labels={labels} Markdown={MarkdownText} ButtonComponent={CardButton} />
     )
     return (

@@ -25,7 +25,7 @@ function quietForTest(
   except?: ReadonlySet<string>,
 ): Promise<boolean> {
   const lifecycle = new RunLifecycleTracker({ getService: get })
-  return untilQuiet(get, agent, signal, (sessionId, waitSignal) => lifecycle.waitForJobsSettled(sessionId, waitSignal, except), except)
+  return untilQuiet(get, agent, signal, (sessionId, waitSignal, excluded) => lifecycle.waitForJobsSettled(sessionId, waitSignal, excluded), except)
 }
 
 interface HarnessJob {

@@ -241,7 +241,7 @@ export async function untilQuiet(
   get: ServiceGetter | undefined,
   agent: BackgroundAgentLike,
   signal: AbortSignal,
-  waitJobs: (sessionId: string, signal: AbortSignal) => Promise<JobsEndOutcome>,
+  waitJobs: (sessionId: string, signal: AbortSignal, except?: ReadonlySet<string>) => Promise<JobsEndOutcome>,
   except?: ReadonlySet<string>,
 ): Promise<boolean> {
   for (;;) {
@@ -258,7 +258,7 @@ export async function untilQuiet(
       ? await until(childrenEnd(subagents!, agent), signal).catch(() => false as const)
       : false
     if (signal.aborted) return false
-    const jobsOutcome = await waitJobs(agent.id, signal)
+    const jobsOutcome = await waitJobs(agent.id, signal, except)
     if (signal.aborted || jobsOutcome === 'aborted' || agent.status !== 'idle') return false
     const jobsWaited = jobsOutcome === 'waited'
     if (!children && !jobsWaited) {

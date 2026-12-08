@@ -141,7 +141,7 @@ export function apply(ctx: Context): void {
       const reply = await rpc.call(RPC_CHANNEL, 'attention', {}, signal) as RpcReply<AttentionView>
       return attentionValue(reply)
     },
-    isAttended: () => document.visibilityState === 'visible' && document.hasFocus(),
+    isAttended: isWindowAttended,
     notify: item => {
       try { if (localStorage.getItem(DESKTOP_NOTIFY_KEY) !== '1') return } catch { return }
       if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
@@ -208,15 +208,35 @@ export function apply(ctx: Context): void {
  * Sidebar glyph with the background "needs you" count. It renders outside the
  * chat CSS scope, so everything here is inline styles over DSH tokens.
  */
+function isWindowAttended(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus()
+}
+
 export function DotSidebarIcon({ size, active, watcher, locale: service }: { size?: number; active?: boolean; watcher: AttentionWatcher; locale?: LocaleService }) {
   const snapshot = useSyncExternalStore(watcher.subscribe, watcher.getSnapshot)
   const locale = useLocale(service)
   useEffect(() => {
     if (active !== true) return undefined
-    watcher.pause()
-    return () => watcher.resume()
+    let paused = false
+    const sync = () => {
+      const shouldPause = isWindowAttended()
+      if (shouldPause === paused) return
+      paused = shouldPause
+      if (paused) watcher.pause()
+      else watcher.resume()
+    }
+    sync()
+    window.addEventListener('focus', sync)
+    window.addEventListener('blur', sync)
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('blur', sync)
+      document.removeEventListener('visibilitychange', sync)
+      if (paused) watcher.resume()
+    }
   }, [active, watcher])
-  const count = snapshot.count
+  const count = active === true ? 0 : snapshot.count
   return (
     <span style={{ position: 'relative', display: 'inline-flex', lineHeight: 0 }}>
       <DotIcon size={size ?? 16} active={active === true} />

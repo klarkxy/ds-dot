@@ -37,6 +37,7 @@ function memoryDomain() {
 
 function harness(domain: DotDomainHandle, home: string, events: Map<string, RawEvent[]>) {
   const relayed: Array<{ target: string; text: string; batch?: BatchMeta }> = []
+  const logs: string[] = []
   const said: Array<{ text: string; carriedNotices?: string; batch?: BatchMeta }> = []
   let turn = 0
   let now = 1000
@@ -101,8 +102,9 @@ function harness(domain: DotDomainHandle, home: string, events: Map<string, RawE
     host: host as never, store, homeDir: home, inbox, approvalGraceMs: 0,
     timer: { set: () => 1, clear() {}, now: () => now },
     now: () => now,
+    log: message => logs.push(message),
   })
-  return { service, store, inbox, relayed, said, closeTurn, advance: (ms: number) => { now += ms }, setContext: (next: unknown) => { context = next } }
+  return { service, store, inbox, relayed, said, closeTurn, host, logs, advance: (ms: number) => { now += ms }, setContext: (next: unknown) => { context = next } }
 }
 
 function inboxEvent(over: Partial<InboxEventInput> = {}): InboxEventInput {
@@ -279,7 +281,7 @@ describe('notice read accounting in DotService', () => {
   })
 
 
-  it('leaves an inbox row pending when it merged newer events while its batch was in flight', async () => {
+  it('stores a new pending row when the same subject arrives while its batch is in flight', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dot-read-merge-race-'))
     const domain = memoryDomain()
     const events = new Map<string, RawEvent[]>()
@@ -290,21 +292,80 @@ describe('notice read accounting in DotService', () => {
       await h.service.submitInbox(inboxEvent({ deliveryId: 'd-1', title: 'First' }))
       await h.service.flushNotices()
       expect(h.relayed).toHaveLength(1)
-      expect(h.relayed[0]!.batch?.refs).toEqual([{ kind: 'inbox', id: h.inbox.list()[0]!.id, count: 1 }])
+      const firstId = h.inbox.list()[0]!.id
+      expect(h.relayed[0]!.batch?.refs).toEqual([{ kind: 'inbox', id: firstId, count: 1 }])
 
-      expect(await h.service.submitInbox(inboxEvent({ deliveryId: 'd-2', title: 'Merged latest' }))).toBe('merged')
-      expect(h.inbox.list()[0]!.count).toBe(2)
+      expect(await h.service.submitInbox(inboxEvent({ deliveryId: 'd-2', title: 'Second' }))).toBe('stored')
+      expect(h.inbox.list()).toHaveLength(2)
+      expect(h.inbox.get(firstId)).toMatchObject({ count: 1, title: 'First', status: 'pending' })
+      const secondId = h.inbox.list().find(row => row.id !== firstId)!.id
+      expect(h.inbox.get(secondId)).toMatchObject({ count: 1, title: 'Second', status: 'pending', deliveryIds: ['d-2'] })
+
       h.closeTurn('dot-1', 'completed')
       await h.service.onDotIdle('dot-1')
-      expect(h.inbox.list()[0]!.status).toBe('pending')
+      expect(h.inbox.get(firstId)?.status).toBe('delivered')
+      expect(h.inbox.get(secondId)?.status).toBe('pending')
 
       await h.service.flushNotices()
       expect(h.relayed).toHaveLength(2)
-      expect(h.relayed[1]!.text).toContain('×2')
-      expect(h.relayed[1]!.text).toContain('"Merged latest"')
+      expect(h.relayed[1]!.text).toContain('"Second"')
+      expect(h.relayed[1]!.text).not.toContain('×2')
       h.closeTurn('dot-1', 'completed')
       await h.service.onDotIdle('dot-1')
-      expect(h.inbox.list()[0]!.status).toBe('delivered')
+      expect(h.inbox.get(firstId)?.status).toBe('delivered')
+      expect(h.inbox.get(secondId)?.status).toBe('delivered')
+    } finally { rmSync(home, { recursive: true, force: true }) }
+  })
+
+  it('keeps a restart-merged row pending when its read batch carried the older count', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-read-restart-count-'))
+    const domain = memoryDomain()
+    const events = new Map<string, RawEvent[]>()
+    const first = harness(domain, home, events)
+    try {
+      await first.store.setSettings({ ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0 })
+      await first.service.ensureDot()
+      await first.service.submitInbox(inboxEvent({ deliveryId: 'd-1', title: 'First' }))
+      await first.service.flushNotices()
+      expect(first.relayed).toHaveLength(1)
+      expect(first.relayed[0]!.batch?.refs).toEqual([{ kind: 'inbox', id: first.inbox.list()[0]!.id, count: 1 }])
+
+      const second = harness(domain, home, events)
+      expect(await second.service.submitInbox(inboxEvent({ deliveryId: 'd-2', title: 'Merged latest' }))).toBe('merged')
+      expect(second.inbox.list()[0]!.count).toBe(2)
+      second.closeTurn('dot-1', 'completed')
+      await second.service.reconcile()
+      expect(second.inbox.list()[0]).toMatchObject({ status: 'pending', count: 2, title: 'Merged latest' })
+      await second.service.flushNotices()
+      expect(second.relayed).toHaveLength(1)
+      expect(second.relayed[0]!.text).toContain('×2')
+      expect(second.relayed[0]!.text).toContain('"Merged latest"')
+    } finally { rmSync(home, { recursive: true, force: true }) }
+  })
+
+  it('still requeues a pending inbox row when open-time read recovery fails', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-read-open-recovery-'))
+    const domain = memoryDomain()
+    const events = new Map<string, RawEvent[]>()
+    const first = harness(domain, home, events)
+    try {
+      await first.store.setSettings({ ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0 })
+      await first.service.ensureDot()
+      await first.service.submitInbox(inboxEvent({ deliveryId: 'd-1', title: 'First' }))
+
+      const second = harness(domain, home, events)
+      const readEvents = second.host.readEvents
+      let failed = false
+      second.host.readEvents = async (id: string) => {
+        if (!failed) { failed = true; throw new Error('events offline') }
+        return readEvents(id)
+      }
+      await second.service.ensureDot()
+      await second.service.serialSettings(async () => {})
+      expect(second.logs).toContain('dsh-dot: notice read recovery failed: events offline')
+      await second.service.flushNotices()
+      expect(second.relayed).toHaveLength(1)
+      expect(second.relayed[0]!.text).toContain('"First"')
     } finally { rmSync(home, { recursive: true, force: true }) }
   })
 

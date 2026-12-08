@@ -358,6 +358,23 @@ describe('dot inbox', () => {
     expect(ledger.list().find(row => row.sourceId === 'primary')).toMatchObject({ count: 1, title: 'Add feature' })
   })
 
+  it('stores a same-subject row instead of merging into one already in flight', async () => {
+    const ledger = new InboxLedger(memoryInboxTable(), parseInboxRecord)
+    expect(await ledger.submit(event({ deliveryId: 'd-1', title: 'First' }), 1)).toMatchObject({ result: 'stored' })
+    const pending = ledger.list()[0]!
+    const inFlight = (id: string) => id === pending.id
+    expect(await ledger.submit(event({ deliveryId: 'd-2', title: 'Second' }), 2, { inFlight })).toMatchObject({ result: 'stored' })
+    const rows = ledger.list()
+    expect(rows).toHaveLength(2)
+    expect(rows.find(row => row.id === pending.id)).toMatchObject({ count: 1, title: 'First', deliveryIds: ['d-1'] })
+    expect(rows.find(row => row.id !== pending.id)).toMatchObject({ count: 1, title: 'Second', deliveryIds: ['d-2'] })
+
+    const merging = new InboxLedger(memoryInboxTable(), parseInboxRecord)
+    await merging.submit(event({ deliveryId: 'd-1', title: 'First' }), 1)
+    expect(await merging.submit(event({ deliveryId: 'd-2', title: 'Second' }), 2)).toMatchObject({ result: 'merged' })
+    expect(merging.list()[0]).toMatchObject({ count: 2, title: 'Second' })
+  })
+
   it('does not merge pending rows whose subjects only share a long prefix', async () => {
     const ledger = new InboxLedger(memoryInboxTable(), parseInboxRecord)
     const prefix = 'acme/distributed-platform-integration-tests:workflow:Build and test all supported operating systems with database compatibility and integration coverage@feature/add-backward-compatible-external-event-processing-with-durable-inbox-storage-'

@@ -4148,7 +4148,8 @@ export class DotService {
       return 'duplicate'
     }
     const done = await this.serial(async () => {
-      const preview = this.inbox.peek(input, this.now())
+      const inFlight = (id: string) => this.noticeReads.carriesInbox(id)
+      const preview = this.inbox.peek(input, this.now(), { inFlight })
       if (!preview.record) return preview
       // Link and closure updates land BEFORE the inbox record: a failing table
       // throws here, so a webhook retry finds no stored record and redoes them.
@@ -4175,7 +4176,7 @@ export class DotService {
           })
         }
       }
-      return this.inbox.submit(input, this.now())
+      return this.inbox.submit(input, this.now(), { inFlight })
     })
     // queueInboxNotice itself skips a record that already has a queued notice.
     if (done.record) this.queueInboxNotice(done.record)
@@ -6225,7 +6226,7 @@ export class DotService {
     this.backfillManagedRetryHealth()
     void this.serial(async () => {
       if (this.closing || this.resetting || !this.isDot(sessionId)) return
-      await this.recoverNoticeReads(sessionId)
+      try { await this.recoverNoticeReads(sessionId) } catch (error) { this.options.log?.(`dsh-dot: notice read recovery failed: ${messageOf(error)}`) }
       if (this.closing || this.resetting || !this.isDot(sessionId)) return
       this.recoverDecisionWakes()
       this.recoverInbox()

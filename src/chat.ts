@@ -94,28 +94,36 @@ function validSettingsIdleMinutes(line: string): boolean {
 function settingsUpdateBlockEnd(text: string): number {
   if (!text.startsWith(SETTINGS_UPDATE_HEAD)) return 0
   const lines: string[] = []
+  const ends: number[] = []
   let offset = 0
   for (let index = 0; index < 10; index++) {
     const newline = text.indexOf('\n', offset)
     if (newline === -1) {
-      if (index !== 9) return 0
       lines.push(text.slice(offset))
+      ends.push(text.length)
       offset = text.length
-    } else {
-      lines.push(text.slice(offset, newline))
-      offset = newline + 1
+      break
     }
+    lines.push(text.slice(offset, newline))
+    offset = newline + 1
+    ends.push(offset)
+    if (offset >= text.length) break
   }
-  if (lines.length !== 10 || lines[0] !== SETTINGS_UPDATE_HEAD || lines[1] !== SETTINGS_UPDATE_TRUST_LINE) return 0
-  for (const [index, pattern] of SETTINGS_UPDATE_VALUE.entries()) {
+  // Current blocks carry seven values. Historical blocks carried the retired
+  // watchdogMode as an eighth value, and both shapes must disappear from old transcripts.
+  if (lines.length < 9 || lines[0] !== SETTINGS_UPDATE_HEAD || lines[1] !== SETTINGS_UPDATE_TRUST_LINE) return 0
+  for (const [index, pattern] of SETTINGS_UPDATE_VALUE.slice(0, 7).entries()) {
     const line = lines[index + 2]
     if (line === undefined || !pattern.test(line)) return 0
   }
   if (!validSettingsIdleMinutes(lines[8] ?? '')) return 0
+  const count = lines[9] !== undefined && SETTINGS_UPDATE_VALUE[7].test(lines[9]) ? 10 : 9
+  if (lines.length < count) return 0
+  let end = ends[count - 1] ?? 0
   // In a carried prefix the next block is separated by one blank line. The line
   // scan already consumed the first of those two newlines.
-  if (text[offset] === '\n') offset += 1
-  return offset
+  if (text[end] === '\n') end += 1
+  return end
 }
 
 /** Remove trusted settings context that machinery prepended to a real model-facing message. */

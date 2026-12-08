@@ -8,7 +8,7 @@ import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 import type { ViewNode } from '@klarkxy/dsh-deep-view/contracts'
 import { GITHUB_AUTHOR_ASSOCIATIONS } from './contracts.ts'
-import { SETTING_FIELDS, WATCHDOG_MODES, WATCHDOG_SIGNALS, type AgreementEntry, type CognitionEntry, type CognitionVersion, type DotContextUsage, type DotUsageOffset, type InboxRecord, type Proposal, type ProposalTarget, type RecipeRecord, type SettingField, type TaskLink, type ReflectionRun, type ScheduleRecord, type TaskRecord } from './contracts.ts'
+import { SETTING_FIELDS, WATCHDOG_MODES, WATCHDOG_SIGNALS, type AgreementEntry, type CognitionEntry, type CognitionVersion, type DotContextUsage, type DotUsageOffset, type InboxRecord, type Proposal, type ProposalTarget, type RecipeRecord, type SettingField, type TaskLink, type WatchdogSignalType, type ReflectionRun, type ScheduleRecord, type TaskRecord } from './contracts.ts'
 import { maxEntrySuffix, migrateAgreementEntries, migrateCognitionEntries } from './memory.ts'
 import { migrateTaskPermissionBaseline, TASK_PERMISSIONS } from './settings.ts'
 import { coreSettingsSnapshotSchema, type DotCoreSettingsSnapshot } from './core-settings.ts'
@@ -513,6 +513,8 @@ const watchdogVerdictSchema = z.object({
   evidence: z.array(z.string()),
 }).strict()
 
+const WATCHDOG_SIGNAL_SCHEMA: z.ZodType<WatchdogSignalType> = z.enum(WATCHDOG_SIGNALS)
+
 const watchdogHitEntrySchema = z.object({
   kind: z.literal('hit'),
   id: z.string().min(1),
@@ -522,7 +524,7 @@ const watchdogHitEntrySchema = z.object({
   inputRef: z.string().min(1),
   inputRevision: z.number().int(),
   sessionId: z.string().min(1),
-  signal: z.enum(WATCHDOG_SIGNALS),
+  signal: WATCHDOG_SIGNAL_SCHEMA,
   runPhase: z.string(),
   mode: z.enum(WATCHDOG_MODES),
   evidence: z.array(z.string()),

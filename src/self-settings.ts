@@ -23,6 +23,10 @@ function settingText(field: SettingField | 'unknown', value: unknown): string {
   return field === 'mcpServers' && value !== null && value !== undefined ? Object.keys(value).join(', ') || '(empty)' : textOf(value)
 }
 
+const RETIRED_WATCHDOG_FIELDS = new Set<SettingField>(['watchdogMode', 'watchdogModel'])
+const RETIRED_WATCHDOG_MESSAGE = 'watchdogMode and watchdogModel were retired with the run watchdog (#107); run health is tracked by the lifecycle tracker.'
+const retiredWatchdogField = (field: SettingField): boolean => RETIRED_WATCHDOG_FIELDS.has(field)
+
 const equal = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right)
 const UNDONE = 'setting:self-undone'
 
@@ -54,7 +58,6 @@ export function settingsUpdateBlock(settings: DotSettings): string {
     `defaultTaskPreset: ${core.defaultTaskPreset}`,
     `reflection: ${core.reflection}`,
     `idleCheckMinutes: ${core.idleCheckMinutes}`,
-    `watchdogMode: ${core.watchdogMode}`,
   ].join('\n')
 }
 
@@ -73,7 +76,7 @@ export class SelfSettings {
     const knowledge = await this.dot.knowledgeView()
     const locale = this.dot.locale ?? 'zh'
     const locks = this.dot.store.settings.locks ?? {}
-    const fields = SETTING_FIELDS.map(field => `${field}${locks[field] ? ' [locked by the human]' : ''}: ${settingText(field, valueOf(this.dot.store.settings, field, agreementsText(knowledge.agreements.entries), locale))}`)
+    const fields = SETTING_FIELDS.filter(field => !retiredWatchdogField(field)).map(field => `${field}${locks[field] ? ' [locked by the human]' : ''}: ${settingText(field, valueOf(this.dot.store.settings, field, agreementsText(knowledge.agreements.entries), locale))}`)
     const pending = this.pendingSettingProposals().map(proposal => {
       const field = proposal.target.kind === 'setting' ? proposal.target.field : 'unknown'
       return `${proposal.id} · ${field}: ${proposal.reason}`
@@ -88,6 +91,7 @@ export class SelfSettings {
   }
 
   private async proposeNow(input: { field: string; value: unknown; reason: string }): Promise<{ message: string; changed: boolean }> {
+    if (input.field === 'watchdogMode' || input.field === 'watchdogModel') throw new DotError('dot/invalid', RETIRED_WATCHDOG_MESSAGE)
     const field = lockedField(this.dot.store.settings, input.field)!
     if (!input.reason.trim()) throw new DotError('dot/invalid', 'reason must explain why the change helps')
     const locale = this.dot.locale ?? 'zh'
@@ -148,11 +152,17 @@ export class SelfSettings {
   /** Decide one pending setting proposal. The caller owns the settings serial lane. */
   async decideNow(proposal: Proposal, allow: boolean): Promise<{ message: string; changed: boolean }> {
     if (proposal.target.kind !== 'setting') throw new DotError('dot/invalid', `proposal ${proposal.id} is not a settings proposal`)
-    const field = lockedField(this.dot.store.settings, proposal.target.field)!
+    const field = retiredWatchdogField(proposal.target.field)
+      ? proposal.target.field
+      : lockedField(this.dot.store.settings, proposal.target.field)!
     const decidedAt = Date.now()
     if (!allow) {
       await this.dot.store.putProposal({ ...proposal, status: 'declined', decidedAt })
       return { message: `Declined ${proposal.id}; no settings changed.`, changed: false }
+    }
+    if (retiredWatchdogField(field)) {
+      await this.dot.store.putProposal({ ...proposal, status: 'approved', decidedAt })
+      return { message: `Approved ${proposal.id}; ${RETIRED_WATCHDOG_MESSAGE} No settings changed.`, changed: false }
     }
     const locale = this.dot.locale ?? 'zh'
     const knowledge = await this.dot.knowledgeView()

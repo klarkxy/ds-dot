@@ -220,4 +220,34 @@ describe('dot card approval layout', () => {
     expect(confirm.className).toContain('dsh-stub-button--primary')
     await act(async () => root.unmount())
   })
+
+  it('does not flash settled or local-only before card.detail resolves on initial mount', async () => {
+    let resolveDetail!: (value: unknown) => void
+    const call = vi.fn((endpoint: string) => endpoint === 'card.detail'
+      ? new Promise(resolve => { resolveDetail = resolve })
+      : Promise.resolve({ notificationPending: false }))
+    const view = { type: 'confirm', id: 'ok', confirmLabel: 'Confirm', cancelLabel: 'Cancel' }
+    const { Card } = createDotCards(call)
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => {
+      root.render(<Card sessionId="s" callId="c" presentation={{ owner: 'dsh-deep-view', title: 'Deploy', view, viewId: 'card-loading', interactive: true, awaitReply: true }} />)
+    })
+
+    // First frame while card.detail is in flight: buttons stay visible (not settled) and no local-only note flashes,
+    // while submission remains blocked until card.detail confirms pending state.
+    expect(document.body.textContent ?? '').not.toContain('Local preview only')
+    const confirmDuringLoad = [...document.querySelectorAll('button')].find(button => button.textContent === 'Confirm')
+    expect(confirmDuringLoad).toBeDefined()
+    await act(async () => { confirmDuringLoad?.click() })
+    expect(call).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveDetail({ id: 'card-loading', expired: false })
+      await Promise.resolve()
+    })
+    const confirmReady = [...document.querySelectorAll('button')].find(button => button.textContent === 'Confirm')!
+    await act(async () => { confirmReady.click() })
+    expect(call).toHaveBeenCalledWith('card.answer', expect.objectContaining({ viewId: 'card-loading' }))
+    await act(async () => root.unmount())
+  })
 })

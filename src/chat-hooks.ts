@@ -17,6 +17,11 @@ const RETRY_MS = 2_000
 const ECHO_MS = 60_000
 const STICK_PX = 96
 const UNDO_REMINDER_MS = 4_500
+
+function isPageHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+}
+
 interface ChatState {
   readonly snapshot?: ChatSnapshot
   readonly items: readonly ChatItem[]
@@ -73,8 +78,17 @@ export function useBoard(api: ChatApi, feedBoardRev?: number): [BoardView | unde
   useEffect(() => {
     const lifetime = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
+    let inFlight = false
+    const schedule = () => {
+      if (lifetime.signal.aborted || isPageHidden() || inFlight) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => { timer = undefined; run() }, pollMs)
+    }
     // An unchanged poll keeps the old object, so the chat and the board do not redraw every few seconds.
     const run = () => {
+      if (lifetime.signal.aborted || inFlight) return
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      inFlight = true
       api.board(lifetime.signal).then(next => {
         if (lifetime.signal.aborted) return
         const text = JSON.stringify(next)
@@ -83,16 +97,29 @@ export function useBoard(api: ChatApi, feedBoardRev?: number): [BoardView | unde
       }, failure => {
         if (!lifetime.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure))
       }).finally(() => {
-        if (!lifetime.signal.aborted) timer = setTimeout(run, pollMs)
+        inFlight = false
+        schedule()
       })
     }
+    const onVisibility = () => {
+      if (isPageHidden()) {
+        if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      } else {
+        run()
+      }
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
     run()
-    return () => { lifetime.abort(); if (timer !== undefined) clearTimeout(timer) }
+    return () => {
+      lifetime.abort()
+      if (timer !== undefined) clearTimeout(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [api, round, feedBoardRev, pollMs])
   return [view, error, useCallback(() => setRound(value => value + 1), [])]
 }
 
-export function useRecipes(api: ChatApi): [readonly RecipeBoardRow[], string | undefined, () => void] {
+export function useRecipes(api: ChatApi, feedBoardRev?: number): [readonly RecipeBoardRow[], string | undefined, () => void] {
   const [rows, setRows] = useState<readonly RecipeBoardRow[]>([])
   const [error, setError] = useState<string>()
   const [round, setRound] = useState(0)
@@ -101,9 +128,18 @@ export function useRecipes(api: ChatApi): [readonly RecipeBoardRow[], string | u
     if (!api.recipes) return
     const lifetime = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
-    // Same cadence and unchanged-text optimisation as the board poll; a failed
-    // poll surfaces an error but keeps the last good rows.
+    let inFlight = false
+    const schedule = () => {
+      if (lifetime.signal.aborted || isPageHidden() || inFlight) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => { timer = undefined; run() }, BOARD_FALLBACK_POLL_MS)
+    }
+    // Unchanged-text optimisation plus 30s fallback cadence and hidden-tab pause;
+    // a failed poll surfaces an error while keeping the last good rows.
     const run = () => {
+      if (lifetime.signal.aborted || inFlight) return
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      inFlight = true
       api.recipes!(lifetime.signal).then(next => {
         if (lifetime.signal.aborted) return
         const text = JSON.stringify(next)
@@ -112,12 +148,25 @@ export function useRecipes(api: ChatApi): [readonly RecipeBoardRow[], string | u
       }, failure => {
         if (!lifetime.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure))
       }).finally(() => {
-        if (!lifetime.signal.aborted) timer = setTimeout(run, BOARD_POLL_MS)
+        inFlight = false
+        schedule()
       })
     }
+    const onVisibility = () => {
+      if (isPageHidden()) {
+        if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      } else {
+        run()
+      }
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
     run()
-    return () => { lifetime.abort(); if (timer !== undefined) clearTimeout(timer) }
-  }, [api, round])
+    return () => {
+      lifetime.abort()
+      if (timer !== undefined) clearTimeout(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [api, round, feedBoardRev])
   return [rows, error, useCallback(() => setRound(value => value + 1), [])]
 }
 

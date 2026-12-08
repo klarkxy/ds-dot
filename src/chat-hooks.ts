@@ -160,12 +160,33 @@ interface LocalEcho {
   readonly at: number
   readonly images: readonly ChatImage[]
   readonly files: readonly ChatFileReceipt[]
+  readonly baselineKeys: ReadonlySet<string>
+}
+
+function matchesEcho(item: ChatItem, echo: LocalEcho): boolean {
+  return item.kind === 'user'
+    && item.text.trim() === echo.text
+    && (item.images?.length ?? 0) === echo.images.length
+    && (item.files?.length ?? 0) === echo.files.length
+    && echo.files.every((file, index) => item.files?.[index]?.name === file.name && item.files?.[index]?.bytes === file.bytes)
+}
+
+function resolveEchoes(items: readonly ChatItem[], echoes: readonly LocalEcho[]): { readonly pending: LocalEcho[]; readonly claimed: ReadonlySet<string> } {
+  const claimed = new Set<string>()
+  if (echoes.length === 0) return { pending: [], claimed }
+  const pending: LocalEcho[] = []
+  for (const echo of echoes) {
+    const match = items.find(item => !echo.baselineKeys.has(item.key) && !claimed.has(item.key) && matchesEcho(item, echo))
+    if (match) claimed.add(match.key)
+    else pending.push(echo)
+  }
+  return { pending, claimed }
 }
 
 /**
- * Local echoes for sends the host has not logged yet. An echo leaves once the
- * feed holds a matching message sent after it; pendingEchoes is filtered during
- * render as well, so the frame that brings the logged copy never shows both.
+ * Local echoes for sends the host has not logged yet. Each echo snapshots the
+ * user item keys already in the feed and matches newly arrived items 1-to-1 in
+ * FIFO order, so rapid identical messages never drop against an older copy.
  */
 export function useLocalEchoes(items: readonly ChatItem[]): {
   pendingEchoes: readonly LocalEcho[]
@@ -173,16 +194,28 @@ export function useLocalEchoes(items: readonly ChatItem[]): {
   removeEcho: (echo: LocalEcho) => void
 } {
   const [echoes, setEchoes] = useState<LocalEcho[]>([])
-  const delivered = useCallback((echo: LocalEcho) => items.some(item => item.kind === 'user' && item.text.trim() === echo.text && (item.images?.length ?? 0) === echo.images.length && (item.files?.length ?? 0) === echo.files.length && echo.files.every((file, index) => item.files?.[index]?.name === file.name && item.files[index].bytes === file.bytes) && item.at >= echo.at - 5_000), [items])
-  const pendingEchoes = useMemo(() => echoes.filter(echo => !delivered(echo)), [echoes, delivered])
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+  const resolved = useMemo(() => resolveEchoes(items, echoes), [items, echoes])
+  const pendingEchoes = resolved.pending
   useEffect(() => {
     if (echoes.length === 0) return
     const now = Date.now()
-    const left = echoes.filter(echo => now - echo.at < ECHO_MS && !delivered(echo))
-    if (left.length !== echoes.length) setEchoes(left)
-  }, [echoes, delivered])
+    const left = resolved.pending.filter(echo => now - echo.at < ECHO_MS)
+    if (left.length !== echoes.length) {
+      // Carry keys claimed by pruned echoes into remaining echoes' baselines so
+      // a single server item cannot be reused to clear a second identical echo.
+      setEchoes(resolved.claimed.size === 0
+        ? left
+        : left.map(echo => ({ ...echo, baselineKeys: new Set([...echo.baselineKeys, ...resolved.claimed]) })))
+    }
+  }, [echoes, resolved])
   const pushEcho = useCallback((text: string, images: readonly ChatImage[], files: readonly ChatFileReceipt[]) => {
-    const echo: LocalEcho = { text, at: Date.now(), images, files }
+    const baselineKeys = new Set<string>()
+    for (const item of itemsRef.current) {
+      if (item.kind === 'user') baselineKeys.add(item.key)
+    }
+    const echo: LocalEcho = { text, at: Date.now(), images, files, baselineKeys }
     setEchoes(list => [...list, echo])
     return echo
   }, [])

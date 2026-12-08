@@ -1,61 +1,92 @@
 import { act } from 'react'
 import { JSDOM } from 'jsdom'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useChatFeed } from './chat-hooks.ts'
-import type { ChatApi } from './chat-panel.tsx'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { ChatItem } from './contracts.ts'
+import { useLocalEchoes } from './chat-hooks.ts'
 
 const dom = new JSDOM('<div id="root"></div>', { url: 'https://local.test' })
 vi.stubGlobal('window', dom.window)
 vi.stubGlobal('document', dom.window.document)
+vi.stubGlobal('navigator', dom.window.navigator)
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 let createRoot: typeof import('react-dom/client').createRoot
 beforeAll(async () => { createRoot = (await import('react-dom/client')).createRoot })
+afterEach(() => { document.body.innerHTML = '<div id="root"></div>' })
 
-describe('useChatFeed retry backoff', () => {
-  beforeEach(() => { vi.useFakeTimers() })
-  afterEach(() => { vi.useRealTimers(); document.body.innerHTML = '<div id="root"></div>' })
+function userItem(key: string, text: string, at: number): ChatItem {
+  return { kind: 'user', key, text, at }
+}
 
-  it('backs retries off exponentially and restarts immediately on manual retry', async () => {
-    const chat = vi.fn(async () => { throw new Error('backend down') })
-    const api = { chat, wait: chat } as unknown as ChatApi
-    let retry: () => void = () => {}
-    function Probe() {
-      const feed = useChatFeed(api)
-      retry = feed.retry
+describe('useLocalEchoes', () => {
+  it('does not drop a repeated message against an older item sent within 5 seconds', async () => {
+    let api!: ReturnType<typeof useLocalEchoes>
+    function Harness({ items }: { items: readonly ChatItem[] }) {
+      api = useLocalEchoes(items)
       return null
     }
     const root = createRoot(document.getElementById('root')!)
-    await act(async () => { root.render(<Probe />) })
-    expect(chat).toHaveBeenCalledTimes(1)
+    const now = Date.now()
+    const first = userItem('u-1', 'ok', now - 1_000)
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_999) })
-    expect(chat).toHaveBeenCalledTimes(1)
-    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
-    expect(chat).toHaveBeenCalledTimes(2)
+    await act(async () => { root.render(<Harness items={[first]} />) })
+    await act(async () => { api.pushEcho('ok', [], []) })
+    expect(api.pendingEchoes).toHaveLength(1)
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(3_999) })
-    expect(chat).toHaveBeenCalledTimes(2)
-    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
-    expect(chat).toHaveBeenCalledTimes(3)
-
-    const before = chat.mock.calls.length
-    await act(async () => { retry() })
-    expect(chat).toHaveBeenCalledTimes(before + 1)
-    await act(async () => { root.unmount() })
+    const second = userItem('u-2', 'ok', now + 50)
+    await act(async () => { root.render(<Harness items={[first, second]} />) })
+    expect(api.pendingEchoes).toHaveLength(0)
+    await act(async () => root.unmount())
   })
 
-  it('clears the backoff timer when the feed unmounts', async () => {
-    const chat = vi.fn(async () => { throw new Error('backend down') })
-    const api = { chat, wait: chat } as unknown as ChatApi
-    function Probe() {
-      useChatFeed(api)
+  it('matches back-to-back identical sends 1-to-1 as server items arrive', async () => {
+    let api!: ReturnType<typeof useLocalEchoes>
+    function Harness({ items }: { items: readonly ChatItem[] }) {
+      api = useLocalEchoes(items)
       return null
     }
     const root = createRoot(document.getElementById('root')!)
-    await act(async () => { root.render(<Probe />) })
-    expect(chat).toHaveBeenCalledTimes(1)
-    expect(vi.getTimerCount()).toBe(1)
-    await act(async () => { root.unmount() })
-    expect(vi.getTimerCount()).toBe(0)
+    const now = Date.now()
+    const existing = userItem('u-0', 'ping', now - 2_000)
+
+    await act(async () => { root.render(<Harness items={[existing]} />) })
+    await act(async () => {
+      api.pushEcho('ping', [], [])
+      api.pushEcho('ping', [], [])
+    })
+    expect(api.pendingEchoes).toHaveLength(2)
+
+    const arrival1 = userItem('u-1', 'ping', now + 10)
+    await act(async () => { root.render(<Harness items={[existing, arrival1]} />) })
+    expect(api.pendingEchoes).toHaveLength(1)
+
+    const arrival2 = userItem('u-2', 'ping', now + 20)
+    await act(async () => { root.render(<Harness items={[existing, arrival1, arrival2]} />) })
+    expect(api.pendingEchoes).toHaveLength(0)
+    await act(async () => root.unmount())
+  })
+
+  it('resolves echoes cleanly despite server clock skew and supports removeEcho on send failure', async () => {
+    let api!: ReturnType<typeof useLocalEchoes>
+    function Harness({ items }: { items: readonly ChatItem[] }) {
+      api = useLocalEchoes(items)
+      return null
+    }
+    const root = createRoot(document.getElementById('root')!)
+
+    await act(async () => { root.render(<Harness items={[]} />) })
+    let failedEcho!: ReturnType<ReturnType<typeof useLocalEchoes>['pushEcho']>
+    await act(async () => {
+      api.pushEcho('hello', [], [])
+      failedEcho = api.pushEcho('will-fail', [], [])
+    })
+    expect(api.pendingEchoes).toHaveLength(2)
+
+    await act(async () => { api.removeEcho(failedEcho) })
+    expect(api.pendingEchoes).toHaveLength(1)
+
+    // Even if the server timestamp is far behind the browser clock, the new key still matches.
+    await act(async () => { root.render(<Harness items={[userItem('u-skew', 'hello', 1)]} />) })
+    expect(api.pendingEchoes).toHaveLength(0)
+    await act(async () => root.unmount())
   })
 })

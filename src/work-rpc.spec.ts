@@ -106,8 +106,10 @@ async function readyChange(h: Awaited<ReturnType<typeof setup>>, title = 'Ship',
     inputRef: current.currentInputRef, inputRevision: current.currentRevision,
     reviewRunId: review.run.id, reviewerSessionId: h.store.work.run(review.run.id)!.sessionId, subject,
   })
-  if (!('id' in verified) || !verified.subjectKey) throw new Error('verification failed')
-  return { change, run, review: review.run, subject, verified, current }
+  if (!('id' in verified)) throw new Error('verification failed')
+  const subjectKey = verified.subjectKey
+  if (subjectKey === undefined) throw new Error('missing subjectKey')
+  return { change, run, review: review.run, subject, verified: { ...verified, subjectKey }, current }
 }
 
 describe('work.* RPC contract', () => {
@@ -126,11 +128,11 @@ describe('work.* RPC contract', () => {
   it('work.accept applies the same versioned check as the model accept', async () => {
     const h = await setup()
     const { change, verified, current } = await readyChange(h)
-    const stale = await h.service.acceptWork(change.id, verified.id, current.currentInputRef, verified.subjectKey!, 'user', {
+    const stale = await h.service.acceptWork(change.id, verified.id, current.currentInputRef, verified.subjectKey, 'user', {
       expectedInputRevision: current.currentRevision - 1, expectedVerificationId: verified.id,
     })
     expect(stale).toMatchObject({ code: 'stale' })
-    const accepted = await h.service.acceptWork(change.id, verified.id, current.currentInputRef, verified.subjectKey!, 'user', {
+    const accepted = await h.service.acceptWork(change.id, verified.id, current.currentInputRef, verified.subjectKey, 'user', {
       expectedInputRevision: current.currentRevision, expectedVerificationId: verified.id,
     })
     expect(accepted).toHaveProperty('closeout')
@@ -249,7 +251,7 @@ describe('work.* RPC contract', () => {
     const { change, verified, current } = await readyChange(h)
     const pending = await h.service.resumeWorkCloseout(change.id)
     expect(pending).toMatchObject({ ok: true, released: false })
-    const accepted = await h.service.acceptWork(change.id, verified.id, current.currentInputRef, verified.subjectKey!, 'user', {
+    const accepted = await h.service.acceptWork(change.id, verified.id, current.currentInputRef, verified.subjectKey, 'user', {
       expectedInputRevision: current.currentRevision, expectedVerificationId: verified.id,
     })
     expect(accepted).toHaveProperty('closeout')

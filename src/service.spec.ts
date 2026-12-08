@@ -1041,6 +1041,7 @@ describe('DotService segments', () => {
     const second = h.store.dotSessionId!
     expect(second).not.toBe(dot)
     expect(h.calls).toContain(`handoff-view ${dot} ${second}`)
+    expect(h.store.segment).not.toHaveProperty('openCard')
     expect(h.store.segment?.opening).not.toContain('is still open')
 
     // A manual rollover before the user replies keeps forwarding the same open card.
@@ -1048,6 +1049,7 @@ describe('DotService segments', () => {
     const third = await h.service.newSegment()
     expect(third).not.toBe(second)
     expect(h.calls).toContain(`handoff-view ${second} ${third}`)
+    expect(h.store.segment).not.toHaveProperty('openCard')
   })
 
   it('omits the rollover line from the context view when the fixed-prompt guard blocks rollover', async () => {
@@ -8943,8 +8945,10 @@ describe.skipIf(!worktreeGitAvailable)('self-checkout guard and self-upgrade', {
       await h.service.manageRecipe({ action: 'save', name: 'self patch', from_task: created.id })
       const recipe = h.store.recipes[0]!
       expect(recipe.isolation).toBe('worktree')
-      expect(canonicalPath(recipe.dir!)).toBe(canonicalPath(isolation.repoRoot))
-      expect(recipe.dir).not.toContain(TASK_WORKTREES_DIR)
+      const recipeDir = recipe.dir
+      if (recipeDir === undefined) throw new Error('missing recipe dir')
+      expect(canonicalPath(recipeDir)).toBe(canonicalPath(isolation.repoRoot))
+      expect(recipeDir).not.toContain(TASK_WORKTREES_DIR)
       await finishIsolated(h, created.id, cwd => writeFileSync(join(cwd, 'made.ts'), 'made'))
       await h.service.integrateWork(created.id, 'merge')
       await h.service.selfDeploysSettled()

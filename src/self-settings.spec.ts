@@ -248,13 +248,13 @@ describe('Dorothy self settings', () => {
     await h.store.setSettings({ ...h.store.settings, locks: { ...h.store.settings.locks, watchdogMode: true } })
     const frozen = h.store.settings
     const message = await h.self.decide('legacy-wd-mode', true)
-    expect(message).toContain('Approved legacy-wd-mode')
+    expect(message).toContain('Closed legacy-wd-mode')
     expect(message).toContain('No settings changed')
-    const modelMessage = await h.self.decide('legacy-wd-model', true)
-    expect(modelMessage).toContain('Approved legacy-wd-model')
+    const modelMessage = await h.self.decide('legacy-wd-model', false)
+    expect(modelMessage).toContain('Closed legacy-wd-model')
     expect(h.store.settings).toBe(frozen)
-    expect(h.store.proposal('legacy-wd-mode')).toMatchObject({ status: 'approved' })
-    expect(h.store.proposal('legacy-wd-model')).toMatchObject({ status: 'approved' })
+    expect(h.store.proposal('legacy-wd-mode')).toMatchObject({ status: 'declined' })
+    expect(h.store.proposal('legacy-wd-model')).toMatchObject({ status: 'declined' })
   })
 
 })

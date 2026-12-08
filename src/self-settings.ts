@@ -156,13 +156,13 @@ export class SelfSettings {
       ? proposal.target.field
       : lockedField(this.dot.store.settings, proposal.target.field)!
     const decidedAt = Date.now()
+    if (retiredWatchdogField(field)) {
+      await this.dot.store.putProposal({ ...proposal, status: 'declined', decidedAt })
+      return { message: `Closed ${proposal.id}; ${RETIRED_WATCHDOG_MESSAGE} No settings changed.`, changed: false }
+    }
     if (!allow) {
       await this.dot.store.putProposal({ ...proposal, status: 'declined', decidedAt })
       return { message: `Declined ${proposal.id}; no settings changed.`, changed: false }
-    }
-    if (retiredWatchdogField(field)) {
-      await this.dot.store.putProposal({ ...proposal, status: 'approved', decidedAt })
-      return { message: `Approved ${proposal.id}; ${RETIRED_WATCHDOG_MESSAGE} No settings changed.`, changed: false }
     }
     const locale = this.dot.locale ?? 'zh'
     const knowledge = await this.dot.knowledgeView()

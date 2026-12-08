@@ -1,8 +1,7 @@
 import { t, type CopyLocale, type TextKey } from './i18n/index.ts'
 import type { AttentionItem, BoardView, PendingView, ProposalView, TaskRecord } from './contracts.ts'
 import type { DotCardRecord } from './card-state.ts'
-import { acceptPayload, groupWork, lookRequest, parseWorkLook } from './work-board.ts'
-import { workLane } from './work-stage.ts'
+import { acceptPayload, groupWork, lookRequest, parseWorkLook, workLane } from './work-board.ts'
 
 /** How many finished tasks the collapsed group lists once opened. */
 export const FINISHED_SHOWN = 50

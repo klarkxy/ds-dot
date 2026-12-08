@@ -2,8 +2,6 @@
  * Explicit first-match stage tables for a Change, mirroring the ordered-rule
  * classification in superagent `src/core/stage.ts`: the first matching row wins.
  */
-import { acceptPayload, lookRequest, type PendingGlance, type WorkBoardItem } from './work-board.ts'
-
 export type WorkStatus = 'cancelled' | 'rework' | 'unverified' | 'done' | 'review' | 'settling' | 'running' | 'waiting'
 export type WorkLane = 'ended' | 'person' | 'working'
 
@@ -56,13 +54,4 @@ export function workLaneForFacts(facts: WorkLaneFacts): WorkLane {
     if (row.when(facts)) return row.id
   }
   throw new Error('WORK_LANE_STAGES has no unconditional fallback')
-}
-
-export function workLane(item: WorkBoardItem, pending: readonly PendingGlance[]): WorkLane {
-  const look = lookRequest(item, pending)
-  return workLaneForFacts({
-    status: item.status,
-    awaitsAccept: acceptPayload(item) !== undefined,
-    awaitsLook: typeof look === 'object' && look !== null,
-  })
 }

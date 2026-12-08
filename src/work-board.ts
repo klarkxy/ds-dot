@@ -5,8 +5,7 @@
  */
 import type { DotContextUsage, WorkRunRetryStatus } from './contracts.ts'
 import type { TextKey } from './ui-copy.ts'
-import { workLane } from './work-stage.ts'
-import type { WorkStatus } from './work-stage.ts'
+import { workLaneForFacts, type WorkLane, type WorkStatus } from './work-stage.ts'
 export type { WorkStatus } from './work-stage.ts'
 
 export interface WorkScopeView {
@@ -265,6 +264,15 @@ export function workFailure(error: { readonly code?: string; readonly message?: 
   if (/stale|older version|does not match|not waiting/i.test(text)) return 'stale'
   if (/conflict|still open|in-flight|not confirmed stopped/i.test(text)) return 'conflict'
   return 'unknown'
+}
+
+export function workLane(item: WorkBoardItem, pending: readonly PendingGlance[]): WorkLane {
+  const look = lookRequest(item, pending)
+  return workLaneForFacts({
+    status: item.status,
+    awaitsAccept: acceptPayload(item) !== undefined,
+    awaitsLook: typeof look === 'object' && look !== null,
+  })
 }
 
 export function groupWork(items: readonly WorkBoardItem[], pending: readonly PendingGlance[] = []): { readonly needsHuman: readonly WorkBoardItem[]; readonly active: readonly WorkBoardItem[]; readonly done: readonly WorkBoardItem[] } {

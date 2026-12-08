@@ -2,13 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   WORK_LANE_STAGES,
   WORK_STATUS_STAGES,
-  workLane,
   workLaneForFacts,
   workStatus,
   type WorkLaneFacts,
   type WorkStatusFacts,
 } from './work-stage.ts'
-import type { WorkBoardItem } from './work-board.ts'
+import { workLane, type WorkBoardItem } from './work-board.ts'
 
 const facts = (patch: Partial<WorkStatusFacts> = {}): WorkStatusFacts => ({
   cancelled: false,

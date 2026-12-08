@@ -19,6 +19,7 @@ import { launchReservedRun } from './execution.ts'
 import { shouldDeferApprovalToSafeAuto } from './approval-safe-auto.ts'
 import { agreementsSection } from './memory.ts'
 import { settingsUpdateBlock } from './self-settings.ts'
+import { attentionItems } from './board-groups.ts'
 import { PACKAGE_NAME, type PluginManagerLike } from './auto-update.ts'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
@@ -5343,6 +5344,111 @@ describe('task recipes', () => {
     await h.service.confirmFactoryReset(armed.token)
     expect(h.store.recipes).toEqual([])
     expect(h.service.previewFactoryReset().recipes).toBe(0)
+    await h.service.dispose()
+  })
+})
+
+
+describe('DotService attention projection', () => {
+  const textCard = (id: string, number: number, extra: Record<string, unknown> = {}) => ({
+    id, number, sessionId: 'dot1', callId: `call-${id}`, title: `Card ${id}`,
+    view: { type: 'stack' as const, children: [] }, expired: false, shownAt: number,
+    ...extra,
+  })
+
+  const acceptVerification = async (h: ReturnType<typeof setup>, changeId: string, at: number) => {
+    const change = h.store.work.change(changeId)!
+    const recorded = await h.store.work.recordVerification(changeId, [], [], at, {
+      inputRef: change.currentInputRef,
+      inputRevision: change.currentRevision,
+      subject: {
+        workspaceRoot: change.cwd,
+        cwd: change.cwd,
+        baselineRefs: [],
+        artifactRef: `artifact-${changeId}`,
+        changes: [],
+        protectedDirty: [],
+        exclusions: [],
+      },
+    })
+    if (!('id' in recorded)) throw new Error(recorded.message)
+    return recorded
+  }
+
+  const variedAttentionState = async (h: ReturnType<typeof setup>) => {
+    await h.store.addCard(textCard('open', 1, { keepAlive: true }))
+    await h.store.addCard(textCard('expired', 2, { expired: true }))
+    await h.store.addCard(textCard('answered', 3, { answer: { id: 'answered', action: 'approval', values: { confirmed: true } } }))
+    const approval = h.service.pending.open({ kind: 'approval', sessionId: 'task-session', subject: 'deploy the build', humanRequired: true })
+    await h.store.addCard(textCard('approval', 4, { approvalId: approval.id }))
+
+    const acceptChange = await h.service.createWorkChange({ title: 'Needs accept', cwd: '/repo/accept', goal: 'ship', at: 1 })
+    await acceptVerification(h, acceptChange.id, 2)
+
+    const lookChange = await h.service.createWorkChange({ title: 'Needs look', cwd: '/repo/look', goal: 'inspect', at: 3 })
+    const lookVerification = await acceptVerification(h, lookChange.id, 3)
+    await h.service.manageTask({ action: 'decide', task_id: lookChange.id, decision: 'accept', verification_id: lookVerification.id, expected_subject_key: lookVerification.subjectKey })
+
+    const doneChange = await h.service.createWorkChange({ title: 'Done change', cwd: '/repo/done', goal: 'done', at: 4 })
+    const doneVerification = await acceptVerification(h, doneChange.id, 5)
+    if (!doneVerification.subjectKey) throw new Error('missing done subject key')
+    const doneInput = h.store.work.change(doneChange.id)!
+    const look = {
+      read: (ref: string) => ref === doneVerification.subject?.artifactRef ? { root: doneInput.cwd, saved: [], deleted: [], exclusions: [] } : undefined,
+      live: () => [],
+      body: () => undefined,
+    }
+    const accepted = await h.store.work.accept(doneChange.id, doneVerification.id, doneInput.currentInputRef, doneVerification.subjectKey, 'user', 6, {
+      expectedInputRevision: doneInput.currentRevision,
+      expectedVerificationId: doneVerification.id,
+    }, look)
+    if (!('id' in accepted)) throw new Error(accepted.message)
+
+    const cancelledChange = await h.service.createWorkChange({ title: 'Cancelled change', cwd: '/repo/cancelled', goal: 'stop', at: 7 })
+    await h.service.manageTask({ action: 'cancel', task_id: cancelledChange.id })
+
+    await h.store.putProposal({
+      id: 'proposal-human', source: 'dot', target: { kind: 'setting', field: 'scope' },
+      before: 'tracked', after: 'all', reason: 'broaden scope', status: 'pending', createdAt: 8,
+    })
+    await h.store.putProposal({
+      id: 'proposal-reflection', source: 'reflection', target: { kind: 'recipe', recipeId: 'recipe-1', baseRevision: 1, action: 'revise' },
+      before: {}, after: {}, reason: 'reflection only', status: 'pending', createdAt: 9,
+    })
+    return { approval, acceptChange, lookChange, doneChange, cancelledChange }
+  }
+
+  it('matches the board-derived attention output for a varied state', async () => {
+    const h = setup()
+    await variedAttentionState(h)
+    const expected = { items: attentionItems(h.store.cards, h.service.board(), h.service.proposalViews(), h.service.locale) }
+    expect(h.service.attention()).toEqual(expected)
+    expect(expected.items.map(item => item.id)).toEqual(expect.arrayContaining([
+      'card:open',
+      'card:approval',
+      'proposal:proposal-human',
+    ]))
+    expect(expected.items.filter(item => item.kind === 'work').map(item => item.title).sort()).toEqual(['Needs accept', 'Needs look'])
+    expect(expected.items.map(item => item.id)).not.toContain('proposal:proposal-reflection')
+    expect(expected.items.map(item => item.id)).not.toContain('card:expired')
+    expect(expected.items.map(item => item.id)).not.toContain('card:answered')
+    await h.service.dispose()
+  })
+
+  it('does not build the board or schedule run usage', async () => {
+    const h = setup()
+    const state = await variedAttentionState(h)
+    const boardSpy = vi.spyOn(h.store, 'board')
+    const workViewSpy = vi.spyOn(h.store, 'workViewWithLinks')
+    const privateService = h.service as unknown as { scheduleRunUsage(): void }
+    const usageSpy = vi.spyOn(privateService, 'scheduleRunUsage')
+    h.service.attention()
+    expect(boardSpy).not.toHaveBeenCalled()
+    expect(usageSpy).not.toHaveBeenCalled()
+    expect(workViewSpy.mock.calls.map(([changeId]) => changeId).sort()).toEqual([state.acceptChange.id, state.lookChange.id].sort())
+    boardSpy.mockRestore()
+    workViewSpy.mockRestore()
+    usageSpy.mockRestore()
     await h.service.dispose()
   })
 })

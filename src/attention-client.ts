@@ -33,6 +33,8 @@ export interface AttentionWatcher {
   getSnapshot(): AttentionSnapshot
   start(): void
   stop(): void
+  pause(): void
+  resume(): void
 }
 
 const EMPTY_SNAPSHOT: AttentionSnapshot = { count: 0, items: [] }
@@ -56,6 +58,9 @@ export function createAttentionWatcher({ fetch, intervalMs = 15_000, isAttended,
   let failures = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let flight: AbortController | undefined
+  let paused = false
+  let reseedNext = false
+  let generation = 0
 
   const sameItems = (a: readonly AttentionItem[], b: readonly AttentionItem[]): boolean =>
     a.length === b.length && a.every((item, index) => {
@@ -64,17 +69,21 @@ export function createAttentionWatcher({ fetch, intervalMs = 15_000, isAttended,
     })
 
   const poll = async (): Promise<void> => {
-    if (!running || flight) return
+    if (!running || paused || flight) return
     const controller = new AbortController()
+    const pollGeneration = generation
     flight = controller
     try {
       const view = await fetch(controller.signal)
+      if (!running || paused || pollGeneration !== generation) return
       streakLogged = false
       failures = 0
       const items = view.items
-      if (!seeded) {
+      if (!seeded || reseedNext) {
+        seen.clear()
         for (const item of items) seen.add(item.id)
         seeded = true
+        reseedNext = false
       } else {
         const live = new Set<string>()
         for (const item of items) {
@@ -103,7 +112,7 @@ export function createAttentionWatcher({ fetch, intervalMs = 15_000, isAttended,
       }
     } finally {
       if (flight === controller) flight = undefined
-      if (running) {
+      if (running && !paused && pollGeneration === generation) {
         if (timer !== undefined) clearTimeout(timer)
         const delay = failures === 0 ? intervalMs : Math.min(intervalMs * 2 ** failures, 300_000)
         timer = setTimeout(() => { timer = undefined; void poll() }, delay)
@@ -112,6 +121,7 @@ export function createAttentionWatcher({ fetch, intervalMs = 15_000, isAttended,
   }
 
   const onVisibility = () => {
+    if (paused) return
     if (typeof document === 'undefined' || document.visibilityState !== 'visible') return
     // Drop the armed timer so the immediate poll does not start a second loop;
     // a poll already in flight re-arms from its own finally.
@@ -133,10 +143,26 @@ export function createAttentionWatcher({ fetch, intervalMs = 15_000, isAttended,
     },
     stop(): void {
       running = false
+      generation++
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
       if (timer !== undefined) { clearTimeout(timer); timer = undefined }
       flight?.abort()
       flight = undefined
+    },
+    pause(): void {
+      if (paused) return
+      paused = true
+      generation++
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      flight?.abort()
+      flight = undefined
+    },
+    resume(): void {
+      if (!paused) return
+      paused = false
+      reseedNext = true
+      generation++
+      void poll()
     },
   }
 }

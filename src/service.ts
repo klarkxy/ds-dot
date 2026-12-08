@@ -1866,7 +1866,10 @@ export class DotService {
   }
 
   /** The background "needs you" projection the panel-less watcher polls. */
-  attention(): AttentionView { return { items: attentionItems(this.store.cards, this.board(), this.proposalViews(), this.locale) } }
+  attention(): AttentionView {
+    const view = { pending: this.pending.list(), work: this.store.attentionWork() }
+    return { items: attentionItems(this.store.cards, view, this.proposalViews(), this.locale) }
+  }
 
   /** Self-update bookkeeping for the settings panel. */
   updateStatus(): UpdateStatus | undefined { return this.store.updateStatus }

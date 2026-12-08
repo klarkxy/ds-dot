@@ -10,7 +10,7 @@ import type { RenderFactorySlot } from '@klarkxy/dsh-plugin-kit/model-picker'
 import { noteBackendError } from './backend-state.ts'
 import { createDotCards } from './card-client.tsx'
 export { createDotCards } from './card-client.tsx'
-import { useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { BOARD_ROOT, boardCss } from './board.tsx'
 import { CHAT_ROOT, ChatPanel, chatCss, type CardComponent, type ChatApi } from './chat-panel.tsx'
 import { attentionValue, createAttentionWatcher, DESKTOP_NOTIFY_KEY, type AttentionWatcher } from './attention-client.ts'
@@ -208,9 +208,14 @@ export function apply(ctx: Context): void {
  * Sidebar glyph with the background "needs you" count. It renders outside the
  * chat CSS scope, so everything here is inline styles over DSH tokens.
  */
-function DotSidebarIcon({ size, active, watcher, locale: service }: { size?: number; active?: boolean; watcher: AttentionWatcher; locale?: LocaleService }) {
+export function DotSidebarIcon({ size, active, watcher, locale: service }: { size?: number; active?: boolean; watcher: AttentionWatcher; locale?: LocaleService }) {
   const snapshot = useSyncExternalStore(watcher.subscribe, watcher.getSnapshot)
   const locale = useLocale(service)
+  useEffect(() => {
+    if (active !== true) return undefined
+    watcher.pause()
+    return () => watcher.resume()
+  }, [active, watcher])
   const count = snapshot.count
   return (
     <span style={{ position: 'relative', display: 'inline-flex', lineHeight: 0 }}>

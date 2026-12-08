@@ -12,7 +12,7 @@
 - **Clear safety boundaries:** Routine read/test checks run quietly; deletions, pushes, credentials, and uncertain actions pause with confirmation cards. Editing, shell, and plugin tools stay with dispatched tasks.
 - **Files & composer:** Attach any file type with non-ASCII filenames preserved; Dorothy reads attachments and explicit paths read-only while directory searches stay in dispatched tasks.
 - **Recipes & schedules:** Save repeatable workflows once, trigger them on plain-language schedules, and review restore suggestions when a revised recipe underperforms.
-- **Optional watch & integrations:** Lock sensitive settings, poll GitHub issues/PRs/CI via local `gh` (no public URL required), monitor stalled runs with Run Watchdog, and connect Dorothy-only MCP servers with explicit per-tool grants.
+- **Optional watch & integrations:** Lock sensitive settings, poll GitHub issues/PRs/CI via local `gh` (no public URL required), catch fake-running tasks through lifecycle routine checks, and connect Dorothy-only MCP servers with explicit per-tool grants.
 
 ## Install
 
@@ -54,6 +54,6 @@ pnpm typecheck && pnpm test && pnpm build
 
 ## Documentation & License
 
-- [Technical Reference](docs/reference.md) — approval modes, hard-stop patterns, profile options, Watchdog, GitHub polling, and upgrade notes
+- [Technical Reference](docs/reference.md) — approval modes, hard-stop patterns, profile options, run-health checks, GitHub polling, and upgrade notes
 - [Contributing](CONTRIBUTING.md) · [Releasing](docs/releasing.md) · [Notice](NOTICE.md)
 - Licensed under [Apache-2.0](LICENSE)

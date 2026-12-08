@@ -78,7 +78,19 @@ function makeFakeHost(home: string) {
   const created: string[] = []
   let runningDot = false
   let seq = 0
-  const sessionEvents = new Map<string, Array<{ type: string; time: number; data: unknown }>>()
+  const sessionEvents = new Map<string, Array<{ type: string; seq?: number; time: number; data: unknown }>>()
+  let noticeTurn = 0
+  const completeNoticeTurn = (target: string) => {
+    noticeTurn += 1
+    const rows = sessionEvents.get(target) ?? []
+    const at = Math.max(0, ...rows.map(row => row.time))
+    rows.push(
+      { type: 'turn/start', seq: rows.length + 1, time: at + 1, data: { turn: noticeTurn } },
+      { type: 'step/start', seq: rows.length + 2, time: at + 2, data: { turn: noticeTurn } },
+      { type: 'turn/end', seq: rows.length + 3, time: at + 3, data: { turn: noticeTurn, reason: { kind: 'completed' } } },
+    )
+    sessionEvents.set(target, rows)
+  }
   const host = {
     isRunning: (id: string) => (id === 'dot-1' ? runningDot : false),
     setDotRunning: (v: boolean) => { runningDot = v },
@@ -102,15 +114,15 @@ function makeFakeHost(home: string) {
       return 'accepted' as const
     },
     promptReceipts: async () => 1,
-    relay: async (target: string, sender: string, text: string, deliveryId?: string) => {
+    relay: async (target: string, sender: string, text: string, deliveryId?: string, _confirm?: () => boolean, _notice?: unknown, batch?: { id: string; refs: readonly unknown[] }) => {
       relayed.push({ target, sender, text, ...(deliveryId ? { deliveryId } : {}) })
       const rows = sessionEvents.get(target) ?? []
       rows.push({
         type: 'user/message',
         time: 1000,
         data: {
-          content: text,
-          source: { kind: 'agent-message', form: 'relay', deliveryId, senderSessionId: sender },
+          content: batch ? [{ type: 'text', text }] : text,
+          source: { kind: 'agent-message', form: 'relay', deliveryId, senderSessionId: sender, ...(batch ? { dshDot: { batch } } : {}) },
         },
       })
       sessionEvents.set(target, rows)
@@ -135,6 +147,7 @@ function makeFakeHost(home: string) {
     host,
     relayed,
     prompted,
+    completeNoticeTurn,
     nextSeq: () => ++seq,
   }
 }
@@ -895,6 +908,9 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
       await registered[0]!.run(webhookDelivery, new AbortController().signal)
       expect(h.inbox.list()).toHaveLength(1)
       await h.service.flushNotices()
+      expect(h.inbox.list()[0]!.status).toBe('pending')
+      h.completeNoticeTurn('dot-1')
+      await h.service.onDotIdle('dot-1')
       expect(h.inbox.list()[0]!.status).toBe('delivered')
 
       // Switch acme/widgets from Webhook -> Poll
@@ -1329,6 +1345,10 @@ describe('PR-5 mandatory 17+ polling, admission, routing & security scenarios', 
       await h.service.flushNotices()
       expect(h.relayed[0]!.text).toContain('human before bot')
       expect(h.relayed[0]!.text).toContain('From: alice · GitHub association OWNER')
+      expect(h.inbox.list().map(row => row.status)).toEqual(['pending', 'pending'])
+      h.completeNoticeTurn('dot-1')
+      await h.service.onDotIdle('dot-1')
+      expect(h.inbox.list().map(row => row.status)).toEqual(['delivered', 'delivered'])
 
       const closed = await adapter.receive({
         source: 'github', sourceId: 'primary-github', deliveryId: 'gh-poll:quiet-close',

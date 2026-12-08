@@ -41,7 +41,7 @@ function harness(initial: Readonly<Record<string, DotMcpServer>>, options: { sta
     plugin(_plugin: unknown, config: Record<string, unknown>) {
       if (config.url === 'https://fail.example/mcp') throw new Error('mount boom')
       mounts.push(config)
-      const fiber: FakeFiber = { _status: { state: 'connecting', attempt: 0 }, _watchers: [], dispose: vi.fn(async () => {}) }
+      const fiber: FakeFiber = { _status: { state: 'connecting' }, _watchers: [], dispose: vi.fn(async () => {}) }
       fibers.push(fiber)
       return fiber
     },

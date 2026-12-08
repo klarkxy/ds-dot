@@ -98,10 +98,10 @@ describe('Dorothy self settings', () => {
   it('keeps a stale proposal instead of overwriting a newer human edit', async () => {
     const h = setup()
     await h.self.propose({ field: 'taskPermission', value: 'danger-full-access', reason: 'faster' })
-    await h.store.setSettings({ ...DEFAULT_SETTINGS, taskPermission: 'default' })
+    await h.store.setSettings({ ...DEFAULT_SETTINGS, taskPermission: 'safe-auto' })
     const id = h.store.proposals[0]!.id
     await expect(h.self.decide(id, true)).rejects.toMatchObject({ code: 'dot/proposal-stale' })
-    expect(h.store.settings.taskPermission).toBe('default')
+    expect(h.store.settings.taskPermission).toBe('safe-auto')
     expect(h.store.proposals).toHaveLength(1)
     expect(await h.self.decide(id, false)).toContain('no settings changed')
   })

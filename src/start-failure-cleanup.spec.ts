@@ -94,7 +94,7 @@ describe('baseline capture failure cleans only a fresh unsent reservation', () =
     let reset: Promise<unknown> | undefined
     try {
       const change = await h.service.createWorkChange({ title: 'Save', goal: 'edit', cwd: h.project })
-      if (!('id' in change)) throw new Error(change.message)
+      if (typeof change.id !== 'string') throw new Error('change was not created')
       const reserved = await h.service.reserveWorkRun({
         changeId: change.id, root: { workspaceRoot: h.project }, writeScope: { kind: 'paths', paths: [{ path: 'doc.md', type: 'file' }] },
       })

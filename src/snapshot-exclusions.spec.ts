@@ -38,7 +38,7 @@ it('matches a baseline through a root junction without following child links', a
     symlinkSync(root, alias, type)
     symlinkSync(outside, join(root, 'escape'), type)
     const body = Buffer.from('body')
-    const manifest = { root, saved: [{ path: 'file.txt', sha256: sha256(body), bytes: body.length }], deleted: [] }
+    const manifest = { root, empty: false, saved: [{ path: 'file.txt', sha256: sha256(body), bytes: body.length }], deleted: [] }
     const run = { cwd: alias, workspaceRoot: alias, writeScope: { kind: 'workspace-exclusive' as const } }
     expect(baselineCaptures({ ...run, cwd: outside, workspaceRoot: outside }, manifest).ok).toBe(false)
     expect(baselineCaptures({ ...run, writeScope: { kind: 'paths', paths: [{ path: 'escape/file.txt', type: 'file' }] } }, manifest).ok).toBe(false)
@@ -537,7 +537,6 @@ function workHarness() {
     host: host as never,
     store,
     homeDir: home,
-    notes: { path: join(home, 'memory.md'), read: async () => '', readCognition: async () => '' },
     approvalGraceMs: 0,
     timer: { set: () => 1, clear: () => {}, now: () => 1000 },
     now: () => 1000,

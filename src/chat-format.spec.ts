@@ -22,8 +22,10 @@ describe('chat-format', () => {
       '  Linked task: chg-1 "Fix" (active)',
     ].join(String.fromCharCode(10)))
     expect(parsed.entries[0]).toMatchObject({ kind: 'inbox', sessionId: 'dot' })
-    expect(parsed.entries[0]?.summary).toContain('From: alice · GitHub association OWNER')
-    expect(parsed.entries[0]?.summary).toContain('Linked task: chg-1')
+    const entry = parsed.entries[0]
+    if (!entry || entry.kind === 'reminder') throw new Error('inbox notice missing')
+    expect(entry.summary).toContain('From: alice · GitHub association OWNER')
+    expect(entry.summary).toContain('Linked task: chg-1')
     expect(parsed.fallback).toBeUndefined()
   })
 

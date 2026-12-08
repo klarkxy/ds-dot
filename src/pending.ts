@@ -109,7 +109,7 @@ export class PendingHub {
 
   forSession(sessionId: string): PendingView[] { return this.list().filter(view => view.sessionId === sessionId) }
 
-  /** Wait intervals (closed + open up to `now`) for one session, used by Watchdog netActiveMs. */
+  /** Wait intervals (closed + open up to `now`) for one session, used by lifecycle idle-time accounting. */
   waitIntervals(sessionId: string, now = this.now()): WaitInterval[] {
     const out: WaitInterval[] = [...(this.closedIntervals.get(sessionId) ?? [])]
     for (const entry of this.entries.values()) {

@@ -50,7 +50,6 @@ import { dotDomain, parseInboxRecord, parsePeerDelivery, parseTask } from './sto
 import { DotStore, type DotDomainHandle } from './store.ts'
 import { DOT_INHERITED_ALLOW } from './tools.ts'
 import { copyLocale, fillText, t } from './ui-copy.ts'
-import { WATCHDOG_INSTRUCTIONS, WATCHDOG_PRESET_ID } from './watchdog.ts'
 
 export const name = PLUGIN_NAME
 export const inject = ['storageDomain', 'sessions', 'sessionController', 'workspaceRegistry', 'sessionQuery', 'agentPresets', 'agents', 'agentDefaultModel', 'webServer', 'connection'] as const
@@ -293,7 +292,6 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     shouldAccept: (repo, receivedAt) => service.shouldAcceptWebhookDelivery(repo, receivedAt),
   })
   service.startGithubPoll()
-  service.startWatchdog()
   ctx.effect(() => () => {
     unfollow()
     unpending()
@@ -447,43 +445,6 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       invokePresetDispose(current)
     }
   }, 'dot.reflection-preset')
-
-  // The internal read-only watchdog judge preset: zero file/shell/task tools.
-  ctx.effect(() => {
-    const presets = safeAgentPresets()
-    let release: (() => Promise<void>) | undefined
-    let disposed = false
-    const onFailed = (error: unknown) => {
-      logger.error('preset.register-failed', 'Failed to register Dot watchdog preset.', error, { presetId: WATCHDOG_PRESET_ID })
-      safeWarn('dsh-dot: watchdog preset registration failed: %s', error)
-    }
-    try {
-      const register = presets?.register
-      if (typeof register !== 'function') return () => {}
-      void Promise.resolve(register.call(presets, {
-        id: WATCHDOG_PRESET_ID,
-        name: 'Dot watchdog',
-        description: 'Internal strictly read-only run-health judge used when watchdogMode is auto; never used for tasks.',
-        order: 92,
-        plugins: [
-          { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: WATCHDOG_INSTRUCTIONS } },
-          { id: 'time-context', name: '@deepseek-ai/dsh-time-context' },
-        ] as never,
-      })).then((dispose: () => Promise<void>) => {
-        if (disposed) { invokePresetDispose(dispose); return }
-        release = dispose
-        logger.debug('preset.registered', 'Registered Dot watchdog preset.', { presetId: WATCHDOG_PRESET_ID })
-      }, onFailed)
-    } catch (error: unknown) {
-      onFailed(error)
-    }
-    return () => {
-      disposed = true
-      const current = release
-      release = undefined
-      invokePresetDispose(current)
-    }
-  }, 'dot.watchdog-preset')
 
   // Correlate the host audit id (not callId) with its in-memory dot request.
   const approvalWithdrawals = new Map<string, { sessionId: string; withdraw: () => void }>()
@@ -903,24 +864,6 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       handle: async () => {
         await ensureDot()
         return { ok: true, value: await service.clearUsage() }
-      },
-    },
-    'watchdog.diagnostics': {
-      passive: true,
-      handle: () => {
-        return { ok: true, value: service.watchdogDiagnostics() }
-      },
-    },
-    'watchdog.annotate': {
-      handle: async (payload) => {
-        const id = str(payload, 'id').trim()
-        const annotation = field(payload, 'annotation')
-        if (!id || (annotation !== 'accurate' && annotation !== 'false-positive')) {
-          return { ok: false, error: { code: 'dot/invalid', message: 'watchdog.annotate requires id and annotation (accurate | false-positive)' } }
-        }
-        const updated = await service.annotateWatchdogHit(id, annotation)
-        if (!updated) return { ok: false, error: { code: 'dot/not-found', message: `unknown watchdog hit ${id}` } }
-        return { ok: true, value: service.watchdogDiagnostics() }
       },
     },
     'recipes': { passive: true, handle: () => ({ ok: true, value: service.recipeBoard() }) },

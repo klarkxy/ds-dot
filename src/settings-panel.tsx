@@ -11,12 +11,11 @@ import { CapabilitiesMcpPanel, SegmentedChoice } from './capabilities-mcp-panel.
 import {
   DEFAULT_GITHUB_POLL_SETTINGS, GITHUB_ADMISSION_ACTIONS, GITHUB_EVENT_TYPES, GITHUB_POLL_DEFAULT_SOURCE_ID,
   GITHUB_POLL_MAX_INTERVAL_SEC, GITHUB_POLL_MIN_INTERVAL_SEC, GITHUB_SENDER_CLASSES,
-  WATCHDOG_MODES,
   type ApprovalMode, type CapabilityCatalogView, type CapabilityGrant, type DotMcpListView,
   type DotSettings, type FactoryResetPreview, type FactoryResetResult, type GithubAdmissionAction,
   type GithubAdmissionRule, type GithubEventType, type GithubPollSettings, type GithubPollStatusView,
   type GithubPollTestResult, type GithubSenderClass, type KeepaliveInfo, type ModelChoice, type SettingField,
-  type ProposalView, type TakeoverMode, type TaskModelRule, type TaskPermission, type WatchdogMode,
+  type ProposalView, type TakeoverMode, type TaskModelRule, type TaskPermission,
 } from './contracts.ts'
 import { DESKTOP_NOTIFY_KEY } from './attention-client.ts'
 import { isHumanPendingProposal } from './board-groups.ts'
@@ -25,7 +24,7 @@ import { parseWatchdogModelChoice } from './settings.ts'
 import { factoryResetScope, fillText, formatWhen, t, type CopyLocale, type TextKey } from './ui-copy.ts'
 import { ProposalDiff } from './proposal-diff.tsx'
 
-/** null on model, watchdogModel, persona, address, mcpServers or githubPoll goes back to the default. */
+/** null on model, persona, address, mcpServers or githubPoll goes back to the default; retired watchdog fields are tolerated but ignored. */
 export type SettingsPatch = { readonly [K in keyof DotSettings]?: K extends 'model' ? ModelChoice | null : K extends 'watchdogModel' ? string | ModelChoice | null : K extends 'persona' | 'address' ? string | null : K extends 'mcpServers' | 'githubPoll' ? DotSettings[K] | null : DotSettings[K] }
 export type SaveNotice = { readonly kind: 'saved' } | { readonly kind: 'error'; readonly message: string }
 
@@ -1149,7 +1148,7 @@ function GithubSettingsSection({ locale, api, settings, onSave }: {
 
 const LOCK_SETTING_FIELDS: readonly SettingField[] = [
   'model', 'reflection', 'scope', 'approvals', 'questions', 'taskPermission', 'taskModels', 'idleCheckMinutes',
-  'capabilities', 'address', 'persona', 'agreements', 'watchdogMode', 'watchdogModel',
+  'capabilities', 'address', 'persona', 'agreements',
   'mcpServers',
 ]
 
@@ -1220,12 +1219,6 @@ export function SettingsPanel({ locale, api, settings, section = 'all', proposal
   if (chosen && !choices.some(choice => choice.provider === chosen.provider && choice.model === chosen.model)) {
     choices.push({ provider: chosen.provider, model: chosen.model, label: `${chosen.provider} / ${chosen.model}`, efforts: [] })
   }
-  const watchdogChosen = parseWatchdogModelChoice(settings.watchdogModel)
-  const watchdogChoices = [...models.choices ?? []]
-  if (watchdogChosen && !watchdogChoices.some(choice => choice.provider === watchdogChosen.provider && choice.model === watchdogChosen.model)) {
-    watchdogChoices.push({ provider: watchdogChosen.provider, model: watchdogChosen.model, label: `${watchdogChosen.provider} / ${watchdogChosen.model}`, efforts: [] })
-  }
-  const watchdogModes: readonly [WatchdogMode, WatchdogMode, WatchdogMode] = WATCHDOG_MODES
   const approvalModes: readonly [ApprovalMode, ApprovalMode, ApprovalMode] = ['dot', 'human', 'deny']
   const questionModes: readonly [TakeoverMode, TakeoverMode, TakeoverMode] = ['dot', 'human', 'off']
   const permissionModes: readonly [TaskPermission, ...TaskPermission[]] = (livePermissions.includes(settings.taskPermission)
@@ -1475,30 +1468,6 @@ export function SettingsPanel({ locale, api, settings, section = 'all', proposal
                     }}
                   />}
                 />
-              ) : null}
-              <Field label={t(locale, 'sWatchdogMode')} tip={t(locale, 'sWatchdogModeDesc')}>
-                <SegmentedChoice
-                  locale={locale}
-                  label={t(locale, 'sWatchdogMode')}
-                  value={settings.watchdogMode ?? 'observe'}
-                  options={watchdogModes}
-                  labelKeyOf={opt => `sWatchdogMode_${opt}`}
-                  onChange={next => save({ watchdogMode: next })}
-                />
-              </Field>
-              {(settings.watchdogMode ?? 'observe') === 'auto' || Boolean(settings.watchdogModel) ? (
-                <Field label={t(locale, 'sWatchdogModel')} tip={t(locale, 'sWatchdogModelDesc')} help={modelHelp} helpTone={models.failed ? 'warn' : undefined}>
-                  <ModelPickerInput
-                    locale={locale}
-                    renderFactorySlot={renderFactorySlot}
-                    choices={watchdogChoices}
-                    selected={watchdogChosen ? { provider: watchdogChosen.provider, model: watchdogChosen.model } : undefined}
-                    onPick={picked => save({ watchdogModel: `${picked.provider}/${picked.model}` })}
-                    onClear={() => save({ watchdogModel: null })}
-                    followLabel={t(locale, 'sWatchdogModelFollow')}
-                    label={t(locale, 'sWatchdogModel')}
-                  />
-                </Field>
               ) : null}
             </div>
           </div>

@@ -615,7 +615,7 @@ export function apply(ctx: Context): void {
   const self = () => dot().selfSettings
   tool(defineToolInput({
     name: TOOL.settings,
-    description: `Read live settings or change an unlocked setting. action=get (alias: action=read) returns live core switches, settings values, locks and pending proposals. action=propose applies defaultTaskPreset, reflection, idleCheckMinutes (0–1440 minutes; 0 disables), and narrowing scope to tracked immediately; report the change and tell the human they can undo it in Settings > Proposed changes. Widening scope to all and other supported fields queue a proposal for human approval: model, approvals, questions, taskModels, taskPermission, capabilities, mcpServers, watchdogMode (off | observe | auto), watchdogModel ("provider/model" or null for host default), persona, address and agreements (bulk text). Pass value as a JSON-encoded string. Locks and homeDir are human-only; use ${TOOL.agreement} and ${TOOL.cognition} for normal knowledge updates.`,
+    description: `Read live settings or change an unlocked setting. action=get (alias: action=read) returns live core switches, settings values, locks and pending proposals. action=propose applies defaultTaskPreset, reflection, idleCheckMinutes (0–1440 minutes; 0 disables), and narrowing scope to tracked immediately; report the change and tell the human they can undo it in Settings > Proposed changes. Widening scope to all and other supported fields queue a proposal for human approval: model, approvals, questions, taskModels, taskPermission, capabilities, mcpServers, persona, address and agreements (bulk text). Pass value as a JSON-encoded string. Locks and homeDir are human-only; use ${TOOL.agreement} and ${TOOL.cognition} for normal knowledge updates.`,
     parameters: {
       action: { type: 'string', enum: ['get', 'read', 'propose'], required: true, description: 'Operation: get (read is an alias) or propose.' },
       field: { type: 'string', description: 'propose: target setting field name.' },
@@ -693,27 +693,6 @@ export function apply(ctx: Context): void {
     title: 'Capabilities',
   }), false)
 
-  // ── dot_watchdog (strictly read-only diagnostics query) ──────────────────
-  tool(defineToolInput({
-    name: TOOL.watchdog,
-    description: 'Read-only query over Watchdog diagnostics: current watchdogMode/watchdogModel, watchdogStops counter, 14-day false-positive calibration stats, model fallback notices, and recent signal hits with evidence and judge verdicts. Use this to explain why a run was flagged or stopped; Watchdog never auto-modifies prompts or settings (propose setting changes via dot_settings).',
-    parameters: {
-      run_id: { type: 'string', description: 'Optional run id filter.' },
-      task_id: { type: 'string', description: 'Optional change/task id filter.' },
-      signal: { type: 'string', description: 'Optional signal type filter (repeat-tool-call, repeat-tool-error, no-progress, compaction-loop, budget-retry-stall, silent-stall, infra-failure).' },
-      limit: { type: 'integer', description: 'Maximum hits to return (default 15, max 50).' },
-    },
-    execute: async (args) => {
-      const limit = num(args, 'limit')
-      return dot().queryWatchdog({
-        ...(str(args, 'run_id') ? { runId: str(args, 'run_id')! } : {}),
-        ...(str(args, 'task_id') ? { changeId: str(args, 'task_id')! } : {}),
-        ...(str(args, 'signal') ? { signal: str(args, 'signal')! } : {}),
-        ...(limit !== undefined ? { limit } : {}),
-      })
-    },
-    title: 'Watchdog diagnostics',
-  }), true)
 }
 
 /** Shared defaults: text output, serial execution, a generic call card. */

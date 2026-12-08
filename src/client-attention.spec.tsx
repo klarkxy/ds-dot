@@ -1,6 +1,6 @@
 import { act } from 'react'
 import { JSDOM } from 'jsdom'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DotSidebarIcon } from './client.tsx'
 import type { AttentionSnapshot, AttentionWatcher } from './attention-client.ts'
 
@@ -11,9 +11,11 @@ vi.stubGlobal('navigator', dom.window.navigator)
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 let createRoot: typeof import('react-dom/client').createRoot
 beforeAll(async () => { createRoot = (await import('react-dom/client')).createRoot })
+beforeEach(() => {
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+})
 afterEach(() => {
   document.body.innerHTML = '<div id="root"></div>'
-  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
   vi.restoreAllMocks()
 })
 

@@ -171,16 +171,16 @@ function matchesEcho(item: ChatItem, echo: LocalEcho): boolean {
     && echo.files.every((file, index) => item.files?.[index]?.name === file.name && item.files?.[index]?.bytes === file.bytes)
 }
 
-function unresolvedEchoes(items: readonly ChatItem[], echoes: readonly LocalEcho[]): LocalEcho[] {
-  if (echoes.length === 0) return []
+function resolveEchoes(items: readonly ChatItem[], echoes: readonly LocalEcho[]): { readonly pending: LocalEcho[]; readonly claimed: ReadonlySet<string> } {
   const claimed = new Set<string>()
+  if (echoes.length === 0) return { pending: [], claimed }
   const pending: LocalEcho[] = []
   for (const echo of echoes) {
     const match = items.find(item => !echo.baselineKeys.has(item.key) && !claimed.has(item.key) && matchesEcho(item, echo))
     if (match) claimed.add(match.key)
     else pending.push(echo)
   }
-  return pending
+  return { pending, claimed }
 }
 
 /**
@@ -196,13 +196,20 @@ export function useLocalEchoes(items: readonly ChatItem[]): {
   const [echoes, setEchoes] = useState<LocalEcho[]>([])
   const itemsRef = useRef(items)
   itemsRef.current = items
-  const pendingEchoes = useMemo(() => unresolvedEchoes(items, echoes), [items, echoes])
+  const resolved = useMemo(() => resolveEchoes(items, echoes), [items, echoes])
+  const pendingEchoes = resolved.pending
   useEffect(() => {
     if (echoes.length === 0) return
     const now = Date.now()
-    const left = pendingEchoes.filter(echo => now - echo.at < ECHO_MS)
-    if (left.length !== echoes.length) setEchoes(left)
-  }, [echoes, pendingEchoes])
+    const left = resolved.pending.filter(echo => now - echo.at < ECHO_MS)
+    if (left.length !== echoes.length) {
+      // Carry keys claimed by pruned echoes into remaining echoes' baselines so
+      // a single server item cannot be reused to clear a second identical echo.
+      setEchoes(resolved.claimed.size === 0
+        ? left
+        : left.map(echo => ({ ...echo, baselineKeys: new Set([...echo.baselineKeys, ...resolved.claimed]) })))
+    }
+  }, [echoes, resolved])
   const pushEcho = useCallback((text: string, images: readonly ChatImage[], files: readonly ChatFileReceipt[]) => {
     const baselineKeys = new Set<string>()
     for (const item of itemsRef.current) {

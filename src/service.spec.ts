@@ -9454,6 +9454,7 @@ function createMockJobsService() {
   const readCalls: string[] = []
   const readAtCalls: string[] = []
   const waitResolvers = new Map<string, Set<() => void>>()
+  const subscribeCalls: Array<{ owner?: string; owners?: string }> = []
 
   function emit(ev: { type: string; job?: { id: string; label?: string; owner?: string; status: string }; awaited?: boolean }) {
     for (const sub of [...subscribers]) {
@@ -9465,6 +9466,7 @@ function createMockJobsService() {
   const service = {
     events: {
       subscribe(filter: { owner?: string; owners?: string }, listener: (ev: { type: string; job?: { id: string; label?: string; owner?: string; status: string }; awaited?: boolean }) => void) {
+        subscribeCalls.push(filter)
         const entry = { filter, listener }
         subscribers.add(entry)
         return () => { subscribers.delete(entry) }
@@ -9511,6 +9513,7 @@ function createMockJobsService() {
     waitCalls,
     readCalls,
     readAtCalls,
+    subscribeCalls,
     start(id: string, owner: string | undefined, label = id, outputText = '') {
       const job = { id, label, owner, status: 'running', outputText, waited: false }
       jobs.set(id, job)
@@ -9643,6 +9646,7 @@ describe('DotService background quiet wait', () => {
       expect(h.relayed).toHaveLength(1)
       expect(h.relayed[0]!.text).toContain('post-job final answer')
       expect(h.service.quietWaitMs(runSessionId)).toBeGreaterThanOrEqual(0)
+      expect(mockJobs.subscribeCalls).toHaveLength(1)
     } finally {
       await h.service.dispose()
     }

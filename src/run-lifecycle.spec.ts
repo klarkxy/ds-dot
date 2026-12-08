@@ -25,6 +25,50 @@ function fakeRunningTracker(now: () => number, runs = [{ runId: 'run-1', changeI
   })
 }
 
+function createJobsHarness(rows = new Map<string, { id: string; owner?: string; status: string }>()) {
+  const listeners = new Set<(event: { type: string; job?: { id: string; owner?: string; status: string }; owner?: string }) => void>()
+  const listCalls: Array<string | undefined> = []
+  let subscribeCalls = 0
+  const service = {
+    events: {
+      subscribe(_filter: unknown, listener: (event: { type: string; job?: { id: string; owner?: string; status: string }; owner?: string }) => void) {
+        subscribeCalls += 1
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+    },
+    list(caller?: string) {
+      listCalls.push(caller)
+      return [...rows.values()].filter(job => job.owner === undefined || job.owner === caller).map(job => ({ ...job }))
+    },
+  }
+  return {
+    service,
+    rows,
+    listCalls,
+    get subscribeCalls() { return subscribeCalls },
+    start(id: string, owner: string | undefined, status = 'running') {
+      rows.set(id, { id, owner, status })
+      this.emit({ type: 'registered', job: { id, owner, status } })
+    },
+    settle(id: string) {
+      const job = rows.get(id)
+      if (!job) return
+      job.status = 'completed'
+      this.emit({ type: 'settled', job: { ...job } })
+    },
+    remove(id: string) {
+      const job = rows.get(id)
+      if (!job) return
+      rows.delete(id)
+      this.emit({ type: 'removed', job: { ...job } })
+    },
+    emit(event: { type: string; job?: { id: string; owner?: string; status: string }; owner?: string }) {
+      for (const listener of [...listeners]) listener(event)
+    },
+  }
+}
+
 describe('RunLifecycleTracker', () => {
   it('keeps one global jobs events subscription and forwards only lifecycle job events', () => {
     let subscribes = 0
@@ -287,6 +331,202 @@ describe('RunLifecycleTracker', () => {
     })
     expect(await tracker.fakeRunningCandidates(now)).toEqual([])
     expect(tracker.nextFakeRunningDueAt(now)).toBe(16 * 60_000)
+  })
+
+
+  it('reuses the tracker jobs subscription across concurrent settled waits', async () => {
+    const h = createJobsHarness()
+    h.start('j1', 'sess-1')
+    h.start('j2', 'sess-2')
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? h.service : undefined })
+
+    const waits = [
+      tracker.waitForJobsSettled('sess-1', new AbortController().signal),
+      tracker.waitForJobsSettled('sess-1', new AbortController().signal),
+      tracker.waitForJobsSettled('sess-2', new AbortController().signal),
+    ]
+    expect(h.subscribeCalls).toBe(1)
+    tracker.dispose()
+    expect(await Promise.all(waits)).toEqual(['aborted', 'aborted', 'aborted'])
+  })
+
+  it('resolves waited only after the last owned non-except job settles', async () => {
+    const h = createJobsHarness()
+    h.start('j1', 'sess-1')
+    h.start('j-except', 'sess-1')
+    h.start('j-other', 'sess-2')
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? h.service : undefined })
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal, new Set(['j-except']))
+    let resolved = false
+    void wait.then(() => { resolved = true })
+
+    h.settle('j-other')
+    await Promise.resolve()
+    expect(resolved).toBe(false)
+    h.settle('j1')
+    expect(await wait).toBe('waited')
+  })
+
+  it('removes an aborted jobs-settled waiter before later events', async () => {
+    const h = createJobsHarness()
+    h.start('j1', 'sess-1')
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? h.service : undefined })
+    const control = new AbortController()
+    const wait = tracker.waitForJobsSettled('sess-1', control.signal)
+    control.abort()
+    expect(await wait).toBe('aborted')
+
+    h.listCalls.length = 0
+    h.settle('j1')
+    expect(h.listCalls).toEqual([])
+  })
+
+  it('aborts pending jobs-settled waiters on dispose', async () => {
+    const h = createJobsHarness()
+    h.start('j1', 'sess-1')
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? h.service : undefined })
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+    tracker.dispose()
+    expect(await wait).toBe('aborted')
+  })
+
+  it('keeps a jobs-settled waiter working after the jobs service is swapped and resubscribed', async () => {
+    const shared = new Map<string, { id: string; owner?: string; status: string }>()
+    const first = createJobsHarness(shared)
+    const second = createJobsHarness(shared)
+    let current = first
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? current.service : undefined })
+    first.start('j1', 'sess-1')
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+    expect(first.subscribeCalls).toBe(1)
+
+    current = second
+    tracker.ensureBackgroundJobsSubscription()
+    expect(second.subscribeCalls).toBe(1)
+    second.settle('j1')
+    expect(await wait).toBe('waited')
+  })
+
+  it('reports degraded without events.subscribe and empty without a jobs service or live jobs', async () => {
+    const missing = new RunLifecycleTracker({ getService: () => undefined })
+    expect(await missing.waitForJobsSettled('sess-1', new AbortController().signal)).toBe('empty')
+
+    const idleJobs = createJobsHarness()
+    const idleTracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? idleJobs.service : undefined })
+    expect(await idleTracker.waitForJobsSettled('sess-1', new AbortController().signal)).toBe('empty')
+    expect(idleJobs.subscribeCalls).toBe(0)
+
+    const noEvents = { list: () => [{ id: 'j1', owner: 'sess-1', status: 'running' }] }
+    const degraded = new RunLifecycleTracker({ getService: name => name === 'jobs' ? noEvents : undefined })
+    expect(await degraded.waitForJobsSettled('sess-1', new AbortController().signal)).toBe('degraded')
+  })
+
+  it('resolves waiters even when the lifecycle owner filter rejects the event owner', async () => {
+    const h = createJobsHarness()
+    h.start('j1', 'sess-1')
+    const tracker = new RunLifecycleTracker({
+      getService: name => name === 'jobs' ? h.service : undefined,
+      shouldHandleJobOwner: () => false,
+    })
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+    h.settle('j1')
+    expect(await wait).toBe('waited')
+  })
+
+  it('settles a waiter when a swap recheck finds an empty new jobs registry', async () => {
+    const first = createJobsHarness()
+    const second = createJobsHarness()
+    let current: unknown = first.service
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? current : undefined })
+    first.start('j1', 'sess-1')
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+
+    current = second.service
+    tracker.ensureBackgroundJobsSubscription()
+
+    expect(second.subscribeCalls).toBe(1)
+    expect(await wait).toBe('waited')
+  })
+
+  it('settles a waiter when its job ended in the gap before a service swap finished', async () => {
+    const shared = new Map<string, { id: string; owner?: string; status: string }>()
+    const first = createJobsHarness(shared)
+    const second = createJobsHarness(shared)
+    let current: unknown = first.service
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? current : undefined })
+    first.start('j1', 'sess-1')
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+
+    shared.get('j1')!.status = 'completed'
+    current = second.service
+    tracker.ensureBackgroundJobsSubscription()
+
+    expect(await wait).toBe('waited')
+  })
+
+  it('degrades a pending waiter when the jobs service is removed', async () => {
+    const first = createJobsHarness()
+    let current: unknown = first.service
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? current : undefined })
+    first.start('j1', 'sess-1')
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+
+    current = undefined
+    tracker.ensureBackgroundJobsSubscription()
+
+    expect(await wait).toBe('degraded')
+  })
+
+  it('degrades pending waiters when the replacement jobs service cannot publish events', async () => {
+    const first = createJobsHarness()
+    let current: unknown = first.service
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? current : undefined })
+    first.start('j1', 'sess-1')
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+
+    current = { list: (caller?: string) => first.service.list(caller) }
+    tracker.ensureBackgroundJobsSubscription()
+
+    expect(await wait).toBe('degraded')
+  })
+
+  it('degrades a waiter instead of reporting waited when reading jobs for a settled event throws', async () => {
+    const h = createJobsHarness()
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? h.service : undefined })
+    h.start('j1', 'sess-1')
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+    h.service.list = () => { throw new Error('registry offline') }
+
+    h.settle('j1')
+
+    expect(await wait).toBe('degraded')
+  })
+
+  it('returns aborted for a jobs-settled wait while the service is closing', async () => {
+    const h = createJobsHarness()
+    h.start('j1', 'sess-1')
+    const tracker = new RunLifecycleTracker({
+      getService: name => name === 'jobs' ? h.service : undefined,
+      isClosing: () => true,
+    })
+
+    expect(await tracker.waitForJobsSettled('sess-1', new AbortController().signal)).toBe('aborted')
+    expect(h.subscribeCalls).toBe(0)
+  })
+
+  it('removeSession aborts only waiters for that session', async () => {
+    const h = createJobsHarness()
+    h.start('j1', 'sess-1')
+    h.start('j2', 'sess-2')
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? h.service : undefined })
+    const first = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+    const second = tracker.waitForJobsSettled('sess-2', new AbortController().signal)
+
+    tracker.removeSession('sess-1')
+
+    expect(await first).toBe('aborted')
+    h.settle('j2')
+    expect(await second).toBe('waited')
   })
 
 })

@@ -230,59 +230,7 @@ function childrenEnd(subagents: BackgroundSubagentsApi, agent: BackgroundAgentLi
   return tracked
 }
 
-type JobsEndOutcome = 'waited' | 'empty' | 'aborted' | 'degraded'
-
-function jobsEnd(
-  get: ServiceGetter | undefined,
-  sessionId: string,
-  signal: AbortSignal,
-  except?: ReadonlySet<string>,
-): Promise<JobsEndOutcome> {
-  if (signal.aborted) return Promise.resolve('aborted')
-  const jobs = safeGet<BackgroundJobsApi>(get, 'jobs')
-  if (!jobs || ownedLiveJobs(jobs, sessionId, except).length === 0) return Promise.resolve('empty')
-  let events: BackgroundJobsApi['events']
-  try {
-    events = jobs.events
-    if (!events || typeof events.subscribe !== 'function') return Promise.resolve('degraded')
-  } catch {
-    return Promise.resolve('degraded')
-  }
-
-  return new Promise<JobsEndOutcome>(resolve => {
-    let settled = false
-    let unsubscribe: (() => void) | undefined
-    const done = (result: JobsEndOutcome) => {
-      if (settled) return
-      settled = true
-      signal.removeEventListener('abort', onAbort)
-      try { unsubscribe?.() } catch { /* best-effort cleanup */ }
-      resolve(result)
-    }
-    const onAbort = () => done('aborted')
-    signal.addEventListener('abort', onAbort, { once: true })
-    try {
-      unsubscribe = events.subscribe!({ owner: sessionId }, event => {
-        try {
-          if (!event || (event.type !== 'settled' && event.type !== 'removed')) return
-          // rc.5 JobEventHub passes owner === undefined to { owner } filters: double-filter!
-          if (event.job?.owner !== sessionId) return
-          if (ownedLiveJobs(jobs, sessionId, except).length === 0) done('waited')
-        } catch {
-          done('degraded')
-        }
-      })
-    } catch {
-      done('degraded')
-      return
-    }
-    if (settled) {
-      try { unsubscribe?.() } catch { /* already finished during subscribe */ }
-      return
-    }
-    if (ownedLiveJobs(jobs, sessionId, except).length === 0) done('waited')
-  })
-}
+export type JobsEndOutcome = 'waited' | 'empty' | 'aborted' | 'degraded'
 
 /**
  * Wait until all subagent tree work and owned background jobs for `agent` become
@@ -293,6 +241,7 @@ export async function untilQuiet(
   get: ServiceGetter | undefined,
   agent: BackgroundAgentLike,
   signal: AbortSignal,
+  waitJobs: (sessionId: string, signal: AbortSignal, except?: ReadonlySet<string>) => Promise<JobsEndOutcome>,
   except?: ReadonlySet<string>,
 ): Promise<boolean> {
   for (;;) {
@@ -309,7 +258,7 @@ export async function untilQuiet(
       ? await until(childrenEnd(subagents!, agent), signal).catch(() => false as const)
       : false
     if (signal.aborted) return false
-    const jobsOutcome = await jobsEnd(get, agent.id, signal, except)
+    const jobsOutcome = await waitJobs(agent.id, signal, except)
     if (signal.aborted || jobsOutcome === 'aborted' || agent.status !== 'idle') return false
     const jobsWaited = jobsOutcome === 'waited'
     if (!children && !jobsWaited) {

@@ -16,6 +16,18 @@ import {
   type BackgroundJobEvent,
   type ServiceGetter,
 } from './background.ts'
+import { RunLifecycleTracker } from './run-lifecycle.ts'
+
+function quietForTest(
+  get: ServiceGetter | undefined,
+  agent: BackgroundAgentLike,
+  signal: AbortSignal,
+  except?: ReadonlySet<string>,
+): Promise<boolean> {
+  const lifecycle = new RunLifecycleTracker({ getService: get })
+  return untilQuiet(get, agent, signal, (sessionId, waitSignal, excluded) => lifecycle.waitForJobsSettled(sessionId, waitSignal, excluded), except)
+    .finally(() => lifecycle.dispose())
+}
 
 interface HarnessJob {
   id: string
@@ -320,7 +332,7 @@ describe('background quiet-wait engine', () => {
     h.startJob({ id: 'j1', owner: 'w1' })
 
     const ac = new AbortController()
-    const promise = untilQuiet(h.get, agent, ac.signal)
+    const promise = quietForTest(h.get, agent, ac.signal)
     // Simulate job settling while subagent is still finishing, waking worker
     h.settleJob('j1', 'completed')
     agent.status = 'running'
@@ -334,7 +346,7 @@ describe('background quiet-wait engine', () => {
     const child = h.addChild('w1', 'c1', { status: 'running' })
 
     const ac = new AbortController()
-    const promise = untilQuiet(h.get, agent, ac.signal)
+    const promise = quietForTest(h.get, agent, ac.signal)
     ac.abort('stopped')
     expect(await promise).toBe(false)
     child.resolve()
@@ -347,7 +359,7 @@ describe('background quiet-wait engine', () => {
     expect(runningJobs(h.get, 'w1')).toEqual([{ id: 'j1', name: 'j1 (build)' }])
 
     const ac = new AbortController()
-    const promise = untilQuiet(h.get, agent, ac.signal)
+    const promise = quietForTest(h.get, agent, ac.signal)
     const listsBefore = h.listCalls.length
     for (let i = 0; i < 100; i++) h.emitOutput('j1', `line ${i}\n`)
     // High-throughput output events must not poll jobs.list()
@@ -365,17 +377,17 @@ describe('background quiet-wait engine', () => {
     const spy = vi.spyOn(h.subagents, 'waitForTreeWork')
 
     const ac1 = new AbortController()
-    const p1 = untilQuiet(h.get, agent, ac1.signal)
+    const p1 = quietForTest(h.get, agent, ac1.signal)
     ac1.abort()
     expect(await p1).toBe(false)
 
     const ac2 = new AbortController()
-    const p2 = untilQuiet(h.get, agent, ac2.signal)
+    const p2 = quietForTest(h.get, agent, ac2.signal)
     ac2.abort()
     expect(await p2).toBe(false)
 
     const ac3 = new AbortController()
-    const p3 = untilQuiet(h.get, agent, ac3.signal)
+    const p3 = quietForTest(h.get, agent, ac3.signal)
     expect(spy).toHaveBeenCalledTimes(1)
     child.resolve()
     expect(await p3).toBe(true)
@@ -406,11 +418,11 @@ describe('background quiet-wait engine', () => {
 
     // Unowned job must not appear in runningJobs or block untilQuiet
     expect(runningJobs(h.get, 'w1')).toEqual([])
-    expect(await untilQuiet(h.get, agent, new AbortController().signal)).toBe(true)
+    expect(await quietForTest(h.get, agent, new AbortController().signal)).toBe(true)
 
     // When w1 DOES have an owned job, settling the unowned job must not settle w1 prematurely
     h.startJob({ id: 'owned-1', owner: 'w1' })
-    const p = untilQuiet(h.get, agent, new AbortController().signal)
+    const p = quietForTest(h.get, agent, new AbortController().signal)
     h.settleJob('unowned-1', 'completed')
     await Promise.resolve()
     expect(runningJobs(h.get, 'w1')).toHaveLength(1)
@@ -484,7 +496,7 @@ describe('background quiet-wait engine', () => {
       }
       return h.get(name)
     }
-    expect(await untilQuiet(raceGet, agent, new AbortController().signal)).toBe(false)
+    expect(await quietForTest(raceGet, agent, new AbortController().signal)).toBe(false)
   })
 
   it('does not block untilQuiet on idle continuable subagent with parked inbox.nextTurn or inbox.nextStep', async () => {
@@ -492,7 +504,7 @@ describe('background quiet-wait engine', () => {
     const agent = h.makeAgent('w1', 'idle')
     h.addChild('w1', 'child-turn', { continuable: true, parkedNextTurn: true, status: 'idle' })
     h.addChild('w1', 'child-step', { continuable: true, parkedNextStep: true, status: 'idle' })
-    expect(await untilQuiet(h.get, agent, new AbortController().signal)).toBe(true)
+    expect(await quietForTest(h.get, agent, new AbortController().signal)).toBe(true)
   })
 
   it('silently degrades when jobs or subagents are missing or throw', async () => {
@@ -501,7 +513,7 @@ describe('background quiet-wait engine', () => {
 
     const missingGet: ServiceGetter = () => undefined
     expect(runningJobs(missingGet, 'w1')).toEqual([])
-    expect(await untilQuiet(missingGet, agent, new AbortController().signal)).toBe(true)
+    expect(await quietForTest(missingGet, agent, new AbortController().signal)).toBe(true)
     expect(await killJobs(missingGet, 'w1')).toEqual([])
     await expect(stopBackground(missingGet, agent)).resolves.toBeUndefined()
 
@@ -521,7 +533,7 @@ describe('background quiet-wait engine', () => {
       throw new Error('getter boom')
     }
     expect(runningJobs(throwingGet, 'w1')).toEqual([])
-    expect(await untilQuiet(throwingGet, agent, new AbortController().signal)).toBe(true)
+    expect(await quietForTest(throwingGet, agent, new AbortController().signal)).toBe(true)
     await expect(stopBackground(throwingGet, agent)).resolves.toBeUndefined()
   })
 
@@ -542,7 +554,7 @@ describe('background quiet-wait engine', () => {
     })
     const eventsTrapGet: ServiceGetter = name => (name === 'jobs' ? throwingEventsJobs : undefined)
     expect(subscribeJobsEvents(eventsTrapGet, { owners: 'all' }, () => {})).toBeUndefined()
-    expect(await untilQuiet(eventsTrapGet, agent, new AbortController().signal)).toBe(true)
+    expect(await quietForTest(eventsTrapGet, agent, new AbortController().signal)).toBe(true)
 
     const allThrowingJobs = new Proxy({}, {
       get(_target, prop) {
@@ -568,7 +580,7 @@ describe('background quiet-wait engine', () => {
     expect(hasJobsService(trapGet)).toBe(false)
     expect(runningJobs(trapGet, 'w1')).toEqual([])
     expect(subscribeJobsEvents(trapGet, { owners: 'all' }, () => {})).toBeUndefined()
-    expect(await untilQuiet(trapGet, agent, new AbortController().signal)).toBe(true)
+    expect(await quietForTest(trapGet, agent, new AbortController().signal)).toBe(true)
     expect(await killJobs(trapGet, 'w1')).toEqual([])
     await expect(stopBackground(trapGet, 'w1')).resolves.toBeUndefined()
     await expect(stopBackground(trapGet, agent)).resolves.toBeUndefined()
@@ -587,7 +599,7 @@ describe('background quiet-wait engine', () => {
     const proxyGet: ServiceGetter = name => (name === 'jobs' ? proxied : h.get(name))
     h.startJob({ id: 'j-proxy', owner: 'w1' })
     expect(runningJobs(proxyGet, 'w1')).toHaveLength(1)
-    const p = untilQuiet(proxyGet, agent, new AbortController().signal)
+    const p = quietForTest(proxyGet, agent, new AbortController().signal)
     h.settleJob('j-proxy', 'completed')
     expect(await p).toBe(true)
   })

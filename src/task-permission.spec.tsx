@@ -33,7 +33,7 @@ describe('task permission settings', () => {
 describe('run-session permission resolution', () => {
   const runHost = (effective: string, verify = true): DotHost => ({
     setWritable: async () => true,
-    verifyTaskPermission: async (_id, _access, preset) => preset === effective && verify,
+    verifyTaskPermission: async (_id: string, _access: 'read' | 'write', preset: string) => preset === effective && verify,
     effectiveTaskPermission: () => effective,
   } as unknown as DotHost)
 
@@ -87,7 +87,7 @@ describe('capability bundle rows', () => {
     tools: () => undefined,
     mcpManager: () => undefined,
     pluginManager: () => ({ listBundles }),
-    settings: () => ({ capabilities: { grants: {} } }),
+    settings: () => ({ ...DEFAULT_SETTINGS, capabilities: { grants: {} } }),
     locked: [] as readonly string[],
   })
 
@@ -161,7 +161,7 @@ describe('capability bundle rows', () => {
       tools: () => ({ definitions: () => [], get: () => undefined, executable: () => undefined }),
       mcpManager: () => undefined,
       pluginManager: () => undefined,
-      settings: () => ({ capabilities: { grants: { 'builtin:skill': 'auto', 'builtin:plugin-manager': 'auto' } } }),
+      settings: () => ({ ...DEFAULT_SETTINGS, capabilities: { grants: { 'builtin:skill': 'auto', 'builtin:plugin-manager': 'auto' } } }),
       locked: ['dot_task'],
     })
     const applied = await caps.applyToAgent(agentCtx as never, { session: { id: 'dot' } } as never)
@@ -178,7 +178,7 @@ describe('capability bundle rows', () => {
       tools: () => ({ definitions: () => [], get: () => undefined, executable: () => undefined }),
       mcpManager: () => undefined,
       pluginManager: () => undefined,
-      settings: () => ({ capabilities: { grants: {} } }),
+      settings: () => ({ ...DEFAULT_SETTINGS, capabilities: { grants: {} } }),
       locked: ['dot_task'],
     })
     const childOf = async (id: string) => (await caps.catalog()).groups.find(group => group.id === 'builtin')?.children?.find(child => child.id === id)

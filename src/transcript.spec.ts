@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RawEvent } from './chat.ts'
-import { awaitingReply, clipTokens, estimateTokens, exchanges, formatRows, inboundMessageCount, openCardState, transcriptRows } from './transcript.ts'
+import { clipTokens, estimateTokens, exchanges, formatRows, inboundMessageCount, transcriptRows } from './transcript.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
 import { settingsUpdateBlock } from './self-settings.ts'
 

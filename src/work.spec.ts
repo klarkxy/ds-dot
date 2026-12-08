@@ -1,6 +1,6 @@
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, symlinkSync, realpathSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -24,6 +24,12 @@ function memoryPersist(fail?: () => boolean): { persist: WorkPersist; rows: Map<
 function openBook(fail?: () => boolean): { book: WorkBook; rows: Map<string, unknown> } {
   const stored = memoryPersist(fail)
   return { book: new WorkBook(stored.persist, 'win32'), rows: stored.rows }
+}
+
+async function publishBaselineApplied(book: WorkBook, ...args: Parameters<WorkBook['publishBaseline']>): Promise<Extract<Awaited<ReturnType<WorkBook['publishBaseline']>>, { readonly applied: true }>> {
+  const result = await book.publishBaseline(...args)
+  if (!('applied' in result)) throw new Error(result.message)
+  return result
 }
 
 function unknownState(): Error {
@@ -190,8 +196,8 @@ describe('work records', () => {
       writeScope: { kind: 'workspace-exclusive' }, at: 2,
     })
     if (!writer.ok) throw new Error(writer.message)
-    expect((await book.publishBaseline(writer.run.id, book.revision, 'base-writer', 3)).applied).toBe(true)
-    expect((await book.publishBaseline(writer.run.id, book.revision, 'base-writer-2', 4)).applied).toBe(true)
+    expect((await publishBaselineApplied(book, writer.run.id, book.revision, 'base-writer', 3)).applied).toBe(true)
+    expect((await publishBaselineApplied(book, writer.run.id, book.revision, 'base-writer-2', 4)).applied).toBe(true)
     expect(book.run(writer.run.id)?.baselineRefs.map(item => item.artifactRef)).toEqual(['base-writer-2'])
     expect(book.change(change.id)?.baselineRefs.map(item => item.artifactRef)).toEqual(['base-writer-2'])
     const prepared = await book.prepareFinish(writer.run.id, 'completed', 5)
@@ -202,7 +208,7 @@ describe('work records', () => {
       writeScope: { kind: 'workspace-exclusive' }, at: 7,
     })
     if (!review.ok) throw new Error(review.message)
-    expect((await book.publishBaseline(review.run.id, book.revision, 'base-review', 8)).applied).toBe(true)
+    expect((await publishBaselineApplied(book, review.run.id, book.revision, 'base-review', 8)).applied).toBe(true)
     expect(book.change(change.id)?.baselineRefs.map(item => item.artifactRef)).toEqual(['base-writer-2', 'base-review'])
     expect(book.run(writer.run.id)?.baselineRefs.map(item => item.artifactRef)).toEqual(['base-writer-2'])
     expect(book.run(review.run.id)?.baselineRefs.map(item => item.artifactRef)).toEqual(['base-review'])
@@ -343,7 +349,7 @@ describe('work records', () => {
     const reserved = await book.reserveRun({ changeId: change.id, writeScope: { kind: 'paths', paths: [{ path: 'a.md', type: 'file' }] }, at: 2 })
     if (!reserved.ok) throw new Error(reserved.message)
     writes.length = 0
-    expect((await book.publishBaseline(reserved.run.id, book.revision, 'artifact-1', 3)).applied).toBe(true)
+    expect((await publishBaselineApplied(book, reserved.run.id, book.revision, 'artifact-1', 3)).applied).toBe(true)
     expect(writes).toEqual(['runs'])
     expect(rows.get(`changes:${change.id}`)).not.toHaveProperty('baselineRefs')
     const restored = WorkBook.restore({
@@ -807,7 +813,8 @@ describe('onDiskPath and Windows session cwd matching', () => {
     const target = join(base, 'Long Project Directory')
     try {
       mkdirSync(target)
-      const alias = execFileSync('cmd.exe', ['/c', `for %I in ("${target}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).trim()
+      const options: ExecFileSyncOptionsWithStringEncoding & { windowsVerbatimArguments?: boolean } = { encoding: 'utf8', windowsVerbatimArguments: true }
+      const alias = execFileSync('cmd.exe', ['/c', `for %I in ("${target}") do @echo %~sI`], options).trim()
       if (!alias || !alias.split(/[\\/]/).at(-1)?.includes('~')) return skip()
       expect(realpathSync.native(alias)).toBe(realpathSync.native(target))
       const { book } = openBook()
@@ -884,7 +891,8 @@ describe('onDiskPath and Windows session cwd matching', () => {
       const longJunc = join(base, 'My Long Junction')
       symlinkSync(real, longJunc, 'junction')
       try {
-        const shortJunc = execFileSync('cmd.exe', ['/c', `for %I in ("${longJunc}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).trim()
+        const options: ExecFileSyncOptionsWithStringEncoding & { windowsVerbatimArguments?: boolean } = { encoding: 'utf8', windowsVerbatimArguments: true }
+        const shortJunc = execFileSync('cmd.exe', ['/c', `for %I in ("${longJunc}") do @echo %~sI`], options).trim()
         if (shortJunc && shortJunc.toLowerCase() !== longJunc.toLowerCase()) {
           expect(onDiskPath(shortJunc.toLowerCase(), 'win32')).toBe(longJunc)
         }
@@ -933,8 +941,7 @@ describe('run origin provenance', () => {
 
     // Mutate the first explicit-origin run across lifecycle transitions and verify origin survives.
     const pollRunId = reservedIds[0]!
-    const published = await book.publishBaseline(pollRunId, book.revision, 'art-1', 20)
-    if (!published.applied) throw new Error(published.message)
+    const published = await publishBaselineApplied(book, pollRunId, book.revision, 'art-1', 20)
     expect(published.run.origin).toEqual(origins[0])
     const confirmed = await book.confirmSession(pollRunId, { sessionId: published.run.requestedSessionId, cwd: 'H:/proj/sub-0' }, 21)
     if (!confirmed.ok) throw new Error(confirmed.message)

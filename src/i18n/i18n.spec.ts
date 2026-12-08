@@ -198,6 +198,7 @@ function makeFakeHost() {
     dotModel: () => undefined,
     sessionModel: () => undefined,
     modelKey: () => undefined,
+    attachFile: async (name, data) => ({ attachmentId: `att-${name}`, name, bytes: data.length }),
     async say(sessionId, text) { said.push({ sessionId, text }) },
     async stop() {},
     async stopActivity() {

@@ -6,6 +6,7 @@ import { DEFAULT_SETTINGS, type ChatItem, type ChatSnapshot } from './contracts.
 import { ChatPanel, chatCss, rowsOf, type ChatApi } from './chat-panel.tsx'
 import { noteBackendError, resetBackendOutdated, SELF_BACKUP_KEY } from './backend-state.ts'
 import { filterVisibleChat } from './chat-filter.ts'
+import { patchSettings } from './settings.ts'
 import { createDotCards } from './client.tsx'
 import { CHAT_FILE_BYTES } from './chat-files.ts'
 
@@ -47,11 +48,6 @@ function makeApi(snapshot: ChatSnapshot): ChatApi {
     stop: async () => {},
     board: async () => ({ tasks: [], tickets: [], pending: [], schedules: [] }),
     removeSchedule: async () => false,
-    confirmTask: async () => {},
-    deleteTask: async () => {},
-    cancelTask: async () => {},
-    reviewTask: async () => {},
-    setTaskPriority: async () => {},
     settings: async () => DEFAULT_SETTINGS,
     setSettings: async () => DEFAULT_SETTINGS,
     proposals: async () => [],
@@ -528,7 +524,7 @@ describe('ChatPanel activity and notice cards', () => {
     const saved: unknown[] = []
     const api: ChatApi = {
       ...makeApi(snapshot),
-      setSettings: async patch => { saved.push(patch); return { ...DEFAULT_SETTINGS, ...patch } },
+      setSettings: async patch => { saved.push(patch); return patchSettings(DEFAULT_SETTINGS, patch) },
     }
     const root = createRoot(document.getElementById('root')!)
     await act(async () => { root.render(<ChatPanel locale="zh" api={api} onOpenSession={() => {}} />) })
@@ -712,7 +708,7 @@ describe('ChatPanel activity and notice cards', () => {
   })
 
   it('keeps the panel mounted when one tool call becomes two', async function () {
-    const tool = function (key, at, status) {
+    const tool = function (key: string, at: number, status: 'running' | 'done' | 'error') {
       return { kind: 'tool', key: key, name: 'list_sessions', status: status, args: {}, at: at } as ChatItem
     }
     const first: ChatSnapshot = {
@@ -723,7 +719,7 @@ describe('ChatPanel activity and notice cards', () => {
       sessionId: 'dot-1', running: true, streaming: '', rev: 2, itemsRev: 2,
       items: [tool('t1', 1, 'done'), tool('t2', 2, 'running')],
     }
-    let pending = function (_value) {}
+    let pending: (value: ChatSnapshot | undefined) => void = () => {}
     let armed = false
     const api = makeApi(first)
     api.wait = function (_rev, _itemsRev, signal) {
@@ -823,7 +819,7 @@ describe('ChatPanel activity and notice cards', () => {
   it('opens the settings drawer with vertical navigation, conditional proposals, header status, and close controls', async () => {
     const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
     const base = makeApi(snapshot)
-    let proposals = [{ id: 'p-1', target: { kind: 'setting' as const, field: 'scope' as const }, before: 'all', after: 'tracked', reason: 'test', createdAt: 1 }]
+    let proposals = [{ id: 'p-1', source: 'dot' as const, status: 'pending' as const, target: { kind: 'setting' as const, field: 'scope' as const }, before: 'all', after: 'tracked', reason: 'test', createdAt: 1 }]
     const api: ChatApi = {
       ...base,
       proposals: async () => [...proposals],
@@ -841,7 +837,7 @@ describe('ChatPanel activity and notice cards', () => {
     await act(async () => { await Promise.resolve() })
 
     // The gear opens the settings drawer with vertical sidebar nav; tasks live in their own drawer.
-    const drawer = document.querySelector('aside.dsh-dot-drawer')!
+    const drawer = document.querySelector<HTMLElement>('aside.dsh-dot-drawer')!
     expect(drawer.getAttribute('data-kind')).toBe('settings')
     expect(document.querySelector('.dsh-dot-drawer-backdrop')).not.toBeNull()
     expect(gear.querySelector('.dsh-dot-gear-dot')).not.toBeNull()
@@ -969,7 +965,7 @@ describe('ChatPanel activity and notice cards', () => {
 
     const verifyCase = async (armedModel: { provider: string; model: string } | undefined, expectedKey: string, nextMinutes: number) => {
       let current = { ...DEFAULT_SETTINGS, model: { provider: 'p', model: 'old' } }
-      let proposals = [{ id: 'pm-1', target: { kind: 'setting' as const, field: 'model' as const }, before: { provider: 'p', model: 'old' }, after: { provider: 'p', model: 'new' }, reason: 'faster', createdAt: 1 }]
+      let proposals = [{ id: 'pm-1', source: 'dot' as const, status: 'pending' as const, target: { kind: 'setting' as const, field: 'model' as const }, before: { provider: 'p', model: 'old' }, after: { provider: 'p', model: 'new' }, reason: 'faster', createdAt: 1 }]
       const saved: Array<Record<string, unknown>> = []
       let keepaliveCalls = 0
       const api: ChatApi = {

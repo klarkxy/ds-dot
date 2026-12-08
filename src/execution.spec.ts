@@ -353,7 +353,7 @@ describe('ordinary session execution', () => {
     const host = bindRunSession({
       async findSession() { return { cwd: 'H:\\repo' } },
       async createSession() { throw new Error('should read, not create') },
-      async prompt(_sessionId, text, _mode, _signal, requestId) { prompted.push(`${requestId}:${text}`) },
+      async prompt(_sessionId: string, text: string, _mode: 'queue' | 'steer', _signal: AbortSignal, requestId?: string) { prompted.push(`${requestId}:${text}`) },
       async setReadOnly() { return true },
       async verifyTaskPermission() { return true },
       async relay() { throw new Error('unused') },

@@ -38,7 +38,7 @@ describe('Dorothy self-management controls', () => {
       }],
       decideProposal, undoProposal,
     }
-    await act(async () => root.render(<SettingsPanel locale="en" api={api as never} section="proposals" settings={DEFAULT_SETTINGS} />))
+    await act(async () => root.render(<SettingsPanel locale="en" api={api as never} section="proposals" settings={DEFAULT_SETTINGS} onSaved={() => {}} />))
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('.dsh-dot-proposal button')]
     expect(buttons.map(button => button.textContent)).toEqual(['Undo'])
     await act(async () => buttons[0]!.click())
@@ -136,6 +136,10 @@ describe('Dorothy self-management controls', () => {
     function Harness() {
       const [settings, setSettings] = useState<DotSettings>(current)
       const api = {
+        models: async () => ({}),
+        settings: async () => current,
+        proposals: async () => [],
+        decideProposal: async () => 'ok',
         setSettings: async (patch: Record<string, unknown>) => {
           current = {
             ...current,
@@ -260,6 +264,10 @@ describe('Dorothy self-management controls', () => {
     function Harness() {
       const [settings, setSettings] = useState<DotSettings>(current)
       const api = {
+        models: async () => ({}),
+        settings: async () => current,
+        proposals: async () => [],
+        decideProposal: async () => 'ok',
         setSettings: async () => current,
         knowledge: async () => knowledge,
         editAgreements: async (edit: KnowledgeEdit) => {
@@ -350,7 +358,7 @@ describe('Dorothy self-management controls', () => {
           turn: 1,
           startedAt: 1_700_000_000_000,
           endedAt: 1_700_000_001_500,
-          end: 'cancelled',
+          end: 'cancelled' as const,
           records: [],
           steps: [{
             step: 1,
@@ -359,7 +367,8 @@ describe('Dorothy self-management controls', () => {
             durationMs: 1200,
             records: [{
               kind: 'call' as const,
-              id: 'call-1',
+              seq: 1,
+              callId: 'call-1',
               name: 'dot_overview',
               args: '{}',
               result: '{"ok":true}',
@@ -392,7 +401,7 @@ describe('Dorothy self-management controls', () => {
         turn: 1,
         startedAt: 1_700_000_000_000,
         endedAt: 1_700_000_001_500,
-        end: 'completed',
+        end: 'completed' as const,
         records: [],
         steps: [{
           step: 1,
@@ -401,7 +410,8 @@ describe('Dorothy self-management controls', () => {
           durationMs: 1200,
           records: [{
             kind: 'call' as const,
-            id: 'call-1',
+            seq: 1,
+            callId: 'call-1',
             name: 'dot_read_history',
             args: '{}',
             result: '{"ok":true}',

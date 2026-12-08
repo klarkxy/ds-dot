@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createAssistantMessage, ToolCallId, type Message } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it } from 'vitest'
 import { SHOW_VIEW_MIXED_SUMMARY, showViewSharesStep } from './card-step.ts'
 import { apply, TASK_ACTIONS } from './tools.ts'
@@ -417,7 +418,10 @@ describe('dot tools', () => {
   })
 
   it('treats either tool order as one shared step and does not read an older message', () => {
-    const step = (calls: { id: string }[]) => ({ role: 'assistant', content: calls.map(call => ({ type: 'tool-call', id: call.id })) })
+    const step = (calls: { id: string }[]): Message => createAssistantMessage({
+      content: calls.map(call => ({ type: 'tool-call', id: ToolCallId(call.id), name: 'tool', arguments: '{}' })),
+      source: { provider: 'p', model: 'm' },
+    })
     const cardFirst = [step([{ id: 'card' }, { id: 'lookup' }])]
     const workFirst = [step([{ id: 'lookup' }, { id: 'card' }])]
     expect(showViewSharesStep(cardFirst, 'card')).toBe(true)
@@ -601,7 +605,7 @@ describe('settingsUpdateBlock', () => {
     expect(snapshot).toContain('taskPermission: workspace-write')
     expect(snapshot).toContain('defaultTaskPreset: standard')
     expect(snapshot).toContain('reflection: true')
-    expect(settingsUpdateBlock({ ...DEFAULT_SETTINGS, taskPermission: 'default', reflection: false })).toContain('taskPermission: default')
+    expect(settingsUpdateBlock({ ...DEFAULT_SETTINGS, taskPermission: 'auto', reflection: false })).toContain('taskPermission: auto')
     expect(settingsUpdateBlock({ ...DEFAULT_SETTINGS, defaultTaskPreset: 'dot-worker' })).toContain('defaultTaskPreset: dot-worker')
     expect(settingsUpdateBlock({ ...DEFAULT_SETTINGS, reflection: false })).toContain('reflection: false')
   })

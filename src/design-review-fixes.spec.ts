@@ -118,7 +118,7 @@ function makeServiceHarness() {
     },
     prompt: async () => {},
     relay: async () => {},
-    stopActivity: async () => ({ cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true as const }),
+    stopActivity: async (_sessionId: string) => ({ cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true as const }),
   }
   const service = new DotService({
     host: host as never,

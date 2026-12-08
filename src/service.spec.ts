@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -12,6 +12,7 @@ import { DEFAULT_SETTINGS, PRESET_ID, RECIPE_HISTORY_MAX, REMINDER_HEAD, type Do
 import { bindHost, FULL_ACCESS, type DotHost, type SessionRow, type WorkspaceRow } from './host.ts'
 import { DotService, HOME_TITLE } from './service.ts'
 import { CHAT_FILE_RECEIPT_TTL_MS } from './chat-files.ts'
+import type { ChatImage } from './chat-images.ts'
 import { readSnapshot, saveLocalSnapshot as saveSnapshot } from './artifacts.ts'
 import * as artifacts from './artifacts.ts'
 import { launchReservedRun } from './execution.ts'
@@ -59,6 +60,8 @@ function manualTimer() {
   }
 }
 
+type SpecHost = DotHost & { stopActivity: NonNullable<DotHost['stopActivity']> }
+
 function fakeHost() {
   const workspaces: WorkspaceRow[] = []
   const calls: string[] = []
@@ -84,7 +87,7 @@ function fakeHost() {
   let sessionModel: { provider: string; model: string } | undefined = { provider: 'p', model: 'base' }
   const pings: string[] = []
   const reflectionHooks: { promptHook?: (sessionId: string, text: string) => void | Promise<void> } = {}
-  const host: DotHost = {
+  const host: SpecHost = {
     listWorkspaces: () => [...workspaces],
     async createWorkspace(path, title) {
       const found = workspaces.find(row => row.path === path)
@@ -168,6 +171,7 @@ function fakeHost() {
     sessionModel: () => sessionModel,
     handoffView(fromSessionId, toSessionId) {
       calls.push(`handoff-view ${fromSessionId} ${toSessionId}`)
+      return true
     },
     modelKey: () => model,
     async attachFile(name) { return { attachmentId: `att-${name}`, name, bytes: 1 } },
@@ -1037,7 +1041,7 @@ describe('DotService segments', () => {
     const second = h.store.dotSessionId!
     expect(second).not.toBe(dot)
     expect(h.calls).toContain(`handoff-view ${dot} ${second}`)
-    expect(h.store.segment?.openCard).toBeUndefined()
+    expect(h.store.segment).not.toHaveProperty('openCard')
     expect(h.store.segment?.opening).not.toContain('is still open')
 
     // A manual rollover before the user replies keeps forwarding the same open card.
@@ -1045,7 +1049,7 @@ describe('DotService segments', () => {
     const third = await h.service.newSegment()
     expect(third).not.toBe(second)
     expect(h.calls).toContain(`handoff-view ${second} ${third}`)
-    expect(h.store.segment?.openCard).toBeUndefined()
+    expect(h.store.segment).not.toHaveProperty('openCard')
   })
 
   it('omits the rollover line from the context view when the fixed-prompt guard blocks rollover', async () => {
@@ -1419,7 +1423,7 @@ describe('DotService cache keepalive', () => {
     await h.store.apply({ type: 'status', sessionId: 'task1', status: 'running', at: 2 }, [])
     expect(h.store.list()[0]?.status).toBe('running')
     h.running.delete('task1')
-    await h.service.reconcileNow()
+    await h.service.reconcile()
     expect(h.store.list()[0]?.status).toBe('idle')
   })
 
@@ -2154,7 +2158,7 @@ describe('reflection session guidance', () => {
   it('caps the sessions listed to the newest 50', async () => {
     const h = setup({ reflection: true })
     await h.service.ensureDot()
-    await h.store.beginSegment({ ...h.store.segment!, sessionId: 'dot-current', startedAt: 1020 }, { reason: 'segmented' })
+    await h.store.beginSegment({ ...h.store.segment!, sessionId: 'dot-current', startedAt: 1020 }, { reason: 'manual' })
     await h.store.noteConversation(1000)
     for (let index = 0; index < 60; index++) {
       await h.store.track({ sessionId: `task-${index}`, origin: 'started', title: `t${index}`, goal: 'g', cwd: '/w', at: 1021 + index })
@@ -3385,7 +3389,7 @@ describe('DotService.relayRequest', () => {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
     await h.service.say('', undefined, [{ mediaType: 'image/png', data: png, name: 'dot.png' }])
     expect(h.said.at(-1)?.images?.[0]).toMatchObject({ mediaType: 'image/png' })
-    await expect(h.service.say('look', undefined, [{ mediaType: 'image/svg+xml', data: png }])).rejects.toThrow(/PNG, JPEG, WebP and GIF/)
+    await expect(h.service.say('look', undefined, [{ mediaType: 'image/svg+xml', data: png } as unknown as ChatImage])).rejects.toThrow(/PNG, JPEG, WebP and GIF/)
     expect(h.said).toHaveLength(1)
   })
 
@@ -3854,7 +3858,8 @@ describe('DotService work dispatch', () => {
       const name = 'Long Report Filename.txt'
       const full = join(dir, name)
       writeFileSync(full, 'before')
-      const alias = execFileSync('cmd.exe', ['/c', `for %I in ("${full}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).trim()
+      const options: ExecFileSyncOptionsWithStringEncoding & { windowsVerbatimArguments?: boolean } = { encoding: 'utf8', windowsVerbatimArguments: true }
+      const alias = execFileSync('cmd.exe', ['/c', `for %I in ("${full}") do @echo %~sI`], options).trim()
       if (!alias || !alias.split(/[\\/]/).at(-1)?.includes('~')) return skip()
       expect(realpathSync.native(alias)).toBe(realpathSync.native(full))
       const change = await h.service.createWorkChange({ title: 'Delete report', cwd: dir, goal: 'delete' })
@@ -4571,6 +4576,7 @@ describe('factory reset', () => {
       }
       return undefined
     })
+    if (!adapter.stopActivity) throw new Error('bound host missing stopActivity')
     h.host.stopActivity = adapter.stopActivity
     try {
       const result = await h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
@@ -5454,7 +5460,8 @@ describe('task links', () => {
     expect(finished.ok).toBe(true)
     const links = h.store.linksFor(run.changeId)
     expect(links).toHaveLength(2)
-    expect(links.map(link => link.number).sort((a, b) => a - b)).toEqual([7, 12])
+    const numbers = links.map(link => link.number).filter((number): number is number => number !== undefined)
+    expect(numbers.sort((a, b) => a - b)).toEqual([7, 12])
     expect(links.every(link => link.origin === 'auto')).toBe(true)
     await h.service.dispose()
   })
@@ -5869,7 +5876,7 @@ describe('recipe-bound reminders', () => {
     const list = h.service.scheduleList()
     expect(list).toContain(`recipe ${recipe.id} "weekly"`)
     // board projection carries the resolved name
-    const view = h.store.board()
+    const view = h.store.board([])
     expect(view.schedules[0]?.recipeName).toBe('weekly')
     await h.service.dispose()
   })
@@ -5915,7 +5922,7 @@ describe('recipe-bound reminders', () => {
 describe('run usage capture triggers', () => {
   const dir = () => mkdtempSync(join(tmpdir(), 'dsh-dot-usage-'))
 
-  async function settledRun(h: ReturnType<typeof setup>, events: import('./storage.ts').RawEvent[], title = 'one') {
+  async function settledRun(h: ReturnType<typeof setup>, events: RawEvent[], title = 'one') {
     await h.service.manageTask({ action: 'dispatch', dir: '/proj', title, message: 'go' })
     const run = h.store.work.listRuns().at(-1)!
     h.events.set(run.sessionId!, events)
@@ -6191,7 +6198,7 @@ function makeSpecRepo(prefix: string): { repo: string; home: string; cleanup: ()
 }
 
 /** Drive an isolated change through a writer run and an accepted closeout. */
-async function finishIsolated(h: ReturnType<typeof setup>, changeId: string, write: (cwd: string) => void, paths?: string, beforeAccept?: (cwd: string) => void): Promise<string> {
+async function finishIsolated(h: { readonly store: DotStore; readonly service: DotService }, changeId: string, write: (cwd: string) => void, paths?: string, beforeAccept?: (cwd: string) => void): Promise<string> {
   const cwd = h.store.work.change(changeId)!.cwd
   const dispatched = await h.service.manageTask({ action: 'dispatch', task_id: changeId, instruction: 'edit', access: 'write', ...(paths !== undefined ? { paths } : {}) })
   const runId = /(?:started|reserved) (run-\d+)/.exec(dispatched)![1]!
@@ -8938,8 +8945,10 @@ describe.skipIf(!worktreeGitAvailable)('self-checkout guard and self-upgrade', {
       await h.service.manageRecipe({ action: 'save', name: 'self patch', from_task: created.id })
       const recipe = h.store.recipes[0]!
       expect(recipe.isolation).toBe('worktree')
-      expect(canonicalPath(recipe.dir)).toBe(canonicalPath(isolation.repoRoot))
-      expect(recipe.dir).not.toContain(TASK_WORKTREES_DIR)
+      const recipeDir = recipe.dir
+      if (recipeDir === undefined) throw new Error('missing recipe dir')
+      expect(canonicalPath(recipeDir)).toBe(canonicalPath(isolation.repoRoot))
+      expect(recipeDir).not.toContain(TASK_WORKTREES_DIR)
       await finishIsolated(h, created.id, cwd => writeFileSync(join(cwd, 'made.ts'), 'made'))
       await h.service.integrateWork(created.id, 'merge')
       await h.service.selfDeploysSettled()
@@ -10151,14 +10160,14 @@ describe('task preset selection and security hook parity', () => {
       name: 'subagent',
       description: 'spawn subagent',
       parameters: { type: 'object', properties: {} },
-      output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+      output: { schema: { type: 'string' }, render: (_a: unknown, v: unknown) => [{ type: 'text', text: String(v) }] },
       execute: () => 'subagent-ok',
     } as never))
     disposers.push(ctx.tools.register({
       name: 'write',
       description: 'write file',
       parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } } },
-      output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+      output: { schema: { type: 'string' }, render: (_a: unknown, v: unknown) => [{ type: 'text', text: String(v) }] },
       execute: () => 'write-ok',
     } as never))
 

@@ -422,10 +422,13 @@ describe('RetryHealth', () => {
       health.observe(session.id, ev)
     })
 
+    const appendRaw = (target: ReturnType<typeof ctx.sessions.create>, type: string, data: unknown) => {
+      ;(target.append as unknown as (type: string, data: unknown) => void)(type, data)
+    }
     const session = ctx.sessions.create(SessionId('rc5-retry-1'))
     session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 1 })
-    session.append('llm/retry' as never, {
+    appendRaw(session, 'llm/retry', {
       retryId: 'r-normal',
       turn: 1,
       step: 1,
@@ -444,7 +447,7 @@ describe('RetryHealth', () => {
     expect(live1?.attempts).toBe(1)
     expect(Number.isFinite(Date.parse(live1!.since))).toBe(true)
 
-    session.append('llm/retry-started' as never, {
+    appendRaw(session, 'llm/retry-started', {
       retryId: 'r-normal',
       turn: 1,
       step: 1,
@@ -468,7 +471,7 @@ describe('RetryHealth', () => {
 
     // mode: 'always' budget_exceeded on step 2
     session.append('step/start', { turn: 1, step: 2 })
-    session.append('llm/retry' as never, {
+    appendRaw(session, 'llm/retry', {
       retryId: 'r-budget',
       turn: 1,
       step: 2,
@@ -483,7 +486,7 @@ describe('RetryHealth', () => {
 
     // 401 AUTH under mode: 'always' does not track retry health
     session.append('step/start', { turn: 1, step: 3 })
-    session.append('llm/retry' as never, {
+    appendRaw(session, 'llm/retry', {
       retryId: 'r-auth',
       turn: 1,
       step: 3,

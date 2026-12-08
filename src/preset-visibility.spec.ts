@@ -594,7 +594,7 @@ describe('session create guard', () => {
   })
 
   it('refuses an internal create when no public task preset exists', async () => {
-    const controller = { async create() { return { sessionId: 's1' } } }
+    const controller = { async create(_options?: { agentPreset?: string }) { return { sessionId: 's1' } } }
     const release = installInternalPresetCreateGuard(controller, async () => undefined)
     try {
       await expect(controller.create({ agentPreset: 'dot' })).rejects.toThrow(/no public task preset/)

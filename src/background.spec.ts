@@ -221,7 +221,7 @@ function createRc5BackgroundHarness() {
     const job = jobsMap.get(id)
     if (!job) return
     job.outputText += chunk
-    emit({ type: 'output', id: job.id, owner: job.owner, total: job.outputText.length })
+    emit({ type: 'output', id: job.id, owner: job.owner })
   }
 
   function addChild(rootId: string, childId: string, opts: { continuable?: boolean; parkedNextTurn?: boolean; parkedNextStep?: boolean; status?: 'idle' | 'running' } = {}) {

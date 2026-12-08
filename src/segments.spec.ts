@@ -86,7 +86,6 @@ describe('openingText', () => {
     const text = openingText({
       reason: 'context-full',
       previous: 'dot-prev',
-      openCard: 'Deploy target',
       at: 0,
     })
     expect(text).not.toContain('is still open')

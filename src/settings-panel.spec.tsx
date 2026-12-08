@@ -1205,7 +1205,7 @@ describe('capabilities sections', () => {
     for (const heading of ['MCP servers', 'Plugins', 'Host tools']) expect(text()).toContain(heading)
     expect(text()).toContain('Dorothy only')
     // 只看已开启 drops groups whose effective grant is off.
-    const toggle = () => [...document.querySelectorAll('input[type="checkbox"]')].find(input => input.closest('label')?.textContent === 'Enabled only')!
+    const toggle = () => [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(input => input.closest('label')?.textContent === 'Enabled only')!
     await act(async () => toggle().click())
     await act(async () => { await Promise.resolve() })
     expect(text()).not.toContain('exa')
@@ -1231,7 +1231,7 @@ describe('capabilities sections', () => {
     // 'mcp' matches both groups' ids; enabled-only must still drop exa.
     const search = document.querySelector<HTMLInputElement>('.dsh-dot-cap-search')!
     await act(async () => { type(search, 'mcp') })
-    const toggle = [...document.querySelectorAll('input[type="checkbox"]')].find(input => input.closest('label')?.textContent === 'Enabled only')!
+    const toggle = [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(input => input.closest('label')?.textContent === 'Enabled only')!
     await act(async () => toggle.click())
     await act(async () => { await Promise.resolve() })
     expect(text()).toContain('github')
@@ -1995,7 +1995,7 @@ describe('Run Watchdog settings', () => {
     await render({ ...DEFAULT_SETTINGS, watchdogMode: 'observe' })
     expect(modelSelect()).toBeNull()
 
-    await render({ ...DEFAULT_SETTINGS, watchdogMode: 'observe', watchdogModel: null } as DotSettings)
+    await render({ ...DEFAULT_SETTINGS, watchdogMode: 'observe', watchdogModel: undefined })
     expect(modelSelect()).toBeNull()
 
     await act(async () => root.unmount())

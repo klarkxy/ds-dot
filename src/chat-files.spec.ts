@@ -49,7 +49,7 @@ function makeReceiptRig() {
     store: new DotStore(undefined),
     homeDir,
     now: () => clock,
-    timer: { set: () => ({}), clear: () => {} },
+    timer: { set: () => ({}), clear: () => {}, now: () => clock },
   })
   return {
     service,

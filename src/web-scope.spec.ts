@@ -93,8 +93,8 @@ describe('dot web scope', () => {
       })
       installDotWeb(ctx as never)
       expect(parentCalls).toEqual([])
-      expect(runtime().selectSearchProvider().id).toBe('duckduckgo')
-      expect(runtime().selectFetchProvider().id).toBe('jina')
+      expect(runtime()['selectSearchProvider']().id).toBe('duckduckgo')
+      expect(runtime()['selectFetchProvider']().id).toBe('jina')
     })
   })
 
@@ -148,8 +148,8 @@ describe('dot web scope', () => {
           fetch: async () => ({ url: 'https://example.com/page', statusCode: 200, body: { kind: 'text', content: 'parent' }, truncated: false }),
         })
         installDotWeb(ctx as never)
-        expect(runtime().selectSearchProvider().id).toBe('configured')
-        expect(runtime().selectFetchProvider().id).toBe('configured-fetch')
+        expect(runtime()['selectSearchProvider']().id).toBe('configured')
+        expect(runtime()['selectFetchProvider']().id).toBe('configured-fetch')
         await expect(runtime().search({ query: 'example' })).resolves.toMatchObject({ sources: [{ title: 'Parent' }] })
         await expect(runtime().fetch({ url: 'https://example.com' })).resolves.toMatchObject({ body: { content: 'parent' } })
         expect(calls).toEqual([])

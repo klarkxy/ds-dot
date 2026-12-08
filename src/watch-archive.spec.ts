@@ -14,7 +14,7 @@ function row(sessionId: string, archived: boolean): SessionRow {
   return { sessionId, running: false, updatedAt: 1, blank: false, subagent: false, archived }
 }
 
-function harness(sessions: SessionRow[] | (() => Promise<SessionRow[]>)) {
+function harness(sessions: SessionRow[] | ((signal: AbortSignal, options?: { fresh?: boolean }) => Promise<SessionRow[]>)) {
   const archived: string[] = []
   const host = {
     listWorkspaces: () => [],
@@ -39,10 +39,10 @@ function harness(sessions: SessionRow[] | (() => Promise<SessionRow[]>)) {
   } as unknown as DotHost
   const replies = { n: 0 }
   const said: Array<string | undefined> = []
-  ;(host as { latestReply: () => Promise<string> }).latestReply = async () => { replies.n += 1; return 'still readable' }
-  ;(host as { modelKey: () => undefined; syncModel: () => void; say: (id: string, message: string, carried?: string) => Promise<void> }).modelKey = () => undefined
-  ;(host as { syncModel: () => void }).syncModel = () => {}
-  ;(host as { say: (id: string, message: string, carried?: string) => Promise<void> }).say = async (_id, _message, carried) => { said.push(carried) }
+  host.latestReply = async () => { replies.n += 1; return 'still readable' }
+  host.modelKey = () => undefined
+  host.syncModel = () => {}
+  host.say = async (_id, _message, carried) => { said.push(carried) }
   const store = new DotStore(undefined)
   const service = new DotService({
     host,
@@ -224,7 +224,7 @@ describe('archived watched sessions leave the active ledger', () => {
     let releaseReply: (text: string) => void = () => {}
     const pendingReply = new Promise<string>(resolve => { releaseReply = resolve })
     const live = harness([row('session-a', false)])
-    ;(live.host as { latestReply: () => Promise<string> }).latestReply = () => pendingReply
+    live.host.latestReply = () => pendingReply
     await live.service.watch('session-a', 'follow it')
     const turn = live.service.onTurnEnd('session-a')
     await Promise.resolve()

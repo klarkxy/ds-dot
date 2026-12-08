@@ -121,7 +121,9 @@ describe('chatItems', () => {
     expect(items[0]).toMatchObject({ kind: 'notice', text: reminder })
     expect(items[0]!.kind === 'notice' && items[0]!.notice?.isReminder).toBe(true)
     expect(items[0]!.kind === 'notice' && items[0]!.notice?.entries[0]?.kind).toBe('reminder')
-    expect(items[0]!.text).not.toContain('[dot settings update]')
+    const item = items[0]
+    if (!item || !('text' in item)) throw new Error('notice text missing')
+    expect(item.text).not.toContain('[dot settings update]')
   })
 
   it('does not strip or lose malformed human text that merely begins with the settings marker', () => {

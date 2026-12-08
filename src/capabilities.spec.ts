@@ -244,7 +244,7 @@ describe('host schedule delivery target', () => {
   })
 })
 
-const groups = (list: readonly { id: string; tools: readonly string[]; children?: readonly { id: string; tools: readonly string[] }[] }): CapabilityGroupView[] =>
+const groups = (list: readonly { id: string; tools: readonly string[]; children?: readonly { id: string; tools: readonly string[] }[] }[]): CapabilityGroupView[] =>
   list.map(group => {
     const out: CapabilityGroupView = { id: group.id, kind: 'plugin', label: group.id, tools: group.tools.map(name => ({ name, conditional: false })) }
     if (group.children) {
@@ -437,7 +437,7 @@ describe('capability application', () => {
     // The fake scope only shows registered defs, so the locked names filter out.
     expect(env.restricted[0]).toEqual(['mcp__s__a'])
     expect(env.registered.map(row => row.name)).toEqual(['cond_tool'])
-    expect((env.registered[0] as Record<symbol, unknown> | undefined)?.[SCOPED_COPY]).toBe(true)
+    expect(env.registered[0] === undefined ? undefined : Reflect.get(env.registered[0], SCOPED_COPY)).toBe(true)
     expect(caps.appliedFor('dot-1')?.get('cond_tool')?.grant).toBe('ask')
     expect(caps.appliedFor('dot-1')?.get('cond_tool')?.chain).toEqual(['tool:cond_tool', 'plugin:p'])
 
@@ -1362,7 +1362,9 @@ describe('capability card ordering', () => {
     const host = { isRunning: () => false, dotEvents: () => [], readEvents: async () => [] }
     const feed = new ChatFeed(host as never, store)
     feed.attach('s1')
-    const rows = feed.snapshot()!.items.filter(item => item.kind === 'view')
+    const firstSnapshot = feed.snapshot()
+    if (!firstSnapshot?.items) throw new Error('missing feed snapshot')
+    const rows = firstSnapshot.items.filter(item => item.kind === 'view')
     expect(rows.map(row => row.key)).toEqual(['capability:b', 'capability:a', 'capability:c'])
     expect(rows.map(row => row.at)).toEqual([100, 200, Number.MAX_SAFE_INTEGER])
   })
@@ -1373,7 +1375,9 @@ describe('capability card ordering', () => {
     const host = { isRunning: () => false, dotEvents: () => [], readEvents: async () => [] }
     const feed = new ChatFeed(host as never, store)
     feed.attach('s1')
-    const row = feed.snapshot()!.items.find(item => item.key === 'proposal:inst-xxx')
+    const proposalSnapshot = feed.snapshot()
+    if (!proposalSnapshot?.items) throw new Error('missing feed snapshot')
+    const row = proposalSnapshot.items.find(item => item.key === 'proposal:inst-xxx')
     expect(row).toMatchObject({ kind: 'view', at: 100 })
     expect(row?.kind === 'view' ? row.presentation?.viewId : undefined).toBe('c1')
   })
@@ -1390,6 +1394,7 @@ describe('capability card ordering', () => {
 
     const snapshot = feed.snapshot()!
     const items = snapshot.items
+    if (!items) throw new Error('missing feed items')
     const cardRow = items.find(item => item.key === 'capability:a')
     const marker = items.findIndex(item => item.kind === 'segment' && item.key === 'segment:s1')
     expect(cardRow).toBeDefined()
@@ -1399,7 +1404,9 @@ describe('capability card ordering', () => {
 
     // A card whose record predates shownAt lands just before the segment marker.
     await store.addCard({ id: 'c2', number: 2, sessionId: 's1', callId: 'capability:old', title: 't', view: { type: 'stack', children: [] }, expired: true })
-    const placed = feed.snapshot()!.items.find(item => item.key === 'capability:old')
+    const placedSnapshot = feed.snapshot()
+    if (!placedSnapshot?.items) throw new Error('missing feed snapshot')
+    const placed = placedSnapshot.items.find(item => item.key === 'capability:old')
     expect(placed?.at).toBe(299)
   })
 })

@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import type { DotHost } from './host.ts'
 import { DotService } from './service.ts'
 import { DotStore } from './store.ts'
 import { DEFAULT_SETTINGS } from './contracts.ts'
@@ -50,8 +51,8 @@ async function setup() {
     setReadOnly: async () => true,
     setWritable: async () => true,
     verifyTaskPermission: async () => true,
-    findSession: async id => sessions.get(id),
-    createSession: async input => {
+    findSession: async (id: string) => sessions.get(id),
+    createSession: async (input: Parameters<DotHost['createSession']>[0]) => {
       const id = input.sessionId ?? `session-${sessions.size}`
       sessions.set(id, { cwd: input.cwd })
       calls.push(`create ${id}`)
@@ -68,8 +69,9 @@ async function setup() {
     stopActivity: async () => { calls.push('stop'); return { cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true } },
   }
   let nowValue = 1000
-  const service = new DotService({ host: host as never, store, homeDir: home, approvalGraceMs: 0, timer: { set: (cb, ms) => setTimeout(cb, ms), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), now: () => Date.now() }, now: () => nowValue })
-  return { home, project, store, service, calls, sessions, host, advanceNow: (ms: number) => { nowValue += ms }, setNow: (ms: number) => { nowValue = ms } }
+  const typedHost = host as unknown as DotHost
+  const service = new DotService({ host: typedHost, store, homeDir: home, approvalGraceMs: 0, timer: { set: (cb, ms) => setTimeout(cb, ms), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), now: () => Date.now() }, now: () => nowValue })
+  return { home, project, store, service, calls, sessions, host: typedHost, advanceNow: (ms: number) => { nowValue += ms }, setNow: (ms: number) => { nowValue = ms } }
 }
 
 async function readyChange(h: Awaited<ReturnType<typeof setup>>, title = 'Ship', body = 'after', reviewNote = 'built') {
@@ -124,11 +126,11 @@ describe('work.* RPC contract', () => {
   it('work.accept applies the same versioned check as the model accept', async () => {
     const h = await setup()
     const { change, verified, current } = await readyChange(h)
-    const stale = await h.service.acceptWork(change.id, verified.id, current.currentInputRef, verified.subjectKey, 'user', {
+    const stale = await h.service.acceptWork(change.id, verified.id, current.currentInputRef, verified.subjectKey!, 'user', {
       expectedInputRevision: current.currentRevision - 1, expectedVerificationId: verified.id,
     })
     expect(stale).toMatchObject({ code: 'stale' })
-    const accepted = await h.service.acceptWork(change.id, verified.id, current.currentInputRef, verified.subjectKey, 'user', {
+    const accepted = await h.service.acceptWork(change.id, verified.id, current.currentInputRef, verified.subjectKey!, 'user', {
       expectedInputRevision: current.currentRevision, expectedVerificationId: verified.id,
     })
     expect(accepted).toHaveProperty('closeout')
@@ -247,7 +249,7 @@ describe('work.* RPC contract', () => {
     const { change, verified, current } = await readyChange(h)
     const pending = await h.service.resumeWorkCloseout(change.id)
     expect(pending).toMatchObject({ ok: true, released: false })
-    const accepted = await h.service.acceptWork(change.id, verified.id, current.currentInputRef, verified.subjectKey, 'user', {
+    const accepted = await h.service.acceptWork(change.id, verified.id, current.currentInputRef, verified.subjectKey!, 'user', {
       expectedInputRevision: current.currentRevision, expectedVerificationId: verified.id,
     })
     expect(accepted).toHaveProperty('closeout')

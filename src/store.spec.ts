@@ -537,7 +537,7 @@ describe('DotStore proposals', () => {
     expect(retry.tables.recipe_proposals!.size).toBe(0)
   })
   it('applies decided-proposal retention while migrating legacy recipe rows', async () => {
-    const legacy = Object.fromEntries(Array.from({ length: 55 }, (_, index) => {
+    const legacy: Record<string, unknown> = Object.fromEntries(Array.from({ length: 55 }, (_, index) => {
       const n = index + 1
       return [`rpp-old-${n}`, {
         id: `rpp-old-${n}`, recipeId: 'rcp-1', baseRevision: 1, kind: 'restore', targetRevision: 1,

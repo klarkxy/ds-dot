@@ -497,16 +497,19 @@ describe('live agent backfill and unified managed session event stream', () => {
 
     const ctx = new Context()
     new SessionStore(ctx)
+    const appendRaw = (session: ReturnType<typeof ctx.sessions.create>, type: string, data: unknown) => {
+      ;(session.append as unknown as (type: string, data: unknown) => void)(type, data)
+    }
 
     // Pre-existing managed session (seed backfill) and pre-existing unmanaged session
     const preRunSession = ctx.sessions.create(SessionId('run-pre'))
     preRunSession.append('turn/start', { turn: 1 })
     preRunSession.append('step/start', { turn: 1, step: 1 })
-    preRunSession.append('llm/retry' as never, {
+    appendRaw(preRunSession, 'llm/retry', {
       retryId: 'r-pre', turn: 1, step: 1, provider: 'p', retry: 1, failure: { status: 429 },
     } as never)
     const preUnmanaged = ctx.sessions.create(SessionId('unmanaged-pre'))
-    preUnmanaged.append('llm/retry' as never, {
+    appendRaw(preUnmanaged, 'llm/retry', {
       retryId: 'r-un', turn: 1, step: 1, provider: 'p', retry: 1, failure: { status: 429 },
     } as never)
     // Seed a started task in tables so run-pre is recognized as owned on startup
@@ -553,7 +556,7 @@ describe('live agent backfill and unified managed session event stream', () => {
     })
     newRunSession.append('turn/start', { turn: 1 })
     newRunSession.append('step/start', { turn: 1, step: 1 })
-    newRunSession.append('llm/retry' as never, {
+    appendRaw(newRunSession, 'llm/retry', {
       retryId: 'r-dyn', turn: 1, step: 1, provider: 'p', retry: 1, failure: { type: 'budget_exceeded' },
     } as never)
     liveAgents.set('run-dyn', { id: 'run-dyn', status: 'running', session: newRunSession })
@@ -563,11 +566,11 @@ describe('live agent backfill and unified managed session event stream', () => {
     expect(service.retryHealth.get('run-dyn')?.kind).toBe('budget')
 
     // Live Cordis session/event updates managed session and skips unmanaged/watched sessions
-    newRunSession.append('llm/retry-started' as never, { retryId: 'r-dyn', turn: 1, step: 1, retry: 1 } as never)
-    newRunSession.append('llm/retry' as never, {
+    appendRaw(newRunSession, 'llm/retry-started', { retryId: 'r-dyn', turn: 1, step: 1, retry: 1 } as never)
+    appendRaw(newRunSession, 'llm/retry', {
       retryId: 'r-dyn', turn: 1, step: 1, provider: 'p', retry: 2, failure: { type: 'budget_exceeded' },
     } as never)
-    preUnmanaged.append('llm/retry' as never, {
+    appendRaw(preUnmanaged, 'llm/retry', {
       retryId: 'r-un', turn: 1, step: 1, provider: 'p', retry: 2, failure: { status: 429 },
     } as never)
     expect(service.retryHealth.get('run-dyn')?.attempts).toBe(2)
@@ -586,7 +589,7 @@ describe('live agent backfill and unified managed session event stream', () => {
 
     // agent/disposed and workspace/session-archived clear retry health
     newRunSession.append('step/start', { turn: 1, step: 2 })
-    newRunSession.append('llm/retry' as never, {
+    appendRaw(newRunSession, 'llm/retry', {
       retryId: 'r-dyn-2', turn: 1, step: 2, provider: 'p', retry: 1, failure: { status: 503 },
     } as never)
     expect(service.retryHealth.get('run-dyn')?.kind).toBe('transient')
@@ -596,7 +599,7 @@ describe('live agent backfill and unified managed session event stream', () => {
     expect(service.retryHealth.get('run-dyn')).toBeUndefined()
 
     newRunSession.append('step/start', { turn: 1, step: 3 })
-    newRunSession.append('llm/retry' as never, {
+    appendRaw(newRunSession, 'llm/retry', {
       retryId: 'r-dyn-3', turn: 1, step: 3, provider: 'p', retry: 1, failure: { status: 503 },
     } as never)
     expect(service.retryHealth.get('run-dyn')?.kind).toBe('transient')

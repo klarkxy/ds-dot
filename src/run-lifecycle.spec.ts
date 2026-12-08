@@ -433,4 +433,100 @@ describe('RunLifecycleTracker', () => {
     expect(await wait).toBe('waited')
   })
 
+  it('settles a waiter when a swap recheck finds an empty new jobs registry', async () => {
+    const first = createJobsHarness()
+    const second = createJobsHarness()
+    let current: unknown = first.service
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? current : undefined })
+    first.start('j1', 'sess-1')
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+
+    current = second.service
+    tracker.ensureBackgroundJobsSubscription()
+
+    expect(second.subscribeCalls).toBe(1)
+    expect(await wait).toBe('waited')
+  })
+
+  it('settles a waiter when its job ended in the gap before a service swap finished', async () => {
+    const shared = new Map<string, { id: string; owner?: string; status: string }>()
+    const first = createJobsHarness(shared)
+    const second = createJobsHarness(shared)
+    let current: unknown = first.service
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? current : undefined })
+    first.start('j1', 'sess-1')
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+
+    shared.get('j1')!.status = 'completed'
+    current = second.service
+    tracker.ensureBackgroundJobsSubscription()
+
+    expect(await wait).toBe('waited')
+  })
+
+  it('degrades a pending waiter when the jobs service is removed', async () => {
+    const first = createJobsHarness()
+    let current: unknown = first.service
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? current : undefined })
+    first.start('j1', 'sess-1')
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+
+    current = undefined
+    tracker.ensureBackgroundJobsSubscription()
+
+    expect(await wait).toBe('degraded')
+  })
+
+  it('degrades pending waiters when the replacement jobs service cannot publish events', async () => {
+    const first = createJobsHarness()
+    let current: unknown = first.service
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? current : undefined })
+    first.start('j1', 'sess-1')
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+
+    current = { list: (caller?: string) => first.service.list(caller) }
+    tracker.ensureBackgroundJobsSubscription()
+
+    expect(await wait).toBe('degraded')
+  })
+
+  it('degrades a waiter instead of reporting waited when reading jobs for a settled event throws', async () => {
+    const h = createJobsHarness()
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? h.service : undefined })
+    h.start('j1', 'sess-1')
+    const wait = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+    h.service.list = () => { throw new Error('registry offline') }
+
+    h.settle('j1')
+
+    expect(await wait).toBe('degraded')
+  })
+
+  it('returns aborted for a jobs-settled wait while the service is closing', async () => {
+    const h = createJobsHarness()
+    h.start('j1', 'sess-1')
+    const tracker = new RunLifecycleTracker({
+      getService: name => name === 'jobs' ? h.service : undefined,
+      isClosing: () => true,
+    })
+
+    expect(await tracker.waitForJobsSettled('sess-1', new AbortController().signal)).toBe('aborted')
+    expect(h.subscribeCalls).toBe(0)
+  })
+
+  it('removeSession aborts only waiters for that session', async () => {
+    const h = createJobsHarness()
+    h.start('j1', 'sess-1')
+    h.start('j2', 'sess-2')
+    const tracker = new RunLifecycleTracker({ getService: name => name === 'jobs' ? h.service : undefined })
+    const first = tracker.waitForJobsSettled('sess-1', new AbortController().signal)
+    const second = tracker.waitForJobsSettled('sess-2', new AbortController().signal)
+
+    tracker.removeSession('sess-1')
+
+    expect(await first).toBe('aborted')
+    h.settle('j2')
+    expect(await second).toBe('waited')
+  })
+
 })

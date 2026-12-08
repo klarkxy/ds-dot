@@ -149,7 +149,7 @@ function isLiveStatus(status: unknown): boolean {
   return status === 'running' || status === 'stopping'
 }
 
-export function ownedLiveJobs(
+function ownedLiveJobs(
   jobs: BackgroundJobsApi | undefined,
   sessionId: string,
   except?: ReadonlySet<string>,

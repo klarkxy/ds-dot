@@ -26,6 +26,7 @@ function quietForTest(
 ): Promise<boolean> {
   const lifecycle = new RunLifecycleTracker({ getService: get })
   return untilQuiet(get, agent, signal, (sessionId, waitSignal, excluded) => lifecycle.waitForJobsSettled(sessionId, waitSignal, excluded), except)
+    .finally(() => lifecycle.dispose())
 }
 
 interface HarnessJob {

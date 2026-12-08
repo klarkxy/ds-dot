@@ -1,5 +1,5 @@
 import type { RawEvent } from './chat.ts'
-import { activeSubagentTree, ownedLiveJobs, QuietWaitTracker, runningJobs, subscribeJobsEvents, type JobsEndOutcome, type ServiceGetter } from './background.ts'
+import { activeSubagentTree, QuietWaitTracker, runningJobs, subscribeJobsEvents, type BackgroundJobView, type JobsEndOutcome, type ServiceGetter } from './background.ts'
 import { RetryHealth, type RetryStatus } from './retry-health.ts'
 
 const FAKE_RUNNING_MS = 15 * 60_000
@@ -143,6 +143,7 @@ export class RunLifecycleTracker {
   }
 
   removeSession(sessionId: string, now = this.now()): void {
+    this.abortJobsSettledWaiters(sessionId)
     this.retryHealth.remove(sessionId)
     this.quietWaits.remove(sessionId, now)
     this.activity.delete(sessionId)
@@ -232,34 +233,40 @@ export class RunLifecycleTracker {
     let jobsObj: unknown
     try { jobsObj = this.options.getService?.('jobs') } catch { jobsObj = undefined }
     if (jobsObj === this.backgroundJobsSubscribedTo && this.backgroundJobsUnsub !== undefined) return
-    if (jobsObj === undefined && this.backgroundJobsSubscribedTo === undefined) return
     try { this.backgroundJobsUnsub?.() } catch { /* best effort */ }
     this.backgroundJobsUnsub = undefined
     this.backgroundJobsSubscribedTo = jobsObj
-    if (!jobsObj || typeof jobsObj !== 'object') return
-    this.backgroundJobsUnsub = subscribeJobsEvents(this.options.getService, { owners: 'all' }, event => {
-      if (this.options.isClosing?.()) return
-      if (!event || (event.type !== 'registered' && event.type !== 'settled' && event.type !== 'removed' && event.type !== 'output')) return
-      const owner = event.job?.owner ?? event.owner
-      if ((event.type === 'settled' || event.type === 'removed') && typeof owner === 'string') this.checkJobsSettledWaiters(owner)
-      if (typeof owner !== 'string' || this.options.shouldHandleJobOwner?.(owner) !== true) return
-      this.observeJobActivity(owner, event)
-      this.options.onJobsActivity?.()
-      if (event.type !== 'output') {
-        for (const listener of [...this.backgroundJobsListeners]) {
-          try { listener() } catch { /* observer only */ }
+    if (jobsObj && typeof jobsObj === 'object') {
+      this.backgroundJobsUnsub = subscribeJobsEvents(this.options.getService, { owners: 'all' }, event => {
+        if (this.options.isClosing?.()) return
+        if (!event || (event.type !== 'registered' && event.type !== 'settled' && event.type !== 'removed' && event.type !== 'output')) return
+        const owner = event.job?.owner ?? event.owner
+        if ((event.type === 'settled' || event.type === 'removed') && typeof owner === 'string') this.checkJobsSettledWaiters(owner)
+        if (typeof owner !== 'string' || this.options.shouldHandleJobOwner?.(owner) !== true) return
+        this.observeJobActivity(owner, event)
+        this.options.onJobsActivity?.()
+        if (event.type !== 'output') {
+          for (const listener of [...this.backgroundJobsListeners]) {
+            try { listener() } catch { /* observer only */ }
+          }
         }
-      }
-    })
+      })
+    }
+    if (this.backgroundJobsUnsub === undefined) {
+      this.resolveJobsSettledWaiters('degraded')
+      return
+    }
+    for (const owner of [...this.jobsSettledWaiters.keys()]) this.checkJobsSettledWaiters(owner)
   }
 
   waitForJobsSettled(sessionId: string, signal: AbortSignal, except?: ReadonlySet<string>): Promise<JobsEndOutcome> {
-    if (signal.aborted) return Promise.resolve('aborted')
+    if (signal.aborted || this.options.isClosing?.()) return Promise.resolve('aborted')
     let jobsObj: unknown
     try { jobsObj = this.options.getService?.('jobs') } catch { jobsObj = undefined }
     if (!jobsObj || typeof jobsObj !== 'object') return Promise.resolve('empty')
-    const jobs = jobsObj as Parameters<typeof ownedLiveJobs>[0]
-    if (ownedLiveJobs(jobs, sessionId, except).length === 0) return Promise.resolve('empty')
+    const initialLive = this.confirmedOwnedLiveJobs(sessionId, except)
+    if (initialLive === undefined) return Promise.resolve('degraded')
+    if (initialLive.length === 0) return Promise.resolve('empty')
 
     this.ensureBackgroundJobsSubscription()
     if (this.backgroundJobsUnsub === undefined) return Promise.resolve('degraded')
@@ -285,7 +292,9 @@ export class RunLifecycleTracker {
       const waiters = this.jobsSettledWaiters.get(sessionId) ?? new Set<JobsSettledWaiter>()
       waiters.add(waiter)
       this.jobsSettledWaiters.set(sessionId, waiters)
-      if (ownedLiveJobs(jobs, sessionId, except).length === 0) waiter.done('waited')
+      const live = this.confirmedOwnedLiveJobs(sessionId, except)
+      if (live === undefined) waiter.done('degraded')
+      else if (live.length === 0) waiter.done('waited')
     })
   }
 
@@ -416,23 +425,52 @@ export class RunLifecycleTracker {
   private checkJobsSettledWaiters(owner: string): void {
     const waiters = this.jobsSettledWaiters.get(owner)
     if (!waiters || waiters.size === 0) return
-    let jobsObj: unknown
-    try { jobsObj = this.options.getService?.('jobs') } catch { jobsObj = undefined }
-    const jobs = jobsObj && typeof jobsObj === 'object' ? jobsObj as Parameters<typeof ownedLiveJobs>[0] : undefined
     for (const waiter of [...waiters]) {
-      try {
-        if (ownedLiveJobs(jobs, owner, waiter.except).length === 0) waiter.done('waited')
-      } catch {
-        waiter.done('degraded')
-      }
+      const live = this.confirmedOwnedLiveJobs(owner, waiter.except)
+      if (live === undefined) waiter.done('degraded')
+      else if (live.length === 0) waiter.done('waited')
     }
   }
 
-  private abortJobsSettledWaiters(): void {
+  /** Read the current jobs registry without turning a read failure into an empty ownership set. */
+  private confirmedOwnedLiveJobs(owner: string, except?: ReadonlySet<string>): BackgroundJobView[] | undefined {
+    let jobsObj: unknown
+    try { jobsObj = this.options.getService?.('jobs') } catch { return undefined }
+    if (!jobsObj || typeof jobsObj !== 'object') return undefined
+    let list: unknown
+    try { list = (jobsObj as { list?: unknown }).list } catch { return undefined }
+    if (typeof list !== 'function') return undefined
+    try {
+      const rows = (list as (caller?: string) => unknown).call(jobsObj, owner)
+      if (!Array.isArray(rows)) return undefined
+      return rows.filter((job): job is BackgroundJobView => {
+        if (!job || typeof job !== 'object') return false
+        const row = job as Partial<BackgroundJobView>
+        return typeof row.id === 'string'
+          && row.owner === owner
+          && (row.status === 'running' || row.status === 'stopping')
+          && !except?.has(row.id)
+      })
+    } catch {
+      return undefined
+    }
+  }
+
+  private resolveJobsSettledWaiters(result: JobsEndOutcome): void {
     for (const waiters of [...this.jobsSettledWaiters.values()]) {
-      for (const waiter of [...waiters]) waiter.done('aborted')
+      for (const waiter of [...waiters]) waiter.done(result)
     }
     this.jobsSettledWaiters.clear()
+  }
+
+  private abortJobsSettledWaiters(sessionId?: string): void {
+    if (sessionId !== undefined) {
+      const waiters = this.jobsSettledWaiters.get(sessionId)
+      if (!waiters) return
+      for (const waiter of [...waiters]) waiter.done('aborted')
+      return
+    }
+    this.resolveJobsSettledWaiters('aborted')
   }
 
   private activityState(sessionId: string): SessionActivity {

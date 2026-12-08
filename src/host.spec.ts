@@ -646,13 +646,13 @@ describe('live agent backfill and unified managed session event stream', () => {
     const catalog = await host.listPresets()
     expect(catalog.presets.map(p => p.id)).toEqual(['standard'])
 
-    const dir = join(tmpdir(), `dot-host-wd-${Date.now()}`)
-    await host.createInternal(dir, 'dot-watchdog', { allow: [], model: null })
+    const dir = join(tmpdir(), `dot-host-internal-${Date.now()}`)
+    await host.createInternal(dir, 'dot-reflection', { allow: [], model: null })
     const opts1 = createdArgs[0]!.agentOptions as { provider: string; model: string }
     expect(opts1.provider).toBe('host-prov')
     expect(opts1.model).toBe('host-def')
 
-    await host.createInternal(dir, 'dot-watchdog', { allow: [], model: { provider: 'wd-prov', model: 'wd-model' } })
+    await host.createInternal(dir, 'dot-reflection', { allow: [], model: { provider: 'wd-prov', model: 'wd-model' } })
     const opts2 = createdArgs[1]!.agentOptions as { provider: string; model: string }
     expect(opts2.provider).toBe('wd-prov')
     expect(opts2.model).toBe('wd-model')

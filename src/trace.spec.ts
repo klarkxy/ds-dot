@@ -41,20 +41,20 @@ describe('dot trace', () => {
     expect(traceSessionSent(logger, { sessionId: 's1', queued: false })).toBe(false)
   })
 
-  it('emits watchdog trace events with DROPPED_KEY and TEXT_MAX hygiene', () => {
+  it('emits lifecycle trace events with DROPPED_KEY and TEXT_MAX hygiene', () => {
     const logger = sink()
     emitDotTrace(logger, {
-      event: 'watchdog.hit',
+      event: 'github-poll.failed',
       level: 'warn',
-      message: 'Watchdog signal repeat-tool-call fired.',
+      message: 'GitHub poll failed.',
       changeId: 'chg-1',
       sessionId: 'sess-1',
-      data: { signal: 'repeat-tool-call', detail: 'dropped', token: 'secret', count: 4 },
+      data: { signal: 'poll-error', detail: 'dropped', token: 'secret', count: 4 },
     })
-    expect(logger.warn).toHaveBeenCalledWith('watchdog.hit', 'Watchdog signal repeat-tool-call fired.', undefined, {
+    expect(logger.warn).toHaveBeenCalledWith('github-poll.failed', 'GitHub poll failed.', undefined, {
       changeId: 'chg-1',
       sessionId: 'sess-1',
-      signal: 'repeat-tool-call',
+      signal: 'poll-error',
       count: 4,
     })
   })

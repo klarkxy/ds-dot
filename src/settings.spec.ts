@@ -315,7 +315,7 @@ describe('githubPoll setting', () => {
     expect(patchSettings(saved, { githubPoll: null }).githubPoll).toBeUndefined()
   })
 
-  it('defaults watchdogMode to observe and validates watchdogMode and watchdogModel', () => {
+  it('keeps legacy watchdog settings readable while patch writes freeze them', () => {
     expect(DEFAULT_SETTINGS.watchdogMode).toBe('observe')
     expect(DEFAULT_SETTINGS.watchdogModel).toBeUndefined()
     expect(parseSettings({}).watchdogMode).toBe('observe')
@@ -326,14 +326,15 @@ describe('githubPoll setting', () => {
     expect(parseSettings({ watchdogModel: '' }).watchdogModel).toBeUndefined()
     expect(parseSettings({ watchdogModel: 'no-slash' }).watchdogModel).toBeUndefined()
 
-    const updated = patchSettings(DEFAULT_SETTINGS, { watchdogMode: 'auto', watchdogModel: 'openai/gpt-4o' })
-    expect(updated.watchdogMode).toBe('auto')
-    expect(updated.watchdogModel).toBe('openai/gpt-4o')
-    expect(patchSettings(updated, { watchdogModel: null }).watchdogModel).toBeUndefined()
-    expect(patchSettings(updated, { watchdogModel: '' }).watchdogModel).toBeUndefined()
-    expect(patchSettings(DEFAULT_SETTINGS, { watchdogModel: { provider: 'p', model: 'm' } }).watchdogModel).toBe('p/m')
-    expect(() => patchSettings(DEFAULT_SETTINGS, { watchdogMode: 'strict' })).toThrow(/watchdogMode/)
-    expect(() => patchSettings(DEFAULT_SETTINGS, { watchdogModel: 'missing-slash' })).toThrow(/watchdogModel/)
+    const stored = { ...DEFAULT_SETTINGS, watchdogMode: 'auto' as const, watchdogModel: 'openai/gpt-4o' }
+    const patched = patchSettings(stored, { watchdogMode: 'off', watchdogModel: null, reflection: false })
+    expect(patched.watchdogMode).toBe('auto')
+    expect(patched.watchdogModel).toBe('openai/gpt-4o')
+    expect(patched.reflection).toBe(false)
+    const defaulted = patchSettings(DEFAULT_SETTINGS, { watchdogMode: 'auto', watchdogModel: 'openai/gpt-4o' })
+    expect(defaulted.watchdogMode).toBe('observe')
+    expect(defaulted.watchdogModel).toBeUndefined()
+    expect(patchSettings(DEFAULT_SETTINGS, { watchdogMode: 'strict', watchdogModel: 'missing-slash' })).toEqual(DEFAULT_SETTINGS)
 
     const locked = patchSettings(DEFAULT_SETTINGS, { locks: { watchdogMode: true, watchdogModel: true } })
     expect(locked.locks).toEqual({ watchdogMode: true, watchdogModel: true })

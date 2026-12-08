@@ -83,6 +83,17 @@ describe('transcriptRows', () => {
     ])
   })
 
+  it('omits legacy watchdog settings context from old transcript rows', () => {
+    const settings = `${settingsUpdateBlock(DEFAULT_SETTINGS)}
+watchdogMode: observe`
+    const body = '[dot notice] watched task finished'
+    expect(transcriptRows([notice(1, `${settings}
+
+${body}`)])).toEqual([
+      { role: 'notice', text: body, at: 1 },
+    ])
+  })
+
   it('omits settings context from automatic notice transcript rows', () => {
     const settings = settingsUpdateBlock(DEFAULT_SETTINGS)
     const body = '[dot notice] watched task finished'

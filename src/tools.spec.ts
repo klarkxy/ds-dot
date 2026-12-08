@@ -135,8 +135,8 @@ describe('dot tools', () => {
   it('compiles every dot tool definition through defineTool and keeps the scoped search tools', () => {
     const names = load().map(tool => tool.name)
     expect([...names].sort()).toEqual([...Object.values(TOOL), 'show_view', 'glob', 'grep', ...inspectionTools].sort())
-    expect(names).toHaveLength(24 + inspectionTools.length)
-    expect(new Set(names).size).toBe(24 + inspectionTools.length)
+    expect(names).toHaveLength(23 + inspectionTools.length)
+    expect(new Set(names).size).toBe(23 + inspectionTools.length)
   })
 
   it('denies credential-like paths, symlinks, bare credential dirs, and malformed arguments on inherited exact-path file tools', async () => {
@@ -242,7 +242,7 @@ describe('dot tools', () => {
     // dot_workspace is NOT read-only: create mutates state.
     // dot_agreement / dot_cognition are NOT read-only: they mutate knowledge.
     // show_view is read-only so the no-approval dot policy runs it directly.
-    expect(readOnly).toEqual([TOOL.github, TOOL.listModels, TOOL.overview, TOOL.read, TOOL.readHistory, TOOL.searchHistory, TOOL.watchdog, 'show_view', 'glob', 'grep', ...inspectionTools].sort())
+    expect(readOnly).toEqual([TOOL.github, TOOL.listModels, TOOL.overview, TOOL.read, TOOL.readHistory, TOOL.searchHistory, 'show_view', 'glob', 'grep', ...inspectionTools].sort())
   })
 
   it('registers the merged tools, not the old split ones', () => {
@@ -610,16 +610,15 @@ describe('settingsUpdateBlock', () => {
     expect(settingsUpdateBlock({ ...DEFAULT_SETTINGS, reflection: false })).toContain('reflection: false')
   })
 
-  it('documents defaultTaskPreset, watchdog settings and catalog-based preset selection', () => {
+  it('documents defaultTaskPreset and catalog-based preset selection without the retired watchdog tool', () => {
     const tools = load()
     const settingsTool = tools.find(row => row.name === TOOL.settings) as { description: string }
     const taskTool = tools.find(row => row.name === TOOL.task) as { parameters: { properties: { preset: { description: string } } } }
-    const watchdogTool = tools.find(row => row.name === TOOL.watchdog) as { description: string; hostEffect?: string }
     expect(settingsTool.description).toContain('defaultTaskPreset')
-    expect(settingsTool.description).toContain('watchdogMode')
-    expect(settingsTool.description).toContain('watchdogModel')
+    expect(settingsTool.description).not.toContain('watchdogMode')
+    expect(settingsTool.description).not.toContain('watchdogModel')
     expect(taskTool.parameters.properties.preset.description).toContain('action=presets')
-    expect(watchdogTool.hostEffect).toBe('read-only')
-    expect(watchdogTool.description).toContain('Read-only')
+    expect(tools.some(row => row.name === 'dot_watchdog')).toBe(false)
   })
+
 })

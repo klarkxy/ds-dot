@@ -64,7 +64,7 @@ describe('Dorothy self settings', () => {
   })
 
   it.each([
-    ['approvals', 'deny'], ['watchdogMode', 'off'],
+    ['approvals', 'deny'],
     ['mcpServers', { docs: { url: 'https://example.com/mcp', enabled: true } }],
   ] as const)('keeps %s pending for the human', async (field, value) => {
     const h = setup()
@@ -212,23 +212,49 @@ describe('Dorothy self settings', () => {
     await expect(h.self.propose({ field: 'defaultTaskPreset', value: 'standard', reason: 'revert' })).rejects.toThrow(/locked by the human/)
   })
 
-  it('reads, proposes, approves, clears, and enforces locks on watchdogMode and watchdogModel', async () => {
+  it('rejects retired watchdog changes and resolves already-stored legacy proposals without writes', async () => {
     const h = setup()
-    expect(await h.self.read()).toContain('watchdogMode: observe')
+    const readback = await h.self.read()
+    expect(readback).not.toContain('watchdogMode:')
+    expect(readback).not.toContain('watchdogModel:')
 
-    await h.self.propose({ field: 'watchdogMode', value: 'auto', reason: 'enable automated judge' })
-    const modeProposal = h.store.proposals[0]!
-    expect(modeProposal).toMatchObject({ target: { kind: 'setting', field: 'watchdogMode' }, before: 'observe', after: 'auto' })
-    expect(await h.self.decide(modeProposal.id, true)).toContain('watchdogMode is now auto')
-    expect(h.store.settings.watchdogMode).toBe('auto')
+    const before = h.store.settings
+    for (const [field, value] of [['watchdogMode', 'auto'], ['watchdogModel', 'openai/gpt-4o']] as const) {
+      await expect(h.self.propose({ field, value, reason: 'retired feature' })).rejects.toThrow(/retired with the run watchdog \(#107\)/)
+    }
+    expect(h.store.settings).toBe(before)
+    expect(h.store.proposals).toEqual([])
 
-    await h.self.propose({ field: 'watchdogModel', value: 'openai/gpt-4o', reason: 'dedicated cheap judge' })
-    const modelProposal = h.store.pendingProposals[0]!
-    expect(modelProposal).toMatchObject({ target: { kind: 'setting', field: 'watchdogModel' }, before: null, after: 'openai/gpt-4o' })
-    expect(await h.self.decide(modelProposal.id, true)).toContain('watchdogModel is now openai/gpt-4o')
-    expect(h.store.settings.watchdogModel).toBe('openai/gpt-4o')
-
-    await h.store.setSettings({ ...h.store.settings, locks: { watchdogMode: true } })
-    await expect(h.self.propose({ field: 'watchdogMode', value: 'off', reason: 'disable' })).rejects.toThrow(/locked by the human/)
+    await h.store.putProposal({
+      id: 'legacy-wd-mode',
+      source: 'dot',
+      target: { kind: 'setting', field: 'watchdogMode' },
+      before: 'observe',
+      after: 'auto',
+      reason: 'stored before retirement',
+      status: 'pending',
+      createdAt: 1,
+    })
+    await h.store.putProposal({
+      id: 'legacy-wd-model',
+      source: 'dot',
+      target: { kind: 'setting', field: 'watchdogModel' },
+      before: null,
+      after: 'openai/gpt-4o',
+      reason: 'stored before retirement',
+      status: 'pending',
+      createdAt: 2,
+    })
+    await h.store.setSettings({ ...h.store.settings, locks: { ...h.store.settings.locks, watchdogMode: true } })
+    const frozen = h.store.settings
+    const message = await h.self.decide('legacy-wd-mode', true)
+    expect(message).toContain('Approved legacy-wd-mode')
+    expect(message).toContain('No settings changed')
+    const modelMessage = await h.self.decide('legacy-wd-model', true)
+    expect(modelMessage).toContain('Approved legacy-wd-model')
+    expect(h.store.settings).toBe(frozen)
+    expect(h.store.proposal('legacy-wd-mode')).toMatchObject({ status: 'approved' })
+    expect(h.store.proposal('legacy-wd-model')).toMatchObject({ status: 'approved' })
   })
+
 })

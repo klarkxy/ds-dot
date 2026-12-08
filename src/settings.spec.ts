@@ -336,7 +336,16 @@ describe('githubPoll setting', () => {
     expect(defaulted.watchdogModel).toBeUndefined()
     expect(patchSettings(DEFAULT_SETTINGS, { watchdogMode: 'strict', watchdogModel: 'missing-slash' })).toEqual(DEFAULT_SETTINGS)
 
-    const locked = patchSettings(DEFAULT_SETTINGS, { locks: { watchdogMode: true, watchdogModel: true } })
-    expect(locked.locks).toEqual({ watchdogMode: true, watchdogModel: true })
+    const ignored = patchSettings(DEFAULT_SETTINGS, { locks: { watchdogMode: true, watchdogModel: true, model: true } })
+    expect(ignored.locks).toEqual({ model: true })
+
+    const storedLocks = {
+      ...DEFAULT_SETTINGS,
+      locks: { watchdogMode: true, watchdogModel: false, reflection: true },
+    }
+    const patchedLocks = patchSettings(storedLocks, {
+      locks: { watchdogMode: false, watchdogModel: true, reflection: false, model: true },
+    })
+    expect(patchedLocks.locks).toEqual({ watchdogMode: true, watchdogModel: false, reflection: false, model: true })
   })
 })

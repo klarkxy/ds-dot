@@ -249,6 +249,17 @@ export function patchSettings(current: DotSettings, patch: unknown, locale: Copy
       delete next[key]
       continue
     }
+    if (key === 'locks') {
+      const parsed = FIELDS.locks.safeParse(value)
+      if (!parsed.success) throw new SettingsError(`invalid value for ${key}`)
+      const locks: Mutable<SettingLocks> = { ...parsed.data }
+      delete locks.watchdogMode
+      delete locks.watchdogModel
+      if (typeof current.locks?.watchdogMode === 'boolean') locks.watchdogMode = current.locks.watchdogMode
+      if (typeof current.locks?.watchdogModel === 'boolean') locks.watchdogModel = current.locks.watchdogModel
+      next.locks = locks
+      continue
+    }
     if (key === 'mcpServers') {
       const parsed = FIELDS.mcpServers.safeParse(value)
       if (!parsed.success) throw new SettingsError(`invalid value for ${key}`)

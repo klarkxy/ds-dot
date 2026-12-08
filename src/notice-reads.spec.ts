@@ -80,6 +80,43 @@ describe('notice read outcomes', () => {
     expect(readOutcome([], 'batch-1')).toBe('pending')
   })
 
+  it('reads a single-step turn in real DSH event order (turn/start -> step/start -> user/message -> turn/end)', () => {
+    const events: RawEvent[] = [
+      { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+      { type: 'agent/inbox/spliced', seq: 2, time: 2, data: { removedCount: 1, inserted: [] } },
+      { type: 'step/start', seq: 3, time: 3, data: { turn: 1 } },
+      { ...batchMessage('batch-real'), seq: 4, time: 4 },
+      { type: 'turn/end', seq: 5, time: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+    expect(readOutcome(events, 'batch-real')).toBe('read')
+  })
+
+  it('isolates each batch to its own consuming turn across multi-turn logs', () => {
+    const events: RawEvent[] = [
+      { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+      { type: 'step/start', seq: 2, time: 2, data: { turn: 1 } },
+      { ...batchMessage('batch-err'), seq: 3, time: 3 },
+      { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'error' } } },
+      { type: 'turn/start', seq: 5, time: 5, data: { turn: 2 } },
+      { type: 'step/start', seq: 6, time: 6, data: { turn: 2 } },
+      { ...batchMessage('batch-ok'), seq: 7, time: 7 },
+      { type: 'turn/end', seq: 8, time: 8, data: { turn: 2, reason: { kind: 'completed' } } },
+      { type: 'turn/start', seq: 9, time: 9, data: { turn: 3 } },
+      { type: 'step/start', seq: 10, time: 10, data: { turn: 3 } },
+      { type: 'turn/end', seq: 11, time: 11, data: { turn: 3, reason: { kind: 'aborted' } } },
+    ]
+    expect(readOutcome(events, 'batch-err')).toBe('unread-wake')
+    expect(readOutcome(events, 'batch-ok')).toBe('read')
+  })
+
+  it('holds without waking when a turn aborts before user/message is written', () => {
+    const events: RawEvent[] = [
+      { type: 'turn/start', seq: 1, time: 10, data: { turn: 1 } },
+      { type: 'turn/end', seq: 2, time: 20, data: { turn: 1, reason: { kind: 'aborted' } } },
+    ]
+    expect(readOutcome(events, 'batch-missing', 5)).toBe('unread-hold')
+  })
+
   it('extracts batch refs from user and relay messages once', () => {
     const events = [batchMessage(), batchMessage(), {
       type: 'user/message', seq: 3, time: 3,

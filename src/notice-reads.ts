@@ -38,6 +38,60 @@ function batchOf(event: RawEvent): { readonly id: string; readonly refs: readonl
   return { id: batch.id as string, refs }
 }
 
+function turnOf(event: RawEvent): number | undefined {
+  const turn = rec(event.data)?.turn
+  return typeof turn === 'number' ? turn : undefined
+}
+
+function endReasonKind(event: RawEvent): string | undefined {
+  if (event.type !== 'turn/end') return undefined
+  const kind = rec(rec(event.data)?.reason)?.kind
+  return typeof kind === 'string' ? kind : undefined
+}
+
+/**
+ * Isolate the single consuming turn window around `index`.
+ * In DSH logs, `user/message` is recorded after `turn/start` and `step/start`,
+ * so slicing from `index` alone drops the turn's start/step events and lets
+ * later turns overwrite `foldConsumedWork(...).end`.
+ */
+function consumingTurnSlice(events: readonly RawEvent[], index: number): readonly RawEvent[] {
+  const closed = new Set<number>()
+  let startIdx = -1
+  let turnId: number | undefined
+  for (let i = index - 1; i >= 0; i--) {
+    const ev = events[i]!
+    const turn = turnOf(ev)
+    if (turn === undefined) continue
+    if (ev.type === 'turn/end') {
+      closed.add(turn)
+    } else if (ev.type === 'turn/start' && !closed.has(turn)) {
+      startIdx = i
+      turnId = turn
+      break
+    }
+  }
+  if (startIdx >= 0 && turnId !== undefined) {
+    for (let j = index + 1; j < events.length; j++) {
+      const ev = events[j]!
+      if (ev.type === 'turn/end' && turnOf(ev) === turnId) return events.slice(startIdx, j + 1)
+    }
+    return events.slice(startIdx)
+  }
+  // Fallback for logs where `user/message` precedes `turn/start`: still bound
+  // to the first consuming turn so later turns cannot overwrite this outcome.
+  let nextTurn: number | undefined
+  for (let j = index + 1; j < events.length; j++) {
+    const ev = events[j]!
+    if (nextTurn === undefined && ev.type === 'turn/start') {
+      nextTurn = turnOf(ev)
+    } else if (nextTurn !== undefined && ev.type === 'turn/end' && turnOf(ev) === nextTurn) {
+      return events.slice(index, j + 1)
+    }
+  }
+  return events.slice(index)
+}
+
 /** Notice batch facts recorded in one log, oldest first and deduplicated by id. */
 export function readBatches(events: readonly RawEvent[]): readonly { readonly id: string; readonly refs: readonly NoticeBatchRef[] }[] {
   const seen = new Set<string>()
@@ -56,7 +110,7 @@ function folded(events: readonly RawEvent[]): ReturnType<typeof foldConsumedWork
 }
 
 /**
- * Fold the events after one batch's message into its read state. `unread-wake`
+ * Fold the events of one batch's consuming turn into its read state. `unread-wake`
  * means the work was never consumed and dot should be woken once more;
  * `unread-hold` means a deliberate stop consumed no input and must not wake her.
  */
@@ -67,10 +121,12 @@ export function readOutcome(events: readonly RawEvent[], batchId: string, at = N
     // turn ending after this batch was registered can have overtaken it; an
     // older turn must not make a stale idle callback re-send a live followup.
     const later = events.filter(event => (event.time ?? Number.POSITIVE_INFINITY) >= at)
-    if (later.some(event => event.type === 'turn/end') || folded(later).droppedUnrun) return 'unread-wake'
+    const laterEnd = later.find(event => event.type === 'turn/end')
+    if (laterEnd) return endReasonKind(laterEnd) === 'aborted' ? 'unread-hold' : 'unread-wake'
+    if (folded(later).droppedUnrun) return 'unread-wake'
     return 'pending'
   }
-  const result = folded(events.slice(index))
+  const result = folded(consumingTurnSlice(events, index))
   const reason = result.end?.data.reason
   if (reason) {
     switch (reason.kind) {

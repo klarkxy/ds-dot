@@ -27,6 +27,28 @@ export type WatchdogSignalType = (typeof WATCHDOG_SIGNALS)[number]
 export type WatchdogAnnotation = 'accurate' | 'false-positive'
 export const RPC_CHANNEL = '/dsh-dot'
 
+/**
+ * One resolvable evidence reference: `run:<runId>` is the captured final Report
+ * of a run of this change, `run:<runId>#<scenarioRef>` additionally requires a
+ * matching bullet inside its `### Report` section, and `file:<relative path>` is
+ * a file in the closeout's delivery subject (deletions count).
+ */
+type EvidenceRef =
+  | { readonly kind: 'run'; readonly runId: string; readonly scenario?: string }
+  | { readonly kind: 'file'; readonly path: string }
+
+export function parseEvidenceRef(ref: string): EvidenceRef | undefined {
+  const run = /^run:([A-Za-z0-9_-]+)(?:#([^\s#]+))?$/.exec(ref)
+  if (run) return { kind: 'run', runId: run[1]!, ...(run[2] !== undefined ? { scenario: run[2] } : {}) }
+  const file = /^file:(.+)$/.exec(ref)
+  if (file) {
+    const path = file[1]!.trim()
+    if (!path || path.split(/[\\/]/).includes('..') || /^[A-Za-z]:[\\/]|^[\\/]/.test(path)) return undefined
+    return { kind: 'file', path }
+  }
+  return undefined
+}
+
 /** What self.status reports about this install and its newest kept pre-upgrade backup. */
 export interface SelfStatusView {
   readonly mode: 'linked' | 'installed' | 'unknown'

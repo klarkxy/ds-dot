@@ -91,6 +91,9 @@ export default defineConfig([
     platform: 'browser',
     target: 'es2022',
     sourcemap: false,
+    treeshake: {
+      moduleSideEffects: [{ test: /^@deepseek-ai\/dsh-tools$/, external: true, sideEffects: false }],
+    },
     hash: false,
     define: { 'process.env.NODE_ENV': '"production"' },
     outputOptions: options => ({ ...options, codeSplitting: false }),

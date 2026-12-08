@@ -1,6 +1,6 @@
 import { Button, Input, SegmentedTabs, StateDot, Tag, Tooltip, type SegmentedTab, type StateDotState, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { parseEvidenceRef } from './acceptance.ts'
+import { parseEvidenceRef } from './contracts.ts'
 import { BOARD_ROOT } from './board.tsx'
 import { FINISHED_SHOWN } from './board-groups.ts'
 import { totalUsage } from './context.ts'

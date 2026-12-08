@@ -6156,6 +6156,12 @@ export class DotService {
     return merged
   }
 
+  /** Quiet inbox rows stay quiet when a read check holds their notice again. */
+  private holdNotice(notice: Notice): void {
+    const quiet = notice.kind === 'inbox' && notice.wakeKey !== undefined && this.inbox.get(notice.wakeKey)?.quiet === true
+    this.batcher.hold(notice, quiet ? { quiet: true } : undefined)
+  }
+
   /** Settle batches whose turn ended in this segment before any rollover decision. */
   private async settleNoticeReads(sessionId: string, events: readonly RawEvent[]): Promise<void> {
     for (const batch of this.noticeReads.forSession(sessionId)) {
@@ -6181,9 +6187,9 @@ export class DotService {
         }
         this.batcher.requeueUnread(immediate)
         this.batcher.requeueBackoff(backoff)
-        for (const notice of held) this.batcher.hold(notice)
+        for (const notice of held) this.holdNotice(notice)
       } else {
-        for (const notice of this.liveNotices(batch.notices)) this.batcher.hold(notice)
+        for (const notice of this.liveNotices(batch.notices)) this.holdNotice(notice)
       }
     }
   }

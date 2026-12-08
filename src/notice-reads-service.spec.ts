@@ -336,6 +336,34 @@ describe('notice read accounting in DotService', () => {
     } finally { rmSync(home, { recursive: true, force: true }) }
   })
 
+  it('keeps a quiet inbox notice quiet when repeated unread turns hold it', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dot-read-quiet-hold-'))
+    const domain = memoryDomain()
+    const events = new Map<string, RawEvent[]>()
+    const h = harness(domain, home, events)
+    try {
+      await h.store.setSettings({ ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0 })
+      await h.service.ensureDot()
+      await h.service.submitInbox(inboxEvent({ deliveryId: 'quiet-1', subject: 'acme/widgets#quiet', quiet: true }))
+      await h.service.submitInbox(inboxEvent({ deliveryId: 'loud-1', subject: 'acme/widgets#loud' }))
+      const batcher = h.service as unknown as { batcher: { size: number; waking: number; pendingNonQuiet: number } }
+      expect(batcher.batcher.pendingNonQuiet).toBe(1)
+
+      await h.service.flushNotices()
+      expect(h.relayed).toHaveLength(1)
+      for (const phase of ['error', 'error', 'error']) {
+        h.closeTurn('dot-1', phase)
+        await h.service.onDotIdle('dot-1')
+        h.advance(60_000)
+        await h.service.flushNotices()
+      }
+      expect(h.relayed).toHaveLength(3)
+      expect(batcher.batcher.size).toBe(2)
+      expect(batcher.batcher.waking).toBe(0)
+      expect(batcher.batcher.pendingNonQuiet).toBe(1)
+    } finally { rmSync(home, { recursive: true, force: true }) }
+  })
+
   it('re-delivers non-durable turn-end and approval notices after an error turn', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dot-read-transient-error-'))
     const domain = memoryDomain()

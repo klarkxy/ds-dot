@@ -3796,6 +3796,7 @@ export class DotService {
             this.getService,
             waitAgent,
             AbortSignal.any([waitController.signal, limitController.signal]),
+            (id, waitSignal) => this.lifecycle.waitForJobsSettled(id, waitSignal),
           )
         } finally {
           const waitEndedAt = this.now()

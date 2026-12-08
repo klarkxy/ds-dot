@@ -1,5 +1,5 @@
 import type { RawEvent } from './chat.ts'
-import { activeSubagentTree, QuietWaitTracker, runningJobs, subscribeJobsEvents, type ServiceGetter } from './background.ts'
+import { activeSubagentTree, ownedLiveJobs, QuietWaitTracker, runningJobs, subscribeJobsEvents, type JobsEndOutcome, type ServiceGetter } from './background.ts'
 import { RetryHealth, type RetryStatus } from './retry-health.ts'
 
 const FAKE_RUNNING_MS = 15 * 60_000
@@ -37,6 +37,11 @@ interface SessionActivity {
   jobsProbeSubscribed?: boolean
   subagentsActive?: boolean
   subagentsProbedAt?: number
+}
+
+interface JobsSettledWaiter {
+  readonly except?: ReadonlySet<string>
+  readonly done: (result: JobsEndOutcome) => void
 }
 function eventSeq(event: RawEvent): number | undefined {
   return typeof event.seq === 'number' && Number.isInteger(event.seq) && event.seq >= 0 ? event.seq : undefined
@@ -101,6 +106,7 @@ export class RunLifecycleTracker {
   private readonly activity = new Map<string, SessionActivity>()
   private backgroundJobsUnsub?: () => void
   private backgroundJobsSubscribedTo?: unknown
+  private readonly jobsSettledWaiters = new Map<string, Set<JobsSettledWaiter>>()
 
   constructor(private readonly options: RunLifecycleTrackerOptions = {}) {
     this.retryHealth.onChange(() => {
@@ -144,6 +150,7 @@ export class RunLifecycleTracker {
   }
 
   clearAll(now = this.now()): void {
+    this.abortJobsSettledWaiters()
     this.retryHealth.clearAll()
     this.quietWaits.clearAll(now)
     this.activity.clear()
@@ -234,6 +241,7 @@ export class RunLifecycleTracker {
       if (this.options.isClosing?.()) return
       if (!event || (event.type !== 'registered' && event.type !== 'settled' && event.type !== 'removed' && event.type !== 'output')) return
       const owner = event.job?.owner ?? event.owner
+      if ((event.type === 'settled' || event.type === 'removed') && typeof owner === 'string') this.checkJobsSettledWaiters(owner)
       if (typeof owner !== 'string' || this.options.shouldHandleJobOwner?.(owner) !== true) return
       this.observeJobActivity(owner, event)
       this.options.onJobsActivity?.()
@@ -242,6 +250,42 @@ export class RunLifecycleTracker {
           try { listener() } catch { /* observer only */ }
         }
       }
+    })
+  }
+
+  waitForJobsSettled(sessionId: string, signal: AbortSignal, except?: ReadonlySet<string>): Promise<JobsEndOutcome> {
+    if (signal.aborted) return Promise.resolve('aborted')
+    let jobsObj: unknown
+    try { jobsObj = this.options.getService?.('jobs') } catch { jobsObj = undefined }
+    if (!jobsObj || typeof jobsObj !== 'object') return Promise.resolve('empty')
+    const jobs = jobsObj as Parameters<typeof ownedLiveJobs>[0]
+    if (ownedLiveJobs(jobs, sessionId, except).length === 0) return Promise.resolve('empty')
+
+    this.ensureBackgroundJobsSubscription()
+    if (this.backgroundJobsUnsub === undefined) return Promise.resolve('degraded')
+
+    return new Promise<JobsEndOutcome>(resolve => {
+      let settled = false
+      const waiter = {
+        except,
+        done: (result: JobsEndOutcome) => {
+          if (settled) return
+          settled = true
+          signal.removeEventListener('abort', onAbort)
+          const waiters = this.jobsSettledWaiters.get(sessionId)
+          if (waiters) {
+            waiters.delete(waiter)
+            if (waiters.size === 0) this.jobsSettledWaiters.delete(sessionId)
+          }
+          resolve(result)
+        },
+      } satisfies JobsSettledWaiter
+      const onAbort = () => waiter.done('aborted')
+      signal.addEventListener('abort', onAbort, { once: true })
+      const waiters = this.jobsSettledWaiters.get(sessionId) ?? new Set<JobsSettledWaiter>()
+      waiters.add(waiter)
+      this.jobsSettledWaiters.set(sessionId, waiters)
+      if (ownedLiveJobs(jobs, sessionId, except).length === 0) waiter.done('waited')
     })
   }
 
@@ -358,6 +402,7 @@ export class RunLifecycleTracker {
   }
 
   dispose(now = this.now()): void {
+    this.abortJobsSettledWaiters()
     this.retryHealth.clearAll()
     this.quietWaits.clearAll(now)
     try { this.backgroundJobsUnsub?.() } catch { /* best effort */ }
@@ -366,6 +411,28 @@ export class RunLifecycleTracker {
     this.backgroundJobsListeners.clear()
     this.listeners.clear()
     this.retryListeners.clear()
+  }
+
+  private checkJobsSettledWaiters(owner: string): void {
+    const waiters = this.jobsSettledWaiters.get(owner)
+    if (!waiters || waiters.size === 0) return
+    let jobsObj: unknown
+    try { jobsObj = this.options.getService?.('jobs') } catch { jobsObj = undefined }
+    const jobs = jobsObj && typeof jobsObj === 'object' ? jobsObj as Parameters<typeof ownedLiveJobs>[0] : undefined
+    for (const waiter of [...waiters]) {
+      try {
+        if (ownedLiveJobs(jobs, owner, waiter.except).length === 0) waiter.done('waited')
+      } catch {
+        waiter.done('degraded')
+      }
+    }
+  }
+
+  private abortJobsSettledWaiters(): void {
+    for (const waiters of [...this.jobsSettledWaiters.values()]) {
+      for (const waiter of [...waiters]) waiter.done('aborted')
+    }
+    this.jobsSettledWaiters.clear()
   }
 
   private activityState(sessionId: string): SessionActivity {

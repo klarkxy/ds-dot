@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { isUnmergedLinkReason, snapshotDigest, snapshotScopeTarget, SnapshotGitIndexError, type SnapshotFilter, type SnapshotNode } from './artifacts.ts'
+import { parseEvidenceRef } from './contracts.ts'
 import { absoluteScopePath, canonicalPath, pathsOverlap, relativePhysicalPath, samePhysicalPath, scopeKey, scopeWithinRoot, type BaselineRef, type CheckRecord, type RunRecord, type WritePath, type WriteScope } from './work.ts'
 
 export interface DeliveryChange {
@@ -103,28 +104,6 @@ export interface SubjectLook {
   baselineLinkGap?(baseline: BaselineRef, run: RunRecord): string | undefined
   /** Current scan exclusions, an index read error, or undefined for other read failures. */
   boundaries?(workspaceRoot: string, scope: WriteScope | undefined, filter: SnapshotFilter): readonly SubjectExclusion[] | SnapshotGitIndexError | undefined
-}
-
-/**
- * One resolvable evidence reference: `run:<runId>` is the captured final Report
- * of a run of this change, `run:<runId>#<scenarioRef>` additionally requires a
- * matching bullet inside its `### Report` section, and `file:<relative path>` is
- * a file in the closeout's delivery subject (deletions count).
- */
-type EvidenceRef =
-  | { readonly kind: 'run'; readonly runId: string; readonly scenario?: string }
-  | { readonly kind: 'file'; readonly path: string }
-
-export function parseEvidenceRef(ref: string): EvidenceRef | undefined {
-  const run = /^run:([A-Za-z0-9_-]+)(?:#([^\s#]+))?$/.exec(ref)
-  if (run) return { kind: 'run', runId: run[1]!, ...(run[2] !== undefined ? { scenario: run[2] } : {}) }
-  const file = /^file:(.+)$/.exec(ref)
-  if (file) {
-    const path = file[1]!.trim()
-    if (!path || path.split(/[\\/]/).includes('..') || /^[A-Za-z]:[\\/]|^[\\/]/.test(path)) return undefined
-    return { kind: 'file', path }
-  }
-  return undefined
 }
 
 /**

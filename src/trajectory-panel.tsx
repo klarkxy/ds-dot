@@ -5,12 +5,16 @@
  * log order. It refreshes when dot's chat moves and while a turn runs.
  */
 import { Button, Checkbox, IconCheckOutlineRegular, IconCopyOutlineRegular, IconSearchOutlineRegular, Input } from '@deepseek-ai/dsh-client-ui-primitives'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ReflectionRun, TrajectoryView, TrajRecord, TrajStep, TrajTurn } from './contracts.ts'
 import { turnTotals } from './trajectory.ts'
 import { cardCopy, formatDuration, formatTokens, formatWhen, intlLocale, t, toolLabel, type CopyLocale, type TextKey } from './ui-copy.ts'
 
 const RUNNING_POLL_MS = 3_000
+
+function isPageHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+}
 
 export interface TrajectoryApi {
   trajectory(signal: AbortSignal): Promise<TrajectoryView>
@@ -20,20 +24,55 @@ export interface TrajectoryApi {
   reflectionTrajectory(sessionId: string, signal: AbortSignal): Promise<TrajectoryView>
 }
 
-function useTrajectory(api: TrajectoryApi, rev: number | undefined, running: boolean): { view?: TrajectoryView; error?: string } {
+function useTrajectory(api: TrajectoryApi, rev: number | undefined, running: boolean, paused = false): { view?: TrajectoryView; error?: string } {
   const [state, setState] = useState<{ view?: TrajectoryView; error?: string }>({})
+  const lastTextRef = useRef('')
   useEffect(() => {
+    if (paused) return
     const lifetime = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
-    const run = () => {
-      api.trajectory(lifetime.signal).then(
-        view => { if (!lifetime.signal.aborted) setState({ view }) },
-        failure => { if (!lifetime.signal.aborted) setState(prev => ({ ...prev, error: failure instanceof Error ? failure.message : String(failure) })) },
-      ).finally(() => { if (!lifetime.signal.aborted && running) timer = setTimeout(run, RUNNING_POLL_MS) })
+    let inFlight = false
+    const schedule = () => {
+      if (lifetime.signal.aborted || !running || isPageHidden() || inFlight) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => { timer = undefined; run() }, RUNNING_POLL_MS)
     }
+    const run = () => {
+      if (lifetime.signal.aborted || inFlight) return
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      inFlight = true
+      api.trajectory(lifetime.signal).then(
+        view => {
+          if (lifetime.signal.aborted) return
+          const text = JSON.stringify(view)
+          if (text !== lastTextRef.current) {
+            lastTextRef.current = text
+            setState({ view })
+          } else {
+            setState(prev => prev.error === undefined ? prev : { view: prev.view })
+          }
+        },
+        failure => { if (!lifetime.signal.aborted) setState(prev => ({ ...prev, error: failure instanceof Error ? failure.message : String(failure) })) },
+      ).finally(() => {
+        inFlight = false
+        schedule()
+      })
+    }
+    const onVisibility = () => {
+      if (isPageHidden()) {
+        if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      } else {
+        run()
+      }
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
     run()
-    return () => { lifetime.abort(); if (timer !== undefined) clearTimeout(timer) }
-  }, [api, rev, running])
+    return () => {
+      lifetime.abort()
+      if (timer !== undefined) clearTimeout(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [api, rev, running, paused])
   return state
 }
 
@@ -225,7 +264,8 @@ function ReflectionRuns({ locale, runs, error, selected, onPick }: {
 }
 
 export function TrajectoryPanel({ locale, api, rev, running }: { locale: CopyLocale; api: TrajectoryApi; rev?: number; running: boolean }): ReactNode {
-  const { view, error } = useTrajectory(api, rev, running)
+  const [selected, setSelected] = useState<string>()
+  const { view, error } = useTrajectory(api, rev, running, selected !== undefined)
   const [query, setQuery] = useState('')
   const [openTurns, setOpenTurns] = useState<ReadonlySet<number> | undefined>()
   const [openRecords, setOpenRecords] = useState<ReadonlySet<string>>(new Set())
@@ -233,7 +273,6 @@ export function TrajectoryPanel({ locale, api, rev, running }: { locale: CopyLoc
   const [reflectionOpen, setReflectionOpen] = useState(false)
   const [runs, setRuns] = useState<readonly ReflectionRun[]>()
   const [runsError, setRunsError] = useState<string>()
-  const [selected, setSelected] = useState<string>()
   const [archived, setArchived] = useState<TrajectoryView>()
   const [archivedError, setArchivedError] = useState<string>()
   useEffect(() => {

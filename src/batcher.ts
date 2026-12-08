@@ -8,7 +8,7 @@ export interface Notice {
   readonly at: number
   readonly requestId?: string
   readonly changeId?: string
-  /** Set on a persisted work-decision wake so delivery can be marked once. */
+  /** Set on a persisted inbox or work-decision wake so a proven read can be marked once. */
   readonly wakeKey?: string
 }
 
@@ -88,6 +88,14 @@ export class NoticeBatcher {
     if (items.length && !this.disposed) this.options.onEmpty?.()
     return items
   }
+  /** Requeue durable notices whose first turn failed before reading them; unlike a send failure this retry is due now. */
+  requeueUnread(batch: readonly Notice[]): void {
+    if (this.disposed || !batch.length) return
+    this.options.onEnqueue?.()
+    this.items.unshift(...batch.map(notice => ({ notice, wake: true, dueAt: 0 })))
+    this.schedule(0)
+  }
+
   /** Requeue notices already taken for an explicit human/reminder delivery that failed. */
   requeueCarried(batch: readonly Notice[]): void {
     if (this.disposed || !batch.length) return

@@ -36,10 +36,12 @@ function memoryDomain() {
 function harness(domain: DotDomainHandle, home: string) {
   const relayed: Array<{ target: string; text: string }> = []
   const opened: string[] = []
+  const events = new Map<string, unknown[]>()
+  let turn = 0
   const host = {
     isRunning: () => false,
     listSessions: async () => [],
-    readEvents: async () => [],
+    readEvents: async (id: string) => events.get(id) ?? [],
     listWorkspaces: () => [],
     createWorkspace: async () => ({ id: 'home', path: home, title: 'Dorothy', sessionCount: 0 }),
     createDot: async () => { opened.push('dot'); return 'dot-1' },
@@ -47,7 +49,20 @@ function harness(domain: DotDomainHandle, home: string) {
     createSession: async () => { opened.push('session'); return 'session-1' },
     createInternal: async () => { opened.push('internal'); return 'internal-1' },
     prompt: async () => { opened.push('prompt') },
-    relay: async (target: string, _sender: string, text: string) => { relayed.push({ target, text }) },
+    relay: async (target: string, _sender: string, text: string, _deliveryId?: string, _confirm?: () => boolean, _notice?: unknown, batch?: { id: string; refs: readonly unknown[] }) => {
+      relayed.push({ target, text })
+      if (batch) {
+        turn += 1
+        const rows = events.get(target) ?? []
+        rows.push(
+          { type: 'user/message', seq: rows.length + 1, time: rows.length + 1, data: { content: [{ type: 'text', text }], source: { kind: 'agent-message', dshDot: { batch } } } },
+          { type: 'turn/start', seq: rows.length + 2, time: rows.length + 2, data: { turn } },
+          { type: 'step/start', seq: rows.length + 3, time: rows.length + 3, data: { turn } },
+          { type: 'turn/end', seq: rows.length + 4, time: rows.length + 4, data: { turn, reason: { kind: 'completed' } } },
+        )
+        events.set(target, rows)
+      }
+    },
     modelKey: () => undefined,
     syncModel: () => {},
   }
@@ -57,7 +72,7 @@ function harness(domain: DotDomainHandle, home: string) {
     timer: { set: () => 1, clear() {}, now: () => 1000 },
     now: () => 1000,
   })
-  return { service, store, relayed, opened }
+  return { service, store, relayed, opened, events }
 }
 
 async function ask(service: DotService, changeId: string, revision: number, verificationId: string, subjectKey: string): Promise<string> {
@@ -69,7 +84,7 @@ async function ask(service: DotService, changeId: string, revision: number, veri
 }
 
 describe('work decision wake', () => {
-  it('wakes dot once for a recorded decision and does not accept or open a session', async () => {
+  it('wakes dot once and marks a recorded decision after the consuming turn and does not accept or open a session', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dot-wake-home-'))
     const domain = memoryDomain()
     const first = harness(domain, home)
@@ -94,6 +109,8 @@ describe('work decision wake', () => {
       expect(first.relayed[0]!.text).toContain(`expected_input_revision=${change.currentRevision}`)
       expect(first.relayed[0]!.text).not.toContain('action=accept')
       expect(first.relayed[0]!.text).toContain('does not accept, reject, or open a session')
+      expect(first.store.work.change(change.id)?.oversight?.decision?.notifiedAt).toBeUndefined()
+      await first.service.onDotIdle(dot)
       expect(first.store.work.change(change.id)?.oversight?.decision?.notifiedAt).toBe(1000)
       expect(first.store.work.change(change.id)?.closeout).toBeUndefined()
       expect(first.opened).toEqual(['dot'])
@@ -163,6 +180,8 @@ describe('work decision wake', () => {
       expect(second.relayed[0]!.text).toContain('role=rework')
       expect(second.relayed[0]!.text).not.toContain('action=reject')
       expect(second.relayed[0]!.text).toContain('Do not call decide again')
+      expect(second.store.work.change(change.id)?.oversight?.decision?.notifiedAt).toBeUndefined()
+      await second.service.onDotIdle('dot-1')
       expect(second.store.work.change(change.id)?.oversight?.decision?.notifiedAt).toBe(1000)
       expect(second.store.work.change(change.id)?.closeout).toBeUndefined()
       expect(second.opened).toEqual([])

@@ -47,10 +47,12 @@ function memoryDomain() {
 function harness(domain: DotDomainHandle, home: string) {
   const relayed: Array<{ target: string; text: string }> = []
   const opened: string[] = []
+  const events = new Map<string, unknown[]>()
+  let turn = 0
   const host = {
     isRunning: () => false,
     listSessions: async () => [],
-    readEvents: async () => [],
+    readEvents: async (id: string) => events.get(id) ?? [],
     listWorkspaces: () => [],
     createWorkspace: async () => ({ id: 'home', path: home, title: 'Dorothy', sessionCount: 0 }),
     createDot: async () => { opened.push('dot'); return 'dot-1' },
@@ -58,7 +60,20 @@ function harness(domain: DotDomainHandle, home: string) {
     createSession: async () => { opened.push('session'); return 'session-1' },
     createInternal: async () => { opened.push('internal'); return 'internal-1' },
     prompt: async () => { opened.push('prompt') },
-    relay: async (target: string, _sender: string, text: string) => { relayed.push({ target, text }) },
+    relay: async (target: string, _sender: string, text: string, _deliveryId?: string, _confirm?: () => boolean, _notice?: unknown, batch?: { id: string; refs: readonly unknown[] }) => {
+      relayed.push({ target, text })
+      if (batch) {
+        turn += 1
+        const rows = events.get(target) ?? []
+        rows.push(
+          { type: 'user/message', seq: rows.length + 1, time: rows.length + 1, data: { content: [{ type: 'text', text }], source: { kind: 'agent-message', dshDot: { batch } } } },
+          { type: 'turn/start', seq: rows.length + 2, time: rows.length + 2, data: { turn } },
+          { type: 'step/start', seq: rows.length + 3, time: rows.length + 3, data: { turn } },
+          { type: 'turn/end', seq: rows.length + 4, time: rows.length + 4, data: { turn, reason: { kind: 'completed' } } },
+        )
+        events.set(target, rows)
+      }
+    },
     archive: async () => {},
     stopActivity: async () => ({ cancelAccepted: true, queueCleared: true, idle: true, jobsSettled: true }),
     modelKey: () => undefined,
@@ -71,7 +86,7 @@ function harness(domain: DotDomainHandle, home: string) {
     timer: { set: () => 1, clear() {}, now: () => 1000 },
     now: () => 1000,
   })
-  return { service, store, inbox, relayed, opened }
+  return { service, store, inbox, relayed, opened, events }
 }
 
 function event(over: Partial<InboxEventInput> = {}): InboxEventInput {
@@ -84,7 +99,7 @@ function event(over: Partial<InboxEventInput> = {}): InboxEventInput {
 }
 
 describe('dot inbox', () => {
-  it('stores, merges, and dedupes, then delivers one notice per pending subject', async () => {
+  it('stores, merges, and dedupes, then marks one notice per pending subject read after the consuming turn', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dot-inbox-one-'))
     const domain = memoryDomain()
     const h = harness(domain, home)
@@ -105,6 +120,8 @@ describe('dot inbox', () => {
       expect(h.relayed[0]!.text).toContain('pull_request.opened ×2')
       expect(h.relayed[0]!.text).toContain('"Renamed"')
       expect(h.relayed[0]!.text).not.toContain('"Add feature"')
+      expect(h.inbox.list()[0]!.status).toBe('pending')
+      await h.service.onDotIdle(dot)
       expect(h.inbox.list()[0]!.status).toBe('delivered')
 
       // A replayed merged delivery is still a duplicate; a fresh delivery opens a new record.
@@ -136,6 +153,8 @@ describe('dot inbox', () => {
       expect(h.relayed[0]!.text).toContain('acme/widgets#12')
       expect(h.relayed[0]!.text).toContain('"Add feature" by alice')
       expect(h.relayed[0]!.text).toContain('head abc')
+      expect(h.inbox.list()[0]!.status).toBe('pending')
+      await h.service.onDotIdle(dot)
       expect(h.inbox.list()[0]!.status).toBe('delivered')
     } finally {
       rmSync(home, { recursive: true, force: true })
@@ -159,6 +178,8 @@ describe('dot inbox', () => {
       expect(second.relayed).toHaveLength(1)
       expect(second.relayed[0]!.text).toContain('"Later"')
       expect(second.relayed[0]!.text).toContain('×2')
+      expect(second.inbox.list()[0]!.status).toBe('pending')
+      await second.service.onDotIdle('dot-1')
       expect(second.inbox.list()[0]!.status).toBe('delivered')
       expect(await second.service.submitInbox(event({ deliveryId: 'd-10' }))).toBe('duplicate')
 
@@ -187,6 +208,8 @@ describe('dot inbox', () => {
       expect(h.relayed[0]!.target).toBe(dot)
       expect(h.relayed[0]!.text.match(/- inbox ·/g)).toHaveLength(1)
       expect(h.relayed[0]!.text.match(/untrusted data/g)).toHaveLength(1)
+      expect(h.inbox.list()[0]!.status).toBe('pending')
+      await h.service.onDotIdle(dot)
       expect(h.inbox.list()[0]!.status).toBe('delivered')
     } finally {
       rmSync(home, { recursive: true, force: true })
@@ -356,11 +379,15 @@ describe('dot inbox', () => {
       await h.service.flushNotices()
       expect(h.relayed).toHaveLength(1)
       expect(h.relayed[0]!.text.match(/- inbox ·/g)).toHaveLength(20)
+      expect(h.inbox.list().filter(row => row.status === 'pending')).toHaveLength(25)
+      await h.service.onDotIdle('dot-1')
       expect(h.inbox.list().filter(row => row.status === 'delivered')).toHaveLength(20)
       expect(h.inbox.list().filter(row => row.status === 'pending')).toHaveLength(5)
       await h.service.flushNotices()
       expect(h.relayed).toHaveLength(2)
       expect(h.relayed[1]!.text.match(/- inbox ·/g)).toHaveLength(5)
+      expect(h.inbox.list().filter(row => row.status === 'pending')).toHaveLength(5)
+      await h.service.onDotIdle('dot-1')
       expect(h.inbox.list().filter(row => row.status === 'pending')).toHaveLength(0)
     } finally {
       rmSync(home, { recursive: true, force: true })

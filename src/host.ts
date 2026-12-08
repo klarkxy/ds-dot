@@ -27,6 +27,7 @@ import { checkChatImages, type ChatImage } from './chat-images.ts'
 import { checkChatFileData, checkChatFileRef, type ChatFileRef } from './chat-files.ts'
 import type { RawEvent } from './chat.ts'
 import type { ParsedNotice } from './chat-format.ts'
+import type { NoticeBatchRef } from './notice-reads.ts'
 import { contextView, EMPTY_SCAN, foldScan, type ContextScan, type PreTurnContext, type ProjectionValues } from './context.ts'
 import { assembledSurface, type AssembledPromptInput } from './context-surface.ts'
 import { WATCHDOG_PRESET_ID, type DotContextUsage, type DotContextView, type ModelChoice, type TrajectoryView } from './contracts.ts'
@@ -99,7 +100,7 @@ export interface DotHost {
   /** Deliver as the human's own prompt. `requestId` is reused when a receipt was lost. */
   prompt(sessionId: string, text: string, mode: 'queue' | 'steer', signal: AbortSignal, requestId?: string): Promise<void>
   /** Deliver as an agent-attributed message and wake the target. `deliveryId` is the business record, not a host request id. `confirm` runs after the agent is resolved and before followup. */
-  relay(targetId: string, senderId: string, text: string, deliveryId?: string, confirm?: () => boolean, notice?: ParsedNotice): Promise<void>
+  relay(targetId: string, senderId: string, text: string, deliveryId?: string, confirm?: () => boolean, notice?: ParsedNotice, batch?: { readonly id: string; readonly refs: readonly NoticeBatchRef[] }): Promise<void>
   cancel(sessionId: string): Promise<void>
   /** Stop and wait for the live agent, clearing queued work; false is fail-closed. */
   cancelAndWait?(sessionId: string, timeoutMs: number): Promise<boolean>
@@ -164,7 +165,7 @@ export interface DotHost {
   /** Save one verbatim uploaded file and return its durable attachment reference. */
   attachFile(name: string, data: string): Promise<ChatFileRef>
   /** The human's message to dot, optionally carrying notices into the same turn; steers a running turn, starts one when idle. */
-  say(sessionId: string, text: string, carriedNotices?: string, answer?: import('@klarkxy/dsh-deep-view/contracts').ViewAnswer, images?: readonly ChatImage[], notice?: ParsedNotice, files?: readonly ChatFileRef[]): Promise<void>
+  say(sessionId: string, text: string, carriedNotices?: string, answer?: import('@klarkxy/dsh-deep-view/contracts').ViewAnswer, images?: readonly ChatImage[], notice?: ParsedNotice, files?: readonly ChatFileRef[], batch?: { readonly id: string; readonly refs: readonly NoticeBatchRef[] }): Promise<void>
   /** Stop dot's current turn; queued messages stay. */
   stop(sessionId: string): Promise<void>
   /**
@@ -721,10 +722,10 @@ export function bindHost(get: Get, log?: (message: string) => void, modelOf?: ()
     async prompt(sessionId, text, mode, signal, requestId) {
       await controller().prompt({ requestId: requestId ?? randomUUID(), sessionId, mode, content: [{ type: 'text', text }] }, signal)
     },
-    async relay(targetId, senderId, text, deliveryId, confirm, notice) {
+    async relay(targetId, senderId, text, deliveryId, confirm, notice, batch) {
       const agent = await liveAgent(targetId)
       if (confirm && !confirm()) throw new Error(`session ${targetId} closed before followup`)
-      const source = { kind: 'agent-message', form: 'relay', senderSessionId: senderId as SessionId, ...(deliveryId ? { deliveryId } : {}), ...notice ? { dshDot: { notices: notice } } : {} } as MessageSource
+      const source = { kind: 'agent-message', form: 'relay', senderSessionId: senderId as SessionId, ...(deliveryId ? { deliveryId } : {}), ...notice || batch ? { dshDot: { ...notice ? { notices: notice } : {}, ...batch ? { batch } : {} } } : {} } as MessageSource
       agent.followup(createUserMessage({ content: [{ type: 'text' as const, text }], source }))
     },
     async cancel(sessionId) { await controller().cancel({ sessionId }) },
@@ -920,12 +921,12 @@ export function bindHost(get: Get, log?: (message: string) => void, modelOf?: ()
       if (binary.toString('base64') !== canonical) throw new Error('file upload is not canonical base64')
       return checkChatFileRef(await attachments.saveFile({ data: new Uint8Array(binary), ...(name ? { name } : {}) }))
     },
-    async say(sessionId, text, carriedNotices, answer, images, notice, files) {
+    async say(sessionId, text, carriedNotices, answer, images, notice, files, batch) {
       const agent = await liveAgent(sessionId)
       const content = carriedNotices ? `${carriedNotices}\n\n${text}` : text
       // The character count lets the panel and history split the carried notices
       // back out without storing a second copy of their text in the source.
-      const source = { kind: 'user', ...answer ? { deepView: { owner: 'dsh-deep-view', version: 1, answer } } : {}, ...carriedNotices || notice ? { dshDot: { ...carriedNotices ? { carriedChars: carriedNotices.length } : {}, ...notice ? { notices: notice } : {} } } : {} } as MessageSource
+      const source = { kind: 'user', ...answer ? { deepView: { owner: 'dsh-deep-view', version: 1, answer } } : {}, ...carriedNotices || notice || batch ? { dshDot: { ...carriedNotices ? { carriedChars: carriedNotices.length } : {}, ...notice ? { notices: notice } : {}, ...batch ? { batch } : {} } } : {} } as MessageSource
       const pictures = checkChatImages(images)
       const documents = (files ?? []).map(checkChatFileRef)
       let blocks: Array<{ type: 'text'; text: string } | { type: 'image'; attachment: unknown } | { type: 'file'; attachment: unknown }> = []

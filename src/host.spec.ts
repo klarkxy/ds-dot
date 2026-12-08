@@ -60,10 +60,11 @@ describe('running task permissions and relay', () => {
     const agent = { status: 'idle', followup: (message: unknown) => messages.push(message) }
     const host = bindHost(name => name === 'agents' ? { get: () => agent } : undefined)
     const notice = { isReminder: false, entries: [{ kind: 'turn-end' as const, sessionId: 's', summary: 'done' }] }
-    await host.relay('target', 'sender', 'notice copy', undefined, undefined, notice)
-    await host.say('target', 'hello', '[dot notice] carried', undefined, undefined, notice)
-    expect(messages[0]).toMatchObject({ source: { kind: 'agent-message', dshDot: { notices: notice } } })
-    expect(messages[1]).toMatchObject({ source: { kind: 'user', dshDot: { carriedChars: 20, notices: notice } } })
+    const batch = { id: 'notice-batch-test', refs: [{ kind: 'inbox' as const, id: 'inbox-1' }] }
+    await host.relay('target', 'sender', 'notice copy', undefined, undefined, notice, batch)
+    await host.say('target', 'hello', '[dot notice] carried', undefined, undefined, notice, undefined, batch)
+    expect(messages[0]).toMatchObject({ source: { kind: 'agent-message', dshDot: { notices: notice, batch } } })
+    expect(messages[1]).toMatchObject({ source: { kind: 'user', dshDot: { carriedChars: 20, notices: notice, batch } } })
   })
   it('saves uploaded files and carries file blocks through prompt admission', async () => {
     const messages: Array<{ content?: unknown }> = []

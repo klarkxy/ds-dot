@@ -68,7 +68,7 @@ export function headerBoardCounts(view: BoardView | undefined): { readonly liveC
  * the waiting decision (`verificationId`/`subjectKey` from the accept action
  * or the look request), so a fresh reason re-notifies instead of looking seen.
  */
-export function attentionItems(cards: readonly DotCardRecord[], view: BoardView, proposals: readonly ProposalView[] = [], locale: CopyLocale = 'zh'): AttentionItem[] {
+export function attentionItems(cards: readonly DotCardRecord[], view: Pick<BoardView, 'pending' | 'work'>, proposals: readonly ProposalView[] = [], locale: CopyLocale = 'zh'): AttentionItem[] {
   const items: AttentionItem[] = []
   const pendingApprovals = new Set(view.pending.filter(row => row.kind === 'approval').map(row => row.id))
   for (const card of cards) {

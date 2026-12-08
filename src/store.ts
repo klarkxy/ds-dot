@@ -942,6 +942,14 @@ export class DotStore {
     return links.length > 0 ? { ...row, links } : row
   }
 
+  /** Work rows that can still enter the board's needs-human set. */
+  attentionWork() {
+    return this.work.listChanges()
+      .filter(change => change.control !== 'cancelled')
+      .map(change => this.workViewWithLinks(change.id))
+      .filter((row): row is NonNullable<typeof row> => row !== undefined && row.status !== 'done')
+  }
+
   linksFor(changeId: string): readonly TaskLink[] {
     return this.links.filter(link => link.changeId === changeId)
   }

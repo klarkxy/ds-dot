@@ -197,6 +197,97 @@ describe('createAttentionWatcher', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+  it('pause clears the timer and keeps the last snapshot', async () => {
+    const fetch = vi.fn(async () => view(item('a')))
+    const watcher = createAttentionWatcher({ fetch, intervalMs: 1000, isAttended: () => false, notify: vi.fn() })
+    watcher.start()
+    await flush()
+    const seeded = watcher.getSnapshot()
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    watcher.pause()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(watcher.getSnapshot()).toBe(seeded)
+    watcher.stop()
+  })
+
+  it('pause aborts the in-flight poll and ignores its late result', async () => {
+    let resolveFetch: (value: AttentionView) => void = () => {}
+    let seenSignal: AbortSignal | undefined
+    const fetch = vi.fn((signal: AbortSignal) => new Promise<AttentionView>(resolve => {
+      seenSignal = signal
+      resolveFetch = resolve
+    }))
+    const watcher = createAttentionWatcher({ fetch, intervalMs: 1000, isAttended: () => false, notify: vi.fn() })
+    watcher.start()
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    watcher.pause()
+    expect(seenSignal?.aborted).toBe(true)
+    resolveFetch(view(item('late')))
+    await flush()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(watcher.getSnapshot()).toEqual({ count: 0, items: [] })
+    watcher.stop()
+  })
+
+  it('resume polls immediately and re-seeds without desktop notifications', async () => {
+    let items = view(item('a'))
+    const fetch = vi.fn(async () => items)
+    const notify = vi.fn()
+    const watcher = createAttentionWatcher({ fetch, intervalMs: 1000, isAttended: () => false, notify })
+    watcher.start()
+    await flush()
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    watcher.pause()
+    items = view(item('a'), item('b'))
+    watcher.resume()
+    await flush()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(notify).not.toHaveBeenCalled()
+    expect(watcher.getSnapshot()).toEqual({ count: 2, items: [item('a'), item('b')] })
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(notify).not.toHaveBeenCalled()
+    watcher.stop()
+  })
+
+  it('does not poll on visibility while paused', async () => {
+    const fetch = vi.fn(async () => view(item('a')))
+    const watcher = createAttentionWatcher({ fetch, intervalMs: 1000, isAttended: () => true, notify: vi.fn() })
+    watcher.start()
+    await flush()
+    watcher.pause()
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    visible('visible')
+    dom.window.document.dispatchEvent(new dom.window.Event('visibilitychange'))
+    await flush()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    watcher.stop()
+  })
+
+  it('stop and start still resume polling when the watcher was never paused', async () => {
+    const fetch = vi.fn(async () => view(item('a')))
+    const watcher = createAttentionWatcher({ fetch, intervalMs: 1000, isAttended: () => true, notify: vi.fn() })
+    watcher.start()
+    await flush()
+    watcher.stop()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    watcher.start()
+    await flush()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fetch).toHaveBeenCalledTimes(3)
+    watcher.stop()
+  })
+
   it('backs off consecutive failures exponentially and resets after a success', async () => {
     let fail = true
     const fetch = vi.fn(async () => { if (fail) throw new Error('down'); return view(item('a')) })

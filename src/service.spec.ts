@@ -1423,7 +1423,7 @@ describe('DotService cache keepalive', () => {
     await h.store.apply({ type: 'status', sessionId: 'task1', status: 'running', at: 2 }, [])
     expect(h.store.list()[0]?.status).toBe('running')
     h.running.delete('task1')
-    await h.service['reconcileNow']()
+    await h.service.reconcile()
     expect(h.store.list()[0]?.status).toBe('idle')
   })
 

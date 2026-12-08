@@ -11,7 +11,11 @@ vi.stubGlobal('navigator', dom.window.navigator)
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 let createRoot: typeof import('react-dom/client').createRoot
 beforeAll(async () => { createRoot = (await import('react-dom/client')).createRoot })
-afterEach(() => { document.body.innerHTML = '<div id="root"></div>' })
+afterEach(() => {
+  document.body.innerHTML = '<div id="root"></div>'
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+  vi.useRealTimers()
+})
 
 function type(element: HTMLInputElement, value: string): void {
   element.value = value
@@ -256,6 +260,43 @@ describe('unified capabilities & MCP panel', () => {
     await act(async () => { await Promise.resolve() })
     expect(saved).toEqual([])
     expect(document.querySelector('.dsh-dot-mcp-custom-body .dsh-ui-error')?.textContent).toContain('1–32')
+    await act(async () => root.unmount())
+  })
+
+  it('backs off capabilities polling to 30s and pauses both pollers while the tab is hidden', async () => {
+    vi.useFakeTimers()
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    const capabilities = vi.fn(async () => capabilitiesView())
+    const mcpList = vi.fn(async () => mcpListView())
+    const api = apiStub({ capabilities, mcpList })
+    const root = createRoot(document.getElementById('root')!)
+
+    await renderPanel(root, api, 'capabilities')
+    expect(capabilities).toHaveBeenCalledTimes(1)
+    expect(mcpList).toHaveBeenCalledTimes(1)
+
+    // At 5s, mcpList refreshes while capabilities stays idle until 30s.
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    expect(mcpList).toHaveBeenCalledTimes(2)
+    expect(capabilities).toHaveBeenCalledTimes(1)
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(25_000) })
+    expect(capabilities).toHaveBeenCalledTimes(2)
+    const mcpBeforeHide = mcpList.mock.calls.length
+
+    // Hidden tab pauses both timers; becoming visible refreshes immediately.
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+    await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(mcpList).toHaveBeenCalledTimes(mcpBeforeHide)
+    expect(capabilities).toHaveBeenCalledTimes(2)
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
+    await act(async () => { await Promise.resolve() })
+    expect(mcpList).toHaveBeenCalledTimes(mcpBeforeHide + 1)
+    expect(capabilities).toHaveBeenCalledTimes(3)
+
     await act(async () => root.unmount())
   })
 })

@@ -8,13 +8,19 @@
  * server.
  */
 import { Button, Checkbox, IconChevronRightOutlineRegular, IconCloseOutlineRegular, IconSearchOutlineRegular, Input, SegmentedTabs, type SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
-import { useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { mcpCredentialName, mcpPrefix, mcpServerOf, isMcpServerUrl, MCP_NEW_SERVER_NAME_PATTERN, type CapabilityGrant, type CapabilityCatalogView, type CapabilityGroupView, type CapabilityToolView, type DotMcpCatalogEntry, type DotMcpListView, type DotMcpServer, type DotMcpServerView, type DotSettings } from './contracts.ts'
 import type { SettingsApi, SettingsPatch } from './settings-panel.tsx'
 import { PaneSkeleton } from './settings-panel.tsx'
 import { t, type CopyLocale, type TextKey } from './ui-copy.ts'
 
 const GRANT_MODES: readonly [CapabilityGrant, CapabilityGrant, CapabilityGrant] = ['off', 'ask', 'auto']
+const MCP_POLL_MS = 5_000
+const CAPABILITIES_POLL_MS = 30_000
+
+function isPageHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+}
 
 export function SegmentedChoice<T extends string>({ locale, label, value, options, labelKeyOf, titleKeyOf, onChange }: {
   locale: CopyLocale
@@ -110,46 +116,91 @@ function mcpStatusText(locale: CopyLocale, server: DotMcpServerView): string {
   return t(locale, 'sMcpStateConnecting')
 }
 
-type CapViewState = {
-  readonly view: CapabilityCatalogView | undefined
+type PolledViewState<T> = {
+  readonly view: T | undefined
   readonly error: string
+  readonly refresh: () => void
 }
 
-type McpViewState = {
-  readonly view: DotMcpListView | undefined
-  readonly error: string
-}
-
-function useCapabilityCatalog(api: SettingsApi): CapViewState {
-  const [state, setState] = useState<CapViewState>({ view: undefined, error: '' })
+function usePolledView<T>(
+  enabled: boolean,
+  fetchView: (signal: AbortSignal) => Promise<T>,
+  dep: SettingsApi,
+  intervalMs: number,
+): PolledViewState<T> {
+  const [state, setState] = useState<{ readonly view: T | undefined; readonly error: string }>({ view: undefined, error: '' })
+  const [round, setRound] = useState(0)
+  const lastTextRef = useRef('')
+  const fetchRef = useRef(fetchView)
+  fetchRef.current = fetchView
   useEffect(() => {
-    if (api.capabilities === undefined) return
+    if (!enabled) return
     const life = new AbortController()
-    const load = () => api.capabilities!(life.signal).then(
-      next => { setState({ view: next, error: '' }) },
-      failure => { if (!life.signal.aborted) setState(prev => ({ ...prev, error: failure instanceof Error ? failure.message : String(failure) })) },
-    )
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let inFlight = false
+    const schedule = () => {
+      if (life.signal.aborted || isPageHidden() || inFlight) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => { timer = undefined; void load() }, intervalMs)
+    }
+    const load = () => {
+      if (life.signal.aborted || inFlight) return
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      inFlight = true
+      return fetchRef.current(life.signal).then(
+        next => {
+          if (life.signal.aborted) return
+          const text = JSON.stringify(next)
+          if (text !== lastTextRef.current) {
+            lastTextRef.current = text
+            setState({ view: next, error: '' })
+          } else {
+            setState(prev => prev.error === '' ? prev : { ...prev, error: '' })
+          }
+        },
+        failure => {
+          if (!life.signal.aborted) setState(prev => ({ ...prev, error: failure instanceof Error ? failure.message : String(failure) }))
+        },
+      ).finally(() => {
+        inFlight = false
+        schedule()
+      })
+    }
+    const onVisibility = () => {
+      if (isPageHidden()) {
+        if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      } else {
+        void load()
+      }
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
     void load()
-    const timer = setInterval(load, 5000)
-    return () => { life.abort(); clearInterval(timer) }
-  }, [api])
-  return state
+    return () => {
+      life.abort()
+      if (timer !== undefined) clearTimeout(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [enabled, dep, intervalMs, round])
+  const refresh = useCallback(() => setRound(value => value + 1), [])
+  return { ...state, refresh }
 }
 
-function useMcpList(api: SettingsApi): McpViewState {
-  const [state, setState] = useState<McpViewState>({ view: undefined, error: '' })
-  useEffect(() => {
-    if (api.mcpList === undefined) return
-    const life = new AbortController()
-    const load = () => api.mcpList!(life.signal).then(
-      next => { setState({ view: next, error: '' }) },
-      failure => { if (!life.signal.aborted) setState(prev => ({ ...prev, error: failure instanceof Error ? failure.message : String(failure) })) },
-    )
-    void load()
-    const timer = setInterval(load, 5000)
-    return () => { life.abort(); clearInterval(timer) }
-  }, [api])
-  return state
+function useCapabilityCatalog(api: SettingsApi): PolledViewState<CapabilityCatalogView> {
+  return usePolledView(
+    api.capabilities !== undefined,
+    signal => api.capabilities!(signal),
+    api,
+    CAPABILITIES_POLL_MS,
+  )
+}
+
+function useMcpList(api: SettingsApi): PolledViewState<DotMcpListView> {
+  return usePolledView(
+    api.mcpList !== undefined,
+    signal => api.mcpList!(signal),
+    api,
+    MCP_POLL_MS,
+  )
 }
 
 export function CapabilitiesMcpPanel({ locale, api, settings, onPick, onSaved }: {
@@ -200,11 +251,13 @@ export function CapabilitiesMcpPanel({ locale, api, settings, onPick, onSaved }:
 
   /* ---------- server management actions ---------- */
   const fail = (failure: unknown) => setSaveError(failure instanceof Error ? failure.message : String(failure))
+  const refreshViews = () => { cap.refresh(); mcp.refresh() }
   const attemptPatch = async (patch: SettingsPatch): Promise<boolean> => {
     try {
       const saved = await api.setSettings(patch)
       setSaveError('')
       onSaved(saved)
+      refreshViews()
       return true
     } catch (failure) {
       fail(failure)
@@ -228,6 +281,7 @@ export function CapabilitiesMcpPanel({ locale, api, settings, onPick, onSaved }:
       if (!await attemptPatch({ mcpServers: { ...servers, [entry.id]: catalogRow(entry) } })) return
       if (entry.auth === 'token' && token !== undefined && token !== '' && api.mcpCredentialSet !== undefined) {
         await api.mcpCredentialSet(entry.id, token)
+        refreshViews()
       }
       setTokenFor(undefined); setTokenDraft('')
     } catch (failure) { fail(failure) } finally { setBusy(false) }
@@ -238,6 +292,7 @@ export function CapabilitiesMcpPanel({ locale, api, settings, onPick, onSaved }:
     try {
       await api.mcpCredentialSet(server, value)
       setTokenFor(undefined); setTokenDraft('')
+      refreshViews()
     } catch (failure) { fail(failure) } finally { setBusy(false) }
   }
   const removeServer = (name: string) => {
@@ -270,6 +325,7 @@ export function CapabilitiesMcpPanel({ locale, api, settings, onPick, onSaved }:
         if (!await attemptPatch({ mcpServers: { ...servers, [name]: { url, ...(headers !== undefined ? { headers } : {}), enabled: true } } })) return
         if (customToken !== '' && api.mcpCredentialSet !== undefined) {
           await api.mcpCredentialSet(name, customToken)
+          refreshViews()
         }
         setCustomName(''); setCustomUrl(''); setCustomToken('')
       } catch (failure) { fail(failure) } finally { setBusy(false) }

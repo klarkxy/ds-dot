@@ -2,6 +2,7 @@ import { t, type CopyLocale, type TextKey } from './i18n/index.ts'
 import type { AttentionItem, BoardView, PendingView, ProposalView, TaskRecord } from './contracts.ts'
 import type { DotCardRecord } from './card-state.ts'
 import { acceptPayload, groupWork, lookRequest, parseWorkLook } from './work-board.ts'
+import { workLane } from './work-stage.ts'
 
 /** How many finished tasks the collapsed group lists once opened. */
 export const FINISHED_SHOWN = 50
@@ -37,7 +38,7 @@ export function headerBoardCounts(view: BoardView | undefined): { readonly liveC
     const request = parseWorkLook(row)
     if (!request) return true
     const item = work.find(item => item.id === request.changeId)
-    if (!item || item.status === 'done' || item.status === 'cancelled') return false
+    if (!item || workLane(item, [row]) === 'ended') return false
     const current = lookRequest(item, [row])
     return typeof current === 'object' && current.id === row.id
   })
@@ -46,7 +47,7 @@ export function headerBoardCounts(view: BoardView | undefined): { readonly liveC
   let workLive = 0
   let workExtraWaiting = 0
   for (const item of work) {
-    if (item.status === 'done' || item.status === 'cancelled') continue
+    if (workLane(item, pending) === 'ended') continue
     workLive += 1
     const look = lookRequest(item, pending)
     // A current request is already counted in pending. An independent current

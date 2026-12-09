@@ -105,6 +105,11 @@ export const WORKER_DISCIPLINES = [
   'When a human decision is needed, escalate one structured question (question, options, and recommendation) for Dorothy to relay verbatim without rewriting or answering for the human; use dot_peer only for active peer task runs, and bounce out-of-scope follow-ups back to Dorothy (dot_peer action="bounce", target_session_id="dorothy") to re-triage rather than expanding scope.',
 ] as const
 
+/** Subsession return cap guidance (#157): keep final report bullets tight and push raw logs to files. */
+export const REPORT_RETURN_CAP_LINE = 'Keep each report bullet concise (at most 2 lines); write verbose logs or large diffs to scratch files and cite their paths instead of pasting raw output.'
+/** Explicit completion sentinel terminating every rendered Report section (#157). */
+export const REPORT_END_SENTINEL = '<!-- dot:report:complete -->'
+
 /** How a run chooses reversible details and how it reports a real blocker. */
 function conductLines(kind: BriefRun['kind']): string[] {
   if (kind === 'review') {
@@ -210,6 +215,7 @@ export function renderBrief(input: {
   out.push('')
   out.push('## How to report')
   out.push('End your final message with this exact section, one bullet per item:')
+  out.push(REPORT_RETURN_CAP_LINE)
   out.push('### Report')
   const refs = material.requirements.flatMap(item => item.scenarios?.length ? item.scenarios.map(scenario => scenario.scenarioRef) : [item.requirementRef])
   for (const ref of refs) out.push(`- ${ref}: <evidence: command and output, file path, or observation>`)
@@ -218,6 +224,8 @@ export function renderBrief(input: {
     out.push('- Changed files: <paths, or none>')
   }
   out.push('- Open issues: <anything unverified, risky or blocked, or none>')
+  out.push('- Status: complete | blocked')
+  out.push(REPORT_END_SENTINEL)
   return out.join('\n')
 }
 

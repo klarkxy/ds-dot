@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { WORKER_DISCIPLINES, renderBrief, renderSupplement, runTitle, type BriefInput, type BriefRun } from './brief.ts'
+import { REPORT_END_SENTINEL, REPORT_RETURN_CAP_LINE, WORKER_DISCIPLINES, renderBrief, renderSupplement, runTitle, type BriefInput, type BriefRun } from './brief.ts'
 
 const input: BriefInput = {
   id: 'input-2',
@@ -175,6 +175,16 @@ describe('renderBrief', () => {
     expect(work).toMatch(/never delete or skip tests/i)
     expect(work).toMatch(/dot_peer/i)
     expect(review).not.toMatch(/dot_peer/i)
+  })
+
+  it('adds return-cap guidance, status line, and completion sentinel to the report section (#157)', () => {
+    const work = renderBrief({ changeId: 'c-1', title: 'Ship', input, run: run({ kind: 'work' }) })
+    const review = renderBrief({ changeId: 'c-1', title: 'Ship', input, run: run({ kind: 'review', access: 'read' }) })
+    for (const text of [work, review]) {
+      expect(text).toContain(REPORT_RETURN_CAP_LINE)
+      expect(text).toContain('- Status: complete | blocked')
+      expect(text.endsWith(REPORT_END_SENTINEL)).toBe(true)
+    }
   })
 })
 

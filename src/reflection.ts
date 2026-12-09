@@ -38,6 +38,9 @@ export const REFLECTION_PROPOSE_TOOL = 'dot_reflection_recipe_propose'
 /** Names the reflection agent scope may see: its own tools only. */
 export const REFLECTION_ALLOW = [TOOL.searchHistory, TOOL.readHistory, REFLECTION_COGNITION_TOOL, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL] as const
 
+/** Anti-semantic-blur rule for recipe revision proposals (#157). */
+export const RECIPE_REVISION_DISCIPLINE = 'Anti-semantic-blur rule: when proposing action=revise, make targeted diff-style edits to only the specific failing rule or clause — never rewrite unchanged recipe prose, and delete superseded clauses instead of appending changelog lines.'
+
 /** One reflection pass runs at most this long before it is treated as failed. */
 export const REFLECTION_TIMEOUT_MS = 10 * 60_000
 /** At most one successful reflection pass per day. */
@@ -135,6 +138,7 @@ export function buildReflectionInstruction(input: { readonly agreements: readonl
     ...(input.recipes?.trim() ? [
       '',
       `[recipes] (saved task recipes with at least three finished outcomes on their current revision, with per-revision counts; a cancellation can be the human's choice rather than a recipe failure — you may file one proposal per recipe with ${REFLECTION_PROPOSE_TOOL}; Dorothy reviews and decides it in the main session):`,
+      RECIPE_REVISION_DISCIPLINE,
       input.recipes.trim(),
     ] : []),
   ].join('\n')
@@ -472,7 +476,7 @@ export function apply(ctx: Context): void {
   // ── dot_reflection_recipe_propose ───────────────────────────────────────
   tool({
     name: REFLECTION_PROPOSE_TOOL,
-    description: 'File a proposal to restore an earlier recipe revision or revise its fields. The main dot session decides it; nothing is applied here.',
+    description: 'File a proposal to restore an earlier recipe revision or revise its fields. For action=revise, make targeted edits only to the specific failing rule or clause, keep unchanged prose verbatim, and delete superseded clauses rather than appending logs. The main dot session decides it; nothing is applied here.',
     parameters: {
       recipe: { type: 'string', required: true, description: 'Recipe id or exact name.' },
       action: { type: 'string', required: true, enum: ['restore', 'revise'], description: 'restore an earlier revision, or propose new field values.' },

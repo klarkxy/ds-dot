@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DEBT_COLLECTOR_PATTERN,
+  EXTRA_RECIPE_PATTERNS,
   STARTER_RECIPES,
   STARTER_RECIPE_SLUGS,
   findStarterRecipe,
@@ -52,5 +54,20 @@ describe('official starter recipes (#144)', () => {
     expect(findStarterRecipe('starter:review')?.slug).toBe('review')
     expect(findStarterRecipe('unknown')).toBeUndefined()
     expect(findStarterRecipe('   ')).toBeUndefined()
+  })
+
+  it('encodes Foreman [Surface] lock-before-implement on feature and provides opt-in Debt-Collector pattern (#157)', () => {
+    const feat = findStarterRecipe('feature')!
+    expect(feat.body.notes).toContain('Foreman pattern')
+    expect(feat.body.notes).toContain('[Surface]')
+
+    expect(EXTRA_RECIPE_PATTERNS).toContain(DEBT_COLLECTOR_PATTERN)
+    expect(STARTER_RECIPES).toHaveLength(4)
+    expect(findStarterRecipe('debt-collector')).toBe(DEBT_COLLECTOR_PATTERN)
+    expect(findStarterRecipe('starter:debt-collector')).toBe(DEBT_COLLECTOR_PATTERN)
+    const body = materializeStarterBody(DEBT_COLLECTOR_PATTERN, '/tmp/project')
+    expect(body.access).toBe('write')
+    expect(inputContractError(body.requirements, [], body.constraints)).toBeUndefined()
+    expect(starterDefaultRole({ name: DEBT_COLLECTOR_PATTERN.name, notes: DEBT_COLLECTOR_PATTERN.body.notes })).toBeUndefined()
   })
 })

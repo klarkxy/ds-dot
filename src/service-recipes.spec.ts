@@ -67,4 +67,37 @@ describe('RecipeModule', () => {
     expect(removed).toContain('Removed recipe')
     expect(recipes).toHaveLength(0)
   })
+
+  it('imports all four official starter recipes idempotently and supports single-starter import', async () => {
+    const { deps, recipes } = makeDeps()
+    const module = new RecipeModule(deps)
+
+    const single = await module.manageRecipe({ action: 'import_starters', starter: 'review', dir: '/tmp' })
+    expect(single).toContain('Imported 1 starter recipe(s)')
+    expect(single).toContain('starter:review')
+    expect(recipes).toHaveLength(1)
+    expect(module.defaultRoleFor(recipes[0])).toBe('review')
+
+    const rest = await module.manageRecipe({ action: 'import_starters', dir: '/tmp' })
+    expect(rest).toContain('Imported 3 starter recipe(s)')
+    expect(rest).toContain('Skipped existing: starter:review')
+    expect(recipes).toHaveLength(4)
+    expect(recipes.map(r => r.name).sort()).toEqual([
+      'starter:bug-fix',
+      'starter:feature',
+      'starter:investigation',
+      'starter:review',
+    ])
+
+    const again = await module.manageRecipe({ action: 'import_starters', dir: '/tmp' })
+    expect(again).toContain('already exist')
+    expect(recipes).toHaveLength(4)
+  })
+
+  it('rejects import_starters with missing/relative dir or unknown starter slug', async () => {
+    const { deps } = makeDeps()
+    const module = new RecipeModule(deps)
+    await expect(module.manageRecipe({ action: 'import_starters', dir: 'relative/path' })).rejects.toThrow('absolute dir')
+    await expect(module.manageRecipe({ action: 'import_starters', dir: '/tmp', starter: 'nope' })).rejects.toThrow('unknown starter recipe')
+  })
 })

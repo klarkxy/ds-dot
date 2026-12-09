@@ -364,27 +364,26 @@ describe('i18n locale resolution and pack completeness', () => {
 
   })
 
-  it('has matching keys and {n}/{max} placeholders across all 8 locale/*.json files and valid meta.detail', () => {
+  it('ships host-facing meta only in all 8 locale/*.json files, with valid meta.detail', () => {
     const jsons = Object.fromEntries(
       SUPPORTED_LOCALES.map(loc => [loc, JSON.parse(readFileSync(join(REPO_ROOT, 'locale', `${loc}.json`), 'utf8')) as Record<string, unknown>]),
     ) as Record<CopyLocale, Record<string, unknown>>
 
-    const enLeaves = flattenLeaves(jsons.en)
-    const refKeys = Object.keys(enLeaves).filter(k => k !== 'meta.detail').sort()
-
+    // Only meta is read by the DSH host; panel copy lives solely in src/i18n/locales.
+    const refKeys = Object.keys(flattenLeaves({ meta: (jsons.en as { meta: unknown }).meta })).filter(k => k !== 'meta.detail').sort()
+    expect(refKeys.length).toBeGreaterThan(0)
     for (const loc of SUPPORTED_LOCALES) {
-      const leaves = flattenLeaves(jsons[loc])
+      expect(Object.keys(jsons[loc]!), `locale/${loc}.json sections`).toEqual(['meta'])
+      const leaves = flattenLeaves({ meta: (jsons[loc] as { meta: unknown }).meta })
       if (loc === 'zh' || loc === 'ja') {
         expect(leaves['meta.detail']).toBeTruthy()
       } else {
         expect(leaves['meta.detail']).toBeUndefined()
       }
       const keys = Object.keys(leaves).filter(k => k !== 'meta.detail').sort()
-      expect(keys, `locale/${loc}.json keys`).toEqual(refKeys)
-      for (const key of refKeys) {
-        const val = leaves[key]!
-        expect(val.trim().length, `locale/${loc}.json ${key} non-empty`).toBeGreaterThan(0)
-        expect(extractPlaceholders(val), `locale/${loc}.json ${key} placeholders`).toEqual(extractPlaceholders(enLeaves[key]!))
+      expect(keys, `locale/${loc}.json meta keys`).toEqual(refKeys)
+      for (const key of keys) {
+        expect(leaves[key]!.trim().length, `locale/${loc}.json ${key} non-empty`).toBeGreaterThan(0)
       }
     }
   })

@@ -286,7 +286,12 @@ function parseReminderFacts(facts: string): { due?: string; next?: string; once?
   return { ...due ? { due } : {}, ...next ? { next } : {}, ...once ? { once: true } : {}, ...late ? { late: true } : {} }
 }
 
-/** Parse a logged `[dot notice]` or `[dot reminder]` message into UI entries. */
+/**
+ * Parse a logged `[dot notice]` or `[dot reminder]` message into UI entries.
+ * Legacy fallback only: fresh reminder deliveries carry structured entries
+ * from formatReminderDisplay — this reverse-parse exists for logs recorded
+ * before structured metadata.
+ */
 export function parseNotice(text: string): ParsedNotice {
   const isReminder = text.trimStart().startsWith(REMINDER_HEAD)
   const lines = text.split(/\r?\n/)

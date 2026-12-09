@@ -35,7 +35,7 @@ import { GITHUB_AUTHOR_ASSOCIATIONS } from './contracts.ts'
 import { DotCards, cardAnswerText, type DotCardRecord } from './card-state.ts'
 import { checkChatImages, type ChatImage } from './chat-images.ts'
 import { CHAT_FILE_RECEIPT_LIMIT, CHAT_FILE_RECEIPT_TTL_MS, checkChatFileData, checkChatFileIds, checkChatFileRef, fileName, type ChatFileReceipt, type ChatFileRef } from './chat-files.ts'
-import { approvalDisplay, parseNotice } from './chat-format.ts'
+import { approvalDisplay, type NoticeEntry } from './chat-format.ts'
 import { cardText } from './cards.ts'
 import { NoticeBatcher, formatNotices, formatNoticeDisplay, realTimer, type Notice, type Timer } from './batcher.ts'
 import { DotError } from './dot-error.ts'
@@ -450,7 +450,7 @@ export class DotService {
     this.reminders = new ReminderClock({
       store: options.store,
       now: this.now,
-      deliver: text => this.remind(text),
+      deliver: (text, display) => this.remind(text, display),
       runRecipe: record => this.recipeReminderRun(record),
       // The reflection check and a usage pass ride the reminder clock's
       // periodic wake-up; usage goes straight in (not revision-gated) so a
@@ -3701,7 +3701,7 @@ export class DotService {
   }
 
   /** Due reminders reach the segment dot is in now, whichever one they were set in. */
-  private async remind(text: string): Promise<void> {
+  private async remind(text: string, reminderEntries: readonly NoticeEntry[]): Promise<void> {
     return this.serial(async () => {
       const dot = await this.ready()
       const notices = this.liveNotices(this.batcher.take())
@@ -3711,13 +3711,12 @@ export class DotService {
         text,
         notices.length > 0 ? this.formatQueuedNotices(notices) : '',
       ].filter(Boolean).join('\n\n')
-      const reminder = parseNotice(text)
       const display = formatNoticeDisplay(notices)
       const batch = notices.length ? this.makeNoticeBatch(dot, 'remind', notices) : undefined
       if (batch) this.noticeReads.register(batch)
       const previousOrigin = this.turnOrigin
       this.turnOrigin = Object.freeze({ sessionId: dot, origin: this.inboxTurnOrigin(notices) })
-      try { await this.host.relay(dot, dot, message, undefined, undefined, { ...reminder, entries: [...reminder.entries, ...display.entries] }, batch ? { id: batch.id, refs: batch.refs } : undefined) } catch (error) {
+      try { await this.host.relay(dot, dot, message, undefined, undefined, { isReminder: true, entries: [...reminderEntries, ...display.entries] }, batch ? { id: batch.id, refs: batch.refs } : undefined) } catch (error) {
         if (batch) this.noticeReads.delete(batch.id)
         this.turnOrigin = previousOrigin
         this.batcher.requeueCarried(this.liveNotices(notices))

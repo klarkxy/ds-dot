@@ -521,7 +521,7 @@ describe('notice read accounting in DotService', () => {
       await h.store.setSettings({ ...DEFAULT_SETTINGS, reflection: false, idleCheckMinutes: 0 })
       await h.service.ensureDot()
       await h.service.submitInbox(inboxEvent())
-      await (h.service as unknown as { remind(text: string): Promise<void> }).remind('[reminder] check inbox')
+      await (h.service as unknown as { remind(text: string, entries: readonly never[]): Promise<void> }).remind('[reminder] check inbox', [])
       expect(h.relayed).toHaveLength(1)
       expect(h.relayed[0]!.batch?.id).toMatch(/^notice-batch-/)
       expect(h.inbox.list()[0]!.status).toBe('pending')

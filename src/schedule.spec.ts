@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { REMINDER_HEAD, TOOL, type ScheduleRecord } from './contracts.ts'
-import { SCHEDULE_PROMPT_MAX, ScheduleInputError, describeTiming, formatReminders, nextOccurrence, parseSchedule, scheduleLines } from './schedule.ts'
+import { SCHEDULE_PROMPT_MAX, ScheduleInputError, describeTiming, formatReminderDisplay, formatReminders, nextOccurrence, parseSchedule, scheduleLines } from './schedule.ts'
 import { stamp } from './transcript.ts'
 
 const MINUTE = 60_000
@@ -120,5 +120,28 @@ describe('recipe-bound schedules', () => {
     const capped = formatReminders([bound], NOW, { refusals: new Map([['sch-9', long]]) })
     expect(capped).toContain(`[dispatch refused: ${'x'.repeat(299)}…]`)
     expect(capped).not.toContain('x'.repeat(301))
+  })
+})
+
+describe('formatReminderDisplay lock-in', () => {
+  const once: ScheduleRecord = { id: 'sch-1', title: 'Check the build', prompt: 'Read the release task.\nTell the human if it failed.', timing: { kind: 'once', at: NOW }, createdAt: NOW - MINUTE, nextAt: NOW }
+  const daily: ScheduleRecord = { id: 'sch-3', title: 'Standup', prompt: 'Post the summary.', timing: { kind: 'daily', time: '09:00' }, createdAt: NOW - 86400000, nextAt: NOW - 10 * MINUTE }
+  const every: ScheduleRecord = { id: 'sch-2', title: 'Pulse', prompt: 'Look at the board.', timing: { kind: 'every', minutes: 60, anchor: NOW - 180 * MINUTE }, createdAt: NOW - 180 * MINUTE, nextAt: NOW - 120 * MINUTE }
+  const recipe: ScheduleRecord = { id: 'sch-9', title: 'Report', prompt: 'note', timing: { kind: 'every', minutes: 60, anchor: NOW - MINUTE }, createdAt: NOW - MINUTE, nextAt: NOW, recipe: 'rcp-1' }
+
+  it('deep-equals parseNotice(formatReminders(...)).entries for representative inputs', async () => {
+    const { parseNotice } = await import('./chat-format.ts')
+    const cases: readonly (readonly [readonly ScheduleRecord[], number, Parameters<typeof formatReminders>[2]])[] = [
+      [[once], NOW, undefined],
+      [[daily], NOW, undefined],
+      [[every], NOW, undefined],
+      [[once, every, daily], NOW, undefined],
+      [[recipe], NOW, { recipeName: () => 'Weekly' }],
+      [[recipe], NOW, { refusals: new Map([['sch-9', 'previous run [still] in flight']]), recipeName: () => 'Weekly' }],
+      [[{ ...recipe, prompt: '' }], NOW, { refusals: new Map([['sch-9', 'x'.repeat(400) + ' [tail]']]) }],
+    ]
+    for (const [records, now, opts] of cases) {
+      expect(formatReminderDisplay(records, now, opts)).toEqual(parseNotice(formatReminders(records, now, opts)).entries)
+    }
   })
 })

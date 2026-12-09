@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Timer } from './batcher.ts'
 import { REMINDER_HEAD } from './contracts.ts'
+import { parseNotice, type NoticeEntry } from './chat-format.ts'
 import { ReminderClock } from './reminders.ts'
 import { MAX_SCHEDULES, ScheduleInputError } from './schedule.ts'
 import { DotStore } from './store.ts'
@@ -19,6 +20,7 @@ function setup() {
   }
   const store = new DotStore(undefined)
   const delivered: string[] = []
+  const displays: (readonly NoticeEntry[])[] = []
   const logs: string[] = []
   let failing = false
   let during: (() => Promise<unknown>) | undefined
@@ -27,14 +29,15 @@ function setup() {
     timer,
     now: () => at,
     log: message => logs.push(message),
-    deliver: async text => {
+    deliver: async (text, display) => {
       if (failing) throw new Error('dot is unreachable')
       await during?.()
       delivered.push(text)
+      displays.push(display)
     },
   })
   return {
-    clock, store, delivered, logs,
+    clock, store, delivered, displays, logs,
     /** The one wait the timer is set to, if any. */
     wait: () => { expect(armed.size).toBeLessThanOrEqual(1); return [...armed.values()][0] },
     advance: (ms: number) => { at += ms },
@@ -74,6 +77,8 @@ describe('ReminderClock', () => {
     expect(h.delivered[0]).toContain('check the build')
     expect(h.delivered[0]).toContain('look at the board')
     expect(h.delivered[0]).not.toContain('not yet')
+    expect(h.displays[0]).toHaveLength(2)
+    expect(h.displays[0]).toEqual(parseNotice(h.delivered[0]!).entries)
     expect(h.store.schedule(once.id)).toMatchObject({ deliveredAt: START + 10 * MINUTE, lastFiredAt: START + 10 * MINUTE })
     expect(h.store.schedule(every.id)).toMatchObject({ nextAt: START + 20 * MINUTE, lastFiredAt: START + 10 * MINUTE })
     expect(h.wait()).toBe(10 * MINUTE)
@@ -188,6 +193,7 @@ describe('recipe-bound reminders', () => {
   it('delivers the refusal to dot with the reason line', async () => {
     const store = new DotStore(undefined)
     const delivered: string[] = []
+  const displays: (readonly NoticeEntry[])[] = []
     let now = START
     const clock = new ReminderClock({
       store, now: () => now,
@@ -206,6 +212,7 @@ describe('recipe-bound reminders', () => {
   it('skips records removed from the board while an earlier dispatch is awaited', async () => {
     const store = new DotStore(undefined)
     const delivered: string[] = []
+  const displays: (readonly NoticeEntry[])[] = []
     const calls: string[] = []
     let now = START
     let release: () => void = () => {}
@@ -240,6 +247,7 @@ describe('recipe-bound reminders', () => {
   it('advances a repeating recipe reminder only after a successful dispatch, and never re-dispatches on deliver retry', async () => {
     const store = new DotStore(undefined)
     const delivered: string[] = []
+  const displays: (readonly NoticeEntry[])[] = []
     const calls: string[] = []
     let now = START
     let failing = false

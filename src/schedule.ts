@@ -5,6 +5,7 @@
  * in reminders.ts owns the timer and the delivery.
  */
 import { REMINDER_HEAD, TOOL, type ScheduleRecord, type ScheduleTiming } from './contracts.ts'
+import type { NoticeEntry } from './chat-format.ts'
 import { stamp } from './transcript.ts'
 
 export const MAX_SCHEDULES = 50
@@ -153,6 +154,38 @@ export function formatReminders(due: readonly ScheduleRecord[], now: number, opt
   }
   lines.push('Do what each one asks now. The human reads your reply in the chat, so tell them what is worth their attention and nothing about the reminder itself.')
   return lines.join('\n')
+}
+
+/** chat-format's compact stamp: "2026-11-11 21:30" shrinks to "21:30". */
+const shortStamp = (text: string) => {
+  const m = /^\d{4}-\d{2}-\d{2}\s+(\d{2}:\d{2})$/.exec(text.trim())
+  return m ? m[1]! : text.trim()
+}
+
+/**
+ * The structured display entries for a firing, built alongside formatReminders
+ * so the chat never has to reverse-parse the text dot receives. Deep-equal to
+ * parseNotice(formatReminders(...)).entries (locked in by schedule.spec).
+ */
+export function formatReminderDisplay(due: readonly ScheduleRecord[], now: number, opts?: { readonly refusals?: ReadonlyMap<string, string>; readonly recipeName?: (id: string) => string | undefined }): NoticeEntry[] {
+  const entries: NoticeEntry[] = []
+  for (const record of due) {
+    const next = nextOccurrence(record.timing, now)
+    const refused = opts?.refusals?.get(record.id)
+    const flat = refused?.replace(/[[\]]/g, '').replace(/\s+/g, ' ').trim() ?? ''
+    entries.push({
+      kind: 'reminder',
+      id: record.id,
+      title: record.title,
+      prompt: record.prompt,
+      due: shortStamp(stamp(record.nextAt)),
+      ...next !== undefined ? { next: shortStamp(stamp(next)) } : {},
+      ...record.timing.kind === 'once' || next === undefined ? { once: true } : {},
+      ...now - record.nextAt > LATE_MS ? { late: true } : {},
+      ...flat ? { refused: flat.length > 300 ? `${flat.slice(0, 299)}…` : flat } : {},
+    })
+  }
+  return entries
 }
 
 /** A once reminder already handed off. It stays as an audit row and must not wake again. */

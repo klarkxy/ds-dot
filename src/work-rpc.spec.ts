@@ -344,7 +344,10 @@ describe('work.* RPC contract', () => {
       mkdirSync(join(h.home, 'artifacts', 'evidence'), { recursive: true })
       writeFileSync(join(h.home, 'artifacts', 'evidence', 'run-1.md'), 'persisted run report')
       expect(h.service.readWorkSource(change.id, 'evidence', 'run:run-1', { verificationId: recorded.id, inputRef: change.currentInputRef, inputRevision: change.currentRevision })).toMatchObject({ ok: true, body: 'persisted run report' })
-      await expect(h.service.manageTask({ action: 'evidence', task_id: change.id, evidence_ref: 'run:run-1', summary: 'replace' })).rejects.toMatchObject({ code: 'dot/invalid' })
+      const ledger = await h.service.manageTask({ action: 'evidence', task_id: change.id, evidence_ref: 'run:run-1', summary: 'replace' })
+      expect(ledger).toContain(`verification:${recorded.id}`)
+      expect(ledger).not.toContain('replace')
+      expect(ledger).not.toContain('persisted run report')
       expect(readFileSync(join(h.home, 'artifacts', 'evidence', 'run-1.md'), 'utf8')).toBe('persisted run report')
     } finally { await h.service.dispose(); rmSync(h.project, { recursive: true, force: true }); rmSync(h.home, { recursive: true, force: true }) }
   })

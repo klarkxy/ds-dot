@@ -42,6 +42,7 @@ import { DotError } from './dot-error.ts'
 import { HistoryModule } from './service-history.ts'
 import { RecipeModule } from './service-recipes.ts'
 import { RunUsageModule } from './service-run-usage.ts'
+import { evidenceLedger, formatEvidenceLedger, type EvidenceEntry } from './evidence-ledger.ts'
 import { NoticeReadLedger, readBatches, readOutcome, type NoticeBatch, type NoticeBatchRef } from './notice-reads.ts'
 import { ZERO_USAGE, addUsage, combineUsage, netSegmentUsage, totalUsage, usageFromEvents } from './context.ts'
 import { parseEvidenceRef, PRESET_ID, TOOL, type AttentionView, type BoardView, type DotContextSections, type DotContextUsage, type DotContextView, type FactoryResetPreview, type FactoryResetResult, type InboxEventInput, type InboxRecord, type InboxSubmitResult, type KeepaliveInfo, type KnowledgeView, type ModelChoice, type PendingKind, type PendingQuestionItem, type Proposal, type ProposalView, type RecipeBody, type RecipeProposalPatch, type RecipeProposalView, type RecipeRecord, type ReflectionRun, type RolloverReason, type RuleConfig, type TaskPermission, type TrajectoryView } from './contracts.ts'
@@ -2357,6 +2358,20 @@ export class DotService {
     return work.finally(() => this.runUsage.scheduleRunUsage())
   }
 
+  /** The change's evidence ledger, derived from the work book on every read; never persisted. */
+  private evidenceFor(changeId: string): EvidenceEntry[] {
+    const change = this.store.work.change(changeId)
+    if (!change) return []
+    const runs = this.store.work.listRuns().filter(run => run.changeId === changeId)
+    return evidenceLedger({
+      change,
+      inputs: this.store.work.inputsFor(changeId),
+      runs,
+      verifications: this.store.work.verificationsFor(changeId),
+      hasReport: runId => existsSync(join(this.options.homeDir, 'artifacts', 'evidence', `${artifactName(runId)}.md`)),
+    })
+  }
+
   private async manageWorkAction(args: Record<string, unknown>, internal?: { readonly origin?: RunOrigin }): Promise<string> {
     const action = typeof args.action === 'string' ? args.action : ''
     const changeId = typeof args.task_id === 'string' ? args.task_id : ''
@@ -2410,6 +2425,11 @@ export class DotService {
     if (action === 'merge') return this.dispatchTaskMerge(changeId, args, internal?.origin)
     if (action === 'closeout') return this.closeoutFromTool(args)
     if (action === 'read') return this.readWork(changeId, typeof args.input_ref === 'string' ? args.input_ref : undefined)
+    if (action === 'evidence') {
+      if (!this.store.work.change(changeId)) throw new DotError('dot/invalid', `unknown change ${changeId}`)
+      const entries = this.evidenceFor(changeId)
+      return entries.length ? formatEvidenceLedger(entries) : `No evidence recorded for ${changeId} yet.`
+    }
     if (action === 'link' || action === 'unlink') return this.linkFromTool(args, action === 'unlink')
     if (action === 'reject') {
       const reviewRunId = typeof args.review_run_id === 'string' ? args.review_run_id : ''
@@ -5930,12 +5950,28 @@ export class DotService {
     const live = this.store.work.run(runId)
     const material = live ? this.store.work.input(live.inputRef) : undefined
     if (!live || !material) throw new DotError('dot/invalid', `unknown run ${runId}`)
+    const evidenceEntries = live.kind === 'work' ? [] : this.evidenceFor(live.changeId)
+      .filter(entry => entry.pointer !== `run:${live.id}` && entry.role !== 'requested')
+    const evidenceReports = evidenceEntries.length
+      ? [...new Set(evidenceEntries.flatMap(entry => [entry.pointer, ...entry.cites]))]
+        .filter(pointer => pointer.startsWith('run:'))
+        .map(pointer => {
+          const runId = pointer.slice(4).split('#')[0]
+          const name = artifactName(runId)
+          if (!name || name !== runId) return undefined
+          const path = join(this.options.homeDir, 'artifacts', 'evidence', `${name}.md`)
+          return existsSync(path) ? { pointer: `run:${runId}`, path } : undefined
+        })
+        .filter((row): row is { readonly pointer: string; readonly path: string } => row !== undefined)
+        .filter((row, index, rows) => rows.findIndex(item => item.pointer === row.pointer) === index)
+      : []
     const brief = renderBrief({
       changeId: live.changeId,
       title: this.store.work.change(live.changeId)?.title ?? change.title,
       input: material,
       run: live,
       notes: instruction,
+      ...(evidenceEntries.length ? { evidence: { lines: formatEvidenceLedger(evidenceEntries), reports: evidenceReports } } : {}),
       ...(change.isolation?.kind === 'worktree' ? { isolation: change.isolation } : {}),
     })
     if (input.taskMerge) this.taskMerges.set(runId, input.taskMerge)

@@ -942,6 +942,13 @@ export class WorkBook {
   listRuns(): readonly RunRecord[] { return [...this.runs.values()] }
   occupying(): readonly RunRecord[] { return [...this.runs.values()].filter(row => !TERMINAL.has(row.phase)) }
 
+  /** Every stored verification of one change, oldest first; the same ordering latestVerification sorts by. */
+  verificationsFor(changeId: string): readonly VerificationRecord[] {
+    return [...this.verifications.values()]
+      .filter(row => row.changeId === changeId)
+      .sort((left, right) => left.createdAt - right.createdAt || verificationOrder(left.id) - verificationOrder(right.id))
+  }
+
   /** The verification the board shows. Older rows stay stored but are not a current source. */
   latestVerification(changeId: string): VerificationRecord | undefined {
     return [...this.verifications.values()]

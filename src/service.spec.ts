@@ -5440,8 +5440,8 @@ describe('DotService attention projection', () => {
     const state = await variedAttentionState(h)
     const boardSpy = vi.spyOn(h.store, 'board')
     const workViewSpy = vi.spyOn(h.store, 'workViewWithLinks')
-    const privateService = h.service as unknown as { scheduleRunUsage(): void }
-    const usageSpy = vi.spyOn(privateService, 'scheduleRunUsage')
+    const privateService = h.service as unknown as { runUsage: { scheduleRunUsage(): void } }
+    const usageSpy = vi.spyOn(privateService.runUsage, 'scheduleRunUsage')
     h.service.attention()
     expect(boardSpy).not.toHaveBeenCalled()
     expect(usageSpy).not.toHaveBeenCalled()
@@ -8348,7 +8348,7 @@ describe('recipe proposals', () => {
     let late = await regressed(h, 'z')
     late = upsertRecipeOutcome(late, { changeId: 'late', title: 'late', revision: 2, result: 'accepted', failedRounds: 0, at: 99 })
     await h.store.putRecipe(late)
-    const hints = (h.service as unknown as { reflectionRecipeHints(): string }).reflectionRecipeHints()
+    const hints = (h.service as unknown as { recipes: { reflectionRecipeHints(): string } }).recipes.reflectionRecipeHints()
     expect(hints.split('\n')[0]).toContain(`- ${late.id} "z"`)
     expect(hints.match(/^- /gm)).toHaveLength(3)
     await h.service.dispose()
@@ -8357,7 +8357,7 @@ describe('recipe proposals', () => {
   it('gives reflection objective per-revision counts instead of a regression verdict', async () => {
     const h = setup()
     const recipe = await regressed(h)
-    const hints = (h.service as unknown as { reflectionRecipeHints(): string }).reflectionRecipeHints()
+    const hints = (h.service as unknown as { recipes: { reflectionRecipeHints(): string } }).recipes.reflectionRecipeHints()
     expect(hints).toContain(`- ${recipe.id} "weekly" rev 2 — rev2: 1 accepted, 3 cancelled`)
     expect(hints).toContain('  rev 1: 4 accepted, 1 cancelled, 0.0 failed rounds avg')
     expect(hints).not.toContain('regression (')

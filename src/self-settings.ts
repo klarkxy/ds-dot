@@ -1,4 +1,5 @@
-import { DotError, messageOf, type DotService } from './service.ts'
+import { DotError } from './dot-error.ts'
+import { messageOf, type DotService } from './service.ts'
 import { SETTINGS_UPDATE_HEAD, SETTINGS_UPDATE_TRUST_LINE, SETTING_FIELDS, TOOL, type CapabilityGroupView, type DotSettings, type Proposal, type SettingField } from './contracts.ts'
 import { coreSettingsSnapshot } from './core-settings.ts'
 import { type CopyLocale } from './i18n/index.ts'

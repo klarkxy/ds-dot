@@ -593,6 +593,30 @@ describe('content snapshots', () => {
     ])
     expect(view?.humanAction).toBeUndefined()
   })
+
+  it('carries the derived evidence ledger on the board view', async () => {
+    const { book } = openBook()
+    const change = await book.createChange({
+      title: 'Ship', cwd: 'H:\proj', goal: 'land the fix',
+      requirements: [{ requirementRef: 'r1', text: 'builds', required: true }], at: 1,
+    })
+    const reserved = await book.reserveRun({
+      changeId: change.id, cwd: 'H:\proj', root: { workspaceRoot: 'H:\proj' },
+      writeScope: { kind: 'paths', paths: [{ path: 'H:\proj\a.ts', type: 'file' }] }, at: 2,
+    })
+    if (!reserved.ok) throw new Error(reserved.message)
+    const recorded = await book.recordVerification(change.id, [
+      { requirementRef: 'r1', applicability: 'applicable', verdict: 'fail', evidenceRefs: [`run:${reserved.run.id}`], note: 'build failed' },
+    ], [reserved.run.id], 3, { inputRef: change.currentInputRef, inputRevision: change.currentRevision })
+    if (!('id' in recorded)) throw new Error(recorded.message)
+    const evidence = book.workView(change.id)?.evidence
+    expect(evidence?.map(entry => entry.role)).toEqual(['requested', 'worked', 'found'])
+    expect(evidence?.[0]?.pointer).toBe(`input:${change.currentInputRef}@1`)
+    expect(evidence?.[1]?.pointer).toBe(`run:${reserved.run.id}`)
+    expect(evidence?.[2]?.pointer).toBe(`verification:${recorded.id}`)
+    expect(evidence?.[2]?.cites).toContain(`run:${reserved.run.id}`)
+    expect(evidence?.some(entry => entry.report === true)).toBe(false)
+  })
 })
 
 /** The stored shape of input-2 from a version-5 domain row, without the newer fields. */

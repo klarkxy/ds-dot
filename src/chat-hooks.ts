@@ -268,6 +268,8 @@ export type DrawerAction = { readonly kind: 'close' } | { readonly kind: 'tab'; 
 
 /** A message shown in the log before the host feed confirms it was accepted. */
 interface LocalEcho {
+  /** Stable identity token preserved across baseline-key clones. */
+  readonly token: object
   readonly text: string
   readonly at: number
   readonly images: readonly ChatImage[]
@@ -310,9 +312,9 @@ export function useLocalEchoes(items: readonly ChatItem[]): {
 } {
   const [echoes, setEchoes] = useState<LocalEcho[]>([])
   const [sentPreviews, setSentPreviews] = useState<ReadonlyMap<string, readonly string[]>>(() => new Map())
-  const matchedKeysRef = useRef(new WeakMap<LocalEcho, string>())
-  const acceptedRef = useRef(new WeakSet<LocalEcho>())
-  const recordedRef = useRef(new WeakSet<LocalEcho>())
+  const matchedKeysRef = useRef(new WeakMap<object, string>())
+  const acceptedRef = useRef(new WeakSet<object>())
+  const recordedRef = useRef(new WeakSet<object>())
   const itemsRef = useRef(items)
   itemsRef.current = items
   const resolved = useMemo(() => resolveEchoes(items, echoes), [items, echoes])
@@ -333,10 +335,10 @@ export function useLocalEchoes(items: readonly ChatItem[]): {
   // send) and matched to its log item, whichever happens second: a rejected send
   // must not leave a thumbnail behind, and an unmatched echo has no row to bind to.
   const maybeRecord = useCallback((echo: LocalEcho) => {
-    if (echo.images.length === 0 || recordedRef.current.has(echo)) return
-    const key = matchedKeysRef.current.get(echo)
-    if (!key || !acceptedRef.current.has(echo)) return
-    recordedRef.current.add(echo)
+    if (echo.images.length === 0 || recordedRef.current.has(echo.token)) return
+    const key = matchedKeysRef.current.get(echo.token)
+    if (!key || !acceptedRef.current.has(echo.token)) return
+    recordedRef.current.add(echo.token)
     const urls = echo.images.map(img => `data:${img.mediaType};base64,${img.data}`)
     setSentPreviews(prev => {
       const next = new Map(prev)
@@ -347,12 +349,12 @@ export function useLocalEchoes(items: readonly ChatItem[]): {
   }, [])
   useEffect(() => {
     for (const [echo, key] of resolved.matches) {
-      matchedKeysRef.current.set(echo, key)
+      matchedKeysRef.current.set(echo.token, key)
       maybeRecord(echo)
     }
   }, [resolved, maybeRecord])
   const acceptEcho = useCallback((echo: LocalEcho) => {
-    acceptedRef.current.add(echo)
+    acceptedRef.current.add(echo.token)
     maybeRecord(echo)
   }, [maybeRecord])
   const pushEcho = useCallback((text: string, images: readonly ChatImage[], files: readonly ChatFileReceipt[]) => {
@@ -360,12 +362,12 @@ export function useLocalEchoes(items: readonly ChatItem[]): {
     for (const item of itemsRef.current) {
       if (item.kind === 'user') baselineKeys.add(item.key)
     }
-    const echo: LocalEcho = { text, at: Date.now(), images, files, baselineKeys }
+    const echo: LocalEcho = { token: {}, text, at: Date.now(), images, files, baselineKeys }
     setEchoes(list => [...list, echo])
     return echo
   }, [])
   const removeEcho = useCallback((echo: LocalEcho) => {
-    setEchoes(list => list.filter(item => item !== echo))
+    setEchoes(list => list.filter(item => item.token !== echo.token))
   }, [])
   return { pendingEchoes, pushEcho, removeEcho, acceptEcho, sentPreviews }
 }

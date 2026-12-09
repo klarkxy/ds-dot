@@ -258,6 +258,27 @@ describe('useLocalEchoes sent previews', () => {
     await act(async () => root.unmount())
   })
 
+  it('preserves preview binding when two accepted echoes arrive in separate feed updates', async () => {
+    const { api, root, rerender } = await setup([])
+    let echo1!: ReturnType<ReturnType<typeof useLocalEchoes>['pushEcho']>
+    let echo2!: ReturnType<ReturnType<typeof useLocalEchoes>['pushEcho']>
+    await act(async () => {
+      echo1 = api().pushEcho('look', image('AAAA'), [])
+      echo2 = api().pushEcho('look', image('BBBB'), [])
+      api().acceptEcho(echo1)
+      api().acceptEcho(echo2)
+    })
+    const item1 = imageItem('u-1', 'look', 10)
+    const item2 = imageItem('u-2', 'look', 20)
+    // First snapshot claims echo1 and clones echo2 with the updated baselineKeys.
+    await rerender([item1])
+    expect(api().sentPreviews.get('u-1')).toEqual(['data:image/png;base64,AAAA'])
+    // Second snapshot must still recognize echo2 as accepted and bind its preview.
+    await rerender([item1, item2])
+    expect(api().sentPreviews.get('u-2')).toEqual(['data:image/png;base64,BBBB'])
+    await act(async () => root.unmount())
+  })
+
   it('records nothing for a send that was never accepted', async () => {
     const { api, root, rerender } = await setup([])
     await act(async () => { api().pushEcho('look', image('AAAA'), []) })

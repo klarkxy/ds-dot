@@ -4,6 +4,7 @@
  * decide acceptance, release a review, or invent a user answer.
  */
 import type { DotContextUsage, WorkRunRetryStatus } from './contracts.ts'
+import type { EvidenceEntry } from './evidence-ledger.ts'
 import type { TextKey } from './ui-copy.ts'
 import { workLaneForFacts, type WorkLane, type WorkStatus } from './work-stage.ts'
 export type { WorkStatus } from './work-stage.ts'
@@ -126,6 +127,8 @@ export interface WorkBoardItem {
   readonly links?: readonly WorkLinkView[]
   /** A change whose runs wrote into a dot-managed git worktree. */
   readonly isolation?: WorkIsolationView
+  /** The derived evidence chain; absent on projections that strip it (attention). */
+  readonly evidence?: readonly EvidenceEntry[]
 }
 
 export interface WorkIsolationView {

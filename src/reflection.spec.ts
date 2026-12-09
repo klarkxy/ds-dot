@@ -3,7 +3,7 @@ import { DEFAULT_SETTINGS, TOOL, type CognitionEntry } from './contracts.ts'
 import type { RawEvent } from './chat.ts'
 import type { DotHost } from './host.ts'
 import { applyCognitionOps, parseCognitionOps } from './memory.ts'
-import { ReflectionRunner, REFLECTION_ALLOW, REFLECTION_COGNITION_TOOL, REFLECTION_FAILURE_COOLDOWN_MS, REFLECTION_INSTRUCTIONS, REFLECTION_INTERVAL_MS, REFLECTION_PRESET_ID, REFLECTION_PROPOSE_TOOL, REFLECTION_SUBMIT_TOOL, apply as applyReflection, buildReflectionInstruction, reflectionDue } from './reflection.ts'
+import { RECIPE_REVISION_DISCIPLINE, ReflectionRunner, REFLECTION_ALLOW, REFLECTION_COGNITION_TOOL, REFLECTION_FAILURE_COOLDOWN_MS, REFLECTION_INSTRUCTIONS, REFLECTION_INTERVAL_MS, REFLECTION_PRESET_ID, REFLECTION_PROPOSE_TOOL, REFLECTION_SUBMIT_TOOL, apply as applyReflection, buildReflectionInstruction, reflectionDue } from './reflection.ts'
 import { DotStore } from './store.ts'
 
 const entry = (id: string, text: string, seenAt = 1, pinned?: true): CognitionEntry => ({ id, text, createdAt: seenAt, updatedAt: seenAt, seenAt, ...(pinned ? { pinned } : {}) })
@@ -319,8 +319,10 @@ describe('buildReflectionInstruction', () => {
   it('adds the recipes section only when hints exist', () => {
     const plain = buildReflectionInstruction({ agreements: [], cognition: [], limit: 30, now: 0 })
     expect(plain).not.toContain('[recipes]')
+    expect(plain).not.toContain(RECIPE_REVISION_DISCIPLINE)
     const withRecipes = buildReflectionInstruction({ agreements: [], cognition: [], limit: 30, now: 0, recipes: '- rcp-1 "weekly" rev 2 — 1/4 accepted' })
     expect(withRecipes).toContain('[recipes]')
+    expect(withRecipes).toContain(RECIPE_REVISION_DISCIPLINE)
     expect(withRecipes).toContain('rcp-1 "weekly"')
     expect(withRecipes).toContain('dot_reflection_recipe_propose')
     expect(withRecipes).toContain('Dorothy reviews and decides it in the main session')
@@ -357,6 +359,9 @@ describe('reflection preset tool row', () => {
     applyReflection(ctx as never)
     expect(registered.map(tool => tool.name).sort()).toEqual([TOOL.searchHistory, TOOL.readHistory, REFLECTION_COGNITION_TOOL, REFLECTION_SUBMIT_TOOL, REFLECTION_PROPOSE_TOOL].sort())
     expect(REFLECTION_ALLOW).toContain(REFLECTION_COGNITION_TOOL)
+    const proposeTool = registered.find(tool => tool.name === REFLECTION_PROPOSE_TOOL)
+    expect(String(proposeTool?.description ?? '')).toContain('targeted edits only')
+    expect(String(proposeTool?.description ?? '')).toContain('delete superseded clauses')
     // Model-facing reflection tools never bind cognition to a fixed character.
     expect(JSON.stringify(registered)).not.toMatch(/Dorothy|桃乐丝/)
     // Visibility is no longer restricted on the preset scope (that also hid the

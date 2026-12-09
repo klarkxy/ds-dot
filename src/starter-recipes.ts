@@ -1,22 +1,27 @@
 /**
- * Official starter recipes for common task kinds (Refs #144).
+ * Official starter recipes for common task kinds (Refs #144, #157).
  *
  * Pure catalog using the existing RecipeBody contract — no storage schema
  * changes, no global prompt router, and no extra approval cards. Playbook
- * discipline from pstack (investigation, bug-fix, feature, interrogate) lives
- * directly in each starter's requirements, scenarios, and notes.
+ * discipline from pstack (investigation, bug-fix, feature, interrogate) and
+ * Foreman / Debt-Collector patterns live directly in requirements, scenarios,
+ * and notes.
  */
 import type { RecipeBody, RecipeRecord } from './contracts.ts'
 
 export const STARTER_RECIPE_SLUGS = ['investigation', 'bug-fix', 'feature', 'review'] as const
 export type StarterRecipeSlug = (typeof STARTER_RECIPE_SLUGS)[number]
 
-export interface StarterRecipeSpec {
-  readonly slug: StarterRecipeSlug
+export interface RecipePatternSpec {
+  readonly slug: string
   readonly name: string
-  /** Optional default dispatch role when dot_task dispatches a change tagged with this starter. */
+  /** Optional default dispatch role when dot_task dispatches a change tagged with this recipe. */
   readonly defaultRole?: 'review'
   readonly body: Omit<RecipeBody, 'dir'>
+}
+
+export interface StarterRecipeSpec extends RecipePatternSpec {
+  readonly slug: StarterRecipeSlug
 }
 
 export const STARTER_RECIPES: readonly StarterRecipeSpec[] = [
@@ -151,6 +156,7 @@ export const STARTER_RECIPES: readonly StarterRecipeSpec[] = [
       ],
       notes: [
         'Playbook: pstack feature.',
+        'Foreman pattern (#157): lock the exact [Surface] (types, interfaces, exported signatures, and file boundaries) before implementing so downstream files stay coherent.',
         'Name data shapes, invariants, and write-scope boundaries before implementing.',
         'Keep scenarios concrete and runnable (command + expected output or deliverable path).',
         'Avoid speculative scope expansion; report concrete verification output for every scenario.',
@@ -207,15 +213,68 @@ export const STARTER_RECIPES: readonly StarterRecipeSpec[] = [
   },
 ]
 
-const BY_REF = new Map<string, StarterRecipeSpec>(
-  STARTER_RECIPES.flatMap(spec => [
+/**
+ * Post-delivery Debt-Collector pattern (#157): opt-in cleanup recipe kept
+ * outside the 4 default starters so default imports stay minimal while
+ * targeted `findStarterRecipe('debt-collector')` imports remain available.
+ */
+export const DEBT_COLLECTOR_PATTERN: RecipePatternSpec = {
+  slug: 'debt-collector',
+  name: 'starter:debt-collector',
+  body: {
+    goal: 'Perform a behavior-preserving post-delivery cleanup pass inside write scope: remove dead code, tighten overly broad types, and prove zero regressions with runnable checks.',
+    requirementsFromGoal: false,
+    requirements: [
+      {
+        requirementRef: 'debt-cleanup',
+        text: 'Remove unused helpers, dead branches, and redundant glue introduced during recent changes without altering external behavior.',
+        required: true,
+        scenarios: [
+          {
+            scenarioRef: 'debt-no-behavior-change',
+            given: 'A recently delivered feature or refactor inside write scope',
+            when: 'Dead code, duplicate helpers, or loose types are cleaned up',
+            then: 'Public contracts, data schemas, and runtime behavior remain unchanged.',
+          },
+        ],
+      },
+      {
+        requirementRef: 'debt-verified',
+        text: 'Prove zero regressions with runnable test and typecheck commands.',
+        required: true,
+        scenarios: [
+          {
+            scenarioRef: 'debt-checks-green',
+            given: 'The cleanup patch applied within write scope',
+            when: 'Typecheck and targeted test suites run',
+            then: 'Every check passes with exact recorded command and output.',
+          },
+        ],
+      },
+    ],
+    constraints: [
+      { constraintRef: 'debt-no-feature-creep', text: 'Cleanup only: do not add new features, change persisted schemas, or expand write scope.' },
+    ],
+    notes: [
+      'Pattern: Debt-Collector (#157).',
+      'Delete dead code, unused exports, and duplicate wrappers instead of adding abstraction layers.',
+      'Never mix new feature behavior into a cleanup pass; prove zero regressions with runnable checks.',
+    ].join('\n'),
+    access: 'write',
+  },
+}
+
+export const EXTRA_RECIPE_PATTERNS: readonly RecipePatternSpec[] = [DEBT_COLLECTOR_PATTERN]
+
+const BY_REF = new Map<string, RecipePatternSpec>(
+  [...STARTER_RECIPES, ...EXTRA_RECIPE_PATTERNS].flatMap(spec => [
     [spec.slug.toLowerCase(), spec],
     [spec.name.toLowerCase(), spec],
   ]),
 )
 
-/** Look up an official starter recipe by slug (`review`) or canonical name (`starter:review`). */
-export function findStarterRecipe(ref: string): StarterRecipeSpec | undefined {
+/** Look up an official starter recipe or opt-in pattern by slug (`review`, `debt-collector`) or canonical name (`starter:review`). */
+export function findStarterRecipe(ref: string): RecipePatternSpec | undefined {
   const key = ref.trim().toLowerCase()
   return key ? BY_REF.get(key) : undefined
 }
@@ -232,7 +291,7 @@ export function starterDefaultRole(recipe: Pick<RecipeRecord, 'name' | 'notes'> 
   return undefined
 }
 
-/** Materialize a starter recipe body with a concrete absolute directory. */
-export function materializeStarterBody(spec: StarterRecipeSpec, dir: string): RecipeBody {
+/** Materialize a starter recipe or pattern body with a concrete absolute directory. */
+export function materializeStarterBody(spec: RecipePatternSpec, dir: string): RecipeBody {
   return { ...spec.body, dir }
 }

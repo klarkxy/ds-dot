@@ -7,6 +7,7 @@ import {
   recipeVersionAt, requirementsFollowGoal, reviseRecipe as reviseRecipeRecord, sameRecipeBody,
   type LiveRecipeChange,
 } from './recipes.ts'
+import { STARTER_RECIPES, findStarterRecipe, materializeStarterBody, starterDefaultRole } from './starter-recipes.ts'
 import type { DotStore } from './store.ts'
 import { formatTokens } from './ui-copy.ts'
 import { changeIsTerminal, inputContractError, runCostTotals, type ChangeRecord, type Requirement } from './work.ts'
@@ -87,6 +88,7 @@ export class RecipeModule {
     const action = typeof args.action === 'string' ? args.action : ''
     if (action === 'list') return this.recipeListText()
     if (action === 'save') return this.recipeSave(args)
+    if (action === 'import_starters') return this.recipeImportStarters(args)
     if (action === 'read' || action === 'revise' || action === 'restore' || action === 'remove') {
       const recipe = this.requireRecipe(typeof args.recipe === 'string' ? args.recipe : '')
       if (action === 'read') return this.recipeReadText(recipe)
@@ -97,6 +99,62 @@ export class RecipeModule {
       return action === 'revise' ? this.recipeRevise(recipe, args) : this.recipeRestore(recipe, args)
     }
     throw new DotError('dot/invalid', `unknown recipe action ${action}`)
+  }
+
+  /** Default dispatch role implied by an official starter recipe, if any. */
+  defaultRoleFor(recipe: Pick<RecipeRecord, 'name' | 'notes'> | undefined): 'review' | undefined {
+    return starterDefaultRole(recipe)
+  }
+
+  private async recipeImportStarters(args: Record<string, unknown>): Promise<string> {
+    const dir = typeof args.dir === 'string' ? args.dir.trim() : ''
+    if (!dir || !isAbsolute(dir)) {
+      throw new DotError('dot/invalid', 'import_starters requires an absolute dir')
+    }
+    const requested = typeof args.starter === 'string' ? args.starter.trim()
+      : typeof args.recipe === 'string' ? args.recipe.trim() : ''
+    let targets = STARTER_RECIPES
+    if (requested) {
+      const spec = findStarterRecipe(requested)
+      if (!spec) {
+        const known = STARTER_RECIPES.map(row => row.slug).join(', ')
+        throw new DotError('dot/invalid', `unknown starter recipe "${requested}"; available starters: ${known}`)
+      }
+      targets = [spec]
+    }
+    const now = this.deps.now()
+    const imported: string[] = []
+    const skipped: string[] = []
+    for (const spec of targets) {
+      if (this.deps.store.recipe(spec.name)) {
+        skipped.push(spec.name)
+        continue
+      }
+      const body = materializeStarterBody(spec, dir)
+      const problem = inputContractError(body.requirements, [], body.constraints)
+      if (problem) throw new DotError('dot/invalid', problem)
+      let id = ''
+      do { id = `rcp-${randomUUID().slice(0, 6)}` } while (this.deps.store.recipe(id))
+      const record: RecipeRecord = {
+        ...body,
+        requirementsFromGoal: false,
+        dir,
+        id,
+        name: spec.name,
+        revision: 1,
+        history: [],
+        outcomes: [],
+        createdAt: now,
+        updatedAt: now,
+      }
+      await this.deps.store.putRecipe(record)
+      imported.push(`${record.id} "${record.name}"`)
+    }
+    if (imported.length === 0) {
+      return `All requested starter recipes already exist (${skipped.join(', ')}).`
+    }
+    const suffix = skipped.length > 0 ? ` Skipped existing: ${skipped.join(', ')}.` : ''
+    return `Imported ${imported.length} starter recipe(s): ${imported.join(', ')}.${suffix}`
   }
 
   requireRecipe(ref: string): RecipeRecord {

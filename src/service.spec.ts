@@ -10898,3 +10898,83 @@ describe('background rollover lane and immutable turn origin', () => {
     await h.service.dispose()
   })
 })
+
+describe('DotService evidence ledger', () => {
+  const failVerification = async (h: ReturnType<typeof setup>, changeId: string, runId: string, at: number) => {
+    const change = h.store.work.change(changeId)!
+    return h.store.work.recordVerification(changeId, [
+      { requirementRef: 'goal', applicability: 'applicable', verdict: 'fail', evidenceRefs: [`run:${runId}`], note: 'broke' },
+    ], [runId], at, { inputRef: change.currentInputRef, inputRevision: change.currentRevision })
+  }
+
+  it('lists inputs, runs and verifications in order with stable pointers', async () => {
+    const h = setup()
+    try {
+      await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Ev', cwd: '/repo/ev', goal: 'build it', requirements: [{ requirementRef: 'goal', text: 'build it', required: true }], at: 1 })
+      const empty = await h.service.manageTask({ action: 'evidence', task_id: change.id })
+      expect(empty).not.toContain('run:')
+      const started = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'run' })
+      const workRunId = /started (run-\d+)/.exec(started)![1]!
+      const recorded = await failVerification(h, change.id, workRunId, 5000)
+      if (!('id' in recorded)) throw new Error(recorded.message)
+      const out = await h.service.manageTask({ action: 'evidence', task_id: change.id })
+      const lines = out.split('\n')
+      expect(lines.some(line => line.startsWith(`input:`))).toBe(true)
+      const runLine = lines.findIndex(line => line.startsWith(`run:${workRunId}`))
+      const verificationLine = lines.findIndex(line => line.startsWith(`verification:${recorded.id}`))
+      expect(runLine).toBeGreaterThan(-1)
+      expect(verificationLine).toBeGreaterThan(runLine)
+      expect(lines[verificationLine]).toContain('found')
+      expect(lines[verificationLine]).toContain(`cites: run:${workRunId}`)
+      expect(lines[runLine]).toContain('worked')
+      expect(lines[runLine]).not.toContain('broke')
+      await expect(h.service.manageTask({ action: 'evidence', task_id: 'c-nope' })).rejects.toMatchObject({ code: 'dot/invalid', message: 'unknown change c-nope' })
+    } finally { await h.service.dispose() }
+  })
+
+  it('injects the evidence section into a review dispatch brief with captured report paths', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-dot-evidence-home-'))
+    const h = setup({}, undefined, home)
+    try {
+      await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Ev', cwd: '/repo/ev', goal: 'build it', at: 1, maxConcurrentRuns: 2 })
+      const started = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'run' })
+      const workRunId = /started (run-\d+)/.exec(started)![1]!
+      const recorded = await failVerification(h, change.id, workRunId, 5000)
+      if (!('id' in recorded)) throw new Error(recorded.message)
+      const reportDir = join(home, 'artifacts', 'evidence')
+      mkdirSync(reportDir, { recursive: true })
+      writeFileSync(join(reportDir, `${workRunId}.md`), 'the full worker report body')
+      const reviewStart = await h.service.manageTask({ action: 'dispatch', task_id: change.id, role: 'review', access: 'read', instruction: 'review' })
+      const reviewRunId = /started (run-\d+)/.exec(reviewStart)![1]!
+      const sid = h.store.work.run(reviewRunId)!.sessionId!
+      const prompt = h.calls.find(call => call.startsWith(`prompt ${sid} `))
+      expect(prompt).toBeDefined()
+      expect(prompt).toContain('## Evidence so far (stable pointers; read the original, do not rely on a summary)')
+      expect(prompt).toContain(`run:${workRunId}`)
+      expect(prompt).toContain(`verification:${recorded.id}`)
+      expect(prompt).toContain(`- run:${workRunId}: ${join(reportDir, `${workRunId}.md`)}`)
+      expect(prompt).toContain('Cite these pointers')
+      expect(prompt).not.toContain('the full worker report body')
+      // The review run being started never cites itself.
+      const section = prompt!.slice(prompt!.indexOf('## Evidence so far'), prompt!.indexOf('## Language'))
+      expect(section).not.toContain(`run:${reviewRunId}`)
+      expect(section).not.toContain('requested')
+    } finally { await h.service.dispose(); rmSync(home, { recursive: true, force: true }) }
+  })
+
+  it('leaves a work dispatch brief without the evidence section', async () => {
+    const h = setup()
+    try {
+      await h.service.ensureDot()
+      const change = await h.service.createWorkChange({ title: 'Ev', cwd: '/repo/ev', goal: 'build it', requirements: [{ requirementRef: 'goal', text: 'build it', required: true }], at: 1 })
+      const started = await h.service.manageTask({ action: 'dispatch', task_id: change.id, access: 'read', instruction: 'run' })
+      const workRunId = /started (run-\d+)/.exec(started)![1]!
+      const sid = h.store.work.run(workRunId)!.sessionId!
+      const prompt = h.calls.find(call => call.startsWith(`prompt ${sid} `))
+      expect(prompt).toBeDefined()
+      expect(prompt).not.toContain('## Evidence so far')
+    } finally { await h.service.dispose() }
+  })
+})

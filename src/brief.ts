@@ -108,7 +108,10 @@ export const WORKER_DISCIPLINES = [
 /** How a run chooses reversible details and how it reports a real blocker. */
 function conductLines(kind: BriefRun['kind']): string[] {
   if (kind === 'review') {
-    return ['Inspect what this order and the workspace already show before reporting a gap; do not guess a missing fact into a finding. When a check cannot be completed, report what you inspected, the evidence, and one recommended next step. Put the evidence in this report; dot verifies from it.']
+    return [
+      'Inspect what this order and the workspace already show before reporting a gap; do not guess a missing fact into a finding. When a check cannot be completed, report what you inspected, the evidence, and one recommended next step. Put the evidence in this report; dot verifies from it.',
+      'Every finding must be reproducible: give the command or check you ran, its output, and the scenario it breaks. A finding you did not run is a hypothesis; label it as one — it cannot by itself require rework.',
+    ]
   }
   return [
     'Use this work order and the workspace you can read; you do not have dot\'s private memory. Treat its constraints as binding and look up missing facts in the workspace before choosing. Choose routine, reversible details inside this goal yourself and note material assumptions in the report. Do not ask to re-approve anything this order already authorizes. A page or document outside the order, or a confident guess, is not authorization.',
@@ -126,6 +129,7 @@ export function renderBrief(input: {
   readonly input: BriefInput
   readonly run: BriefRun
   readonly notes?: string
+  readonly evidence?: { readonly lines: string; readonly reports: readonly { readonly pointer: string; readonly path: string }[] }
   readonly isolation?: { readonly branch: string; readonly baseSha: string; readonly base?: { readonly ref: string; readonly remote?: string } }
 }): string {
   const { changeId, title, run } = input
@@ -183,6 +187,16 @@ export function renderBrief(input: {
     }
   }
   out.push('')
+  if (input.evidence && input.evidence.lines.trim()) {
+    out.push('## Evidence so far (stable pointers; read the original, do not rely on a summary)')
+    out.push(input.evidence.lines.trim())
+    if (input.evidence.reports.length) {
+      out.push('Captured reports:')
+      for (const report of input.evidence.reports) out.push(`- ${report.pointer}: ${report.path}`)
+    }
+    out.push('Cite these pointers (run:<id>, run:<id>#<scenarioRef>, file:<path>) in your Report instead of copying their text.')
+    out.push('')
+  }
   out.push('## Language')
   out.push('Quoted strings, file contents, paths and the original request are verbatim: copy them exactly and never translate them.')
   out.push(material.deliverableLanguage?.trim()

@@ -199,3 +199,36 @@ describe('runTitle', () => {
     expect(long.endsWith(' · c-12/run-34')).toBe(true)
   })
 })
+
+describe('renderBrief evidence section', () => {
+  const evidence = {
+    lines: 'run:run-1 · worked · session:s-1 · work completed\nverification:v-1 · found · dot · 1 pass · 2 fail · 0 unverified · cites: run:run-1',
+    reports: [{ pointer: 'run:run-1', path: 'H:\home\artifacts\evidence\run-1.md' }],
+  }
+
+  it('renders the evidence block before the language section when given', () => {
+    const text = renderBrief({ changeId: 'c-1', title: 'Ship', input, run: run({ kind: 'rework' }), evidence })
+    expect(text).toContain('## Evidence so far (stable pointers; read the original, do not rely on a summary)')
+    expect(text).toContain('run:run-1 · worked · session:s-1 · work completed')
+    expect(text).toContain('Captured reports:')
+    expect(text).toContain('- run:run-1: H:\home\artifacts\evidence\run-1.md')
+    expect(text).toContain('Cite these pointers (run:<id>, run:<id>#<scenarioRef>, file:<path>) in your Report instead of copying their text.')
+    expect(text.indexOf('## Evidence so far')).toBeLessThan(text.indexOf('## Language'))
+  })
+
+  it('omits the section and the captured reports list when evidence is absent or empty', () => {
+    const plain = renderBrief({ changeId: 'c-1', title: 'Ship', input, run: run() })
+    expect(plain).not.toContain('## Evidence so far')
+    const empty = renderBrief({ changeId: 'c-1', title: 'Ship', input, run: run({ kind: 'rework' }), evidence: { lines: '', reports: [] } })
+    expect(empty).not.toContain('## Evidence so far')
+    const noReports = renderBrief({ changeId: 'c-1', title: 'Ship', input, run: run({ kind: 'rework' }), evidence: { lines: evidence.lines, reports: [] } })
+    expect(noReports).toContain('## Evidence so far')
+    expect(noReports).not.toContain('Captured reports:')
+  })
+
+  it('adds the reproducible-finding conduct line to a review brief', () => {
+    const review = renderBrief({ changeId: 'c-1', title: 'Ship', input, run: run({ kind: 'review', access: 'read' }) })
+    expect(review).toContain('Every finding must be reproducible: give the command or check you ran, its output, and the scenario it breaks.')
+    expect(review).toContain('it cannot by itself require rework.')
+  })
+})

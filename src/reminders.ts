@@ -7,7 +7,8 @@
 import { randomUUID } from 'node:crypto'
 import { realTimer, type Timer } from './batcher.ts'
 import type { ScheduleRecord } from './contracts.ts'
-import { MAX_SCHEDULES, ScheduleInputError, describeTiming, formatReminders, nextOccurrence, onceDelivered, parseSchedule, type ScheduleInput } from './schedule.ts'
+import { MAX_SCHEDULES, ScheduleInputError, describeTiming, formatReminderDisplay, formatReminders, nextOccurrence, onceDelivered, parseSchedule, type ScheduleInput } from './schedule.ts'
+import type { NoticeEntry } from './chat-format.ts'
 import type { ScheduleTiming } from './contracts.ts'
 import type { DotStore } from './store.ts'
 
@@ -33,7 +34,7 @@ function sameTiming(a: ScheduleTiming, b: ScheduleTiming): boolean {
 interface ReminderClockOptions {
   readonly store: DotStore
   /** Hand one message to dot; a rejection keeps the reminders due. */
-  readonly deliver: (text: string) => Promise<void>
+  readonly deliver: (text: string, display: readonly NoticeEntry[]) => Promise<void>
   /**
    * Dispatch a recipe-bound reminder directly (no model turn). On success the
    * service holds a non-waking notice; on refusal the record joins the plain
@@ -145,7 +146,7 @@ export class ReminderClock {
       }
       const livePlain = plain.filter(record => store.schedule(record.id) !== undefined)
       if (livePlain.length > 0) {
-        await this.options.deliver(formatReminders(livePlain, now, { refusals, recipeName }))
+        await this.options.deliver(formatReminders(livePlain, now, { refusals, recipeName }), formatReminderDisplay(livePlain, now, { refusals, recipeName }))
         for (const record of livePlain) {
           // Removed while the delivery was underway: it stays removed.
           if (!store.schedule(record.id)) continue

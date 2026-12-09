@@ -3,7 +3,7 @@ import { JSDOM } from 'jsdom'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { BoardView, ChatItem } from './contracts.ts'
 import type { ChatApi } from './chat-panel.tsx'
-import { useBoard, useLocalEchoes, useRecipes } from './chat-hooks.ts'
+import { useBoard, useLocalEchoes, useProposalCount, useRecipes, SENT_PREVIEW_MAX } from './chat-hooks.ts'
 
 const dom = new JSDOM('<div id="root"></div>', { url: 'https://local.test' })
 vi.stubGlobal('window', dom.window)
@@ -136,6 +136,195 @@ describe('useBoard & useRecipes visibility-aware polling', () => {
     expect(board).toHaveBeenCalledTimes(3)
     expect(recipes).toHaveBeenCalledTimes(3)
 
+    await act(async () => root.unmount())
+  })
+})
+
+describe('useProposalCount', () => {
+  const makeApi = (impl?: () => Promise<readonly never[]>) => {
+    const proposals = vi.fn(impl ?? (async () => []))
+    return { proposals, api: { proposals } as unknown as ChatApi }
+  }
+  const renderCount = (api: ChatApi, enabled: boolean) => {
+    let count = -1
+    function Harness() {
+      const [value] = useProposalCount(api, enabled)
+      count = value
+      return null
+    }
+    const root = createRoot(document.getElementById('root')!)
+    root.render(<Harness />)
+    return { root, read: () => count }
+  }
+
+  it('polls every 5 seconds while visible and never overlaps a pending request', async () => {
+    vi.useFakeTimers()
+    const { proposals, api } = makeApi()
+    const { root } = renderCount(api, true)
+    await act(async () => { await Promise.resolve() })
+    expect(proposals).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    expect(proposals).toHaveBeenCalledTimes(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    expect(proposals).toHaveBeenCalledTimes(3)
+    await act(async () => root.unmount())
+  })
+
+  it('does not overlap when one request is still pending across 15 seconds', async () => {
+    vi.useFakeTimers()
+    let release!: (rows: readonly never[]) => void
+    const pending = new Promise<readonly never[]>(resolve => { release = resolve })
+    const proposals = vi.fn(() => pending)
+    const api = { proposals } as unknown as ChatApi
+    const { root } = renderCount(api, true)
+    await act(async () => { await Promise.resolve() })
+    expect(proposals).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    expect(proposals).toHaveBeenCalledTimes(1)
+    await act(async () => { release([]); await pending; await Promise.resolve() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    expect(proposals).toHaveBeenCalledTimes(2)
+    await act(async () => root.unmount())
+  })
+
+  it('pauses in a hidden tab and polls immediately on becoming visible', async () => {
+    vi.useFakeTimers()
+    const { proposals, api } = makeApi()
+    const { root } = renderCount(api, true)
+    await act(async () => { await Promise.resolve() })
+    expect(proposals).toHaveBeenCalledTimes(1)
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+    await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(proposals).toHaveBeenCalledTimes(1)
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
+    await act(async () => { await Promise.resolve() })
+    expect(proposals).toHaveBeenCalledTimes(2)
+    await act(async () => root.unmount())
+  })
+
+  it('never polls while disabled and stops after unmount', async () => {
+    vi.useFakeTimers()
+    const { proposals, api } = makeApi()
+    const { root } = renderCount(api, false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    expect(proposals).toHaveBeenCalledTimes(0)
+    await act(async () => root.unmount())
+
+    const second = makeApi()
+    const mounted = renderCount(second.api, true)
+    await act(async () => { await Promise.resolve() })
+    expect(second.proposals).toHaveBeenCalledTimes(1)
+    await act(async () => mounted.root.unmount())
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    expect(second.proposals).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('useLocalEchoes sent previews', () => {
+  const image = (data: string) => [{ mediaType: 'image/png' as const, data, name: 'image.png' }]
+  const imageItem = (key: string, text: string, at: number): ChatItem => ({
+    kind: 'user', key, text, at, images: [{ mediaType: 'image/png', name: 'image.png' }],
+  })
+
+  const setup = async (initial: readonly ChatItem[]) => {
+    let api!: ReturnType<typeof useLocalEchoes>
+    function Harness({ items }: { items: readonly ChatItem[] }) {
+      api = useLocalEchoes(items)
+      return null
+    }
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => { root.render(<Harness items={initial} />) })
+    const rerender = async (items: readonly ChatItem[]) => act(async () => { root.render(<Harness items={items} />); await Promise.resolve() })
+    return { api: () => api, root, rerender }
+  }
+
+  it('binds identical text+name sends to their own matched item keys with their own data', async () => {
+    const { api, root, rerender } = await setup([])
+    let echo1!: ReturnType<ReturnType<typeof useLocalEchoes>['pushEcho']>
+    let echo2!: ReturnType<ReturnType<typeof useLocalEchoes>['pushEcho']>
+    await act(async () => {
+      echo1 = api().pushEcho('look', image('AAAA'), [])
+      echo2 = api().pushEcho('look', image('BBBB'), [])
+      api().acceptEcho(echo1)
+      api().acceptEcho(echo2)
+    })
+    const item1 = imageItem('u-1', 'look', 10)
+    const item2 = imageItem('u-2', 'look', 20)
+    await rerender([item1, item2])
+    expect(api().sentPreviews.get('u-1')).toEqual(['data:image/png;base64,AAAA'])
+    expect(api().sentPreviews.get('u-2')).toEqual(['data:image/png;base64,BBBB'])
+    await act(async () => root.unmount())
+  })
+
+  it('preserves preview binding when two accepted echoes arrive in separate feed updates', async () => {
+    const { api, root, rerender } = await setup([])
+    let echo1!: ReturnType<ReturnType<typeof useLocalEchoes>['pushEcho']>
+    let echo2!: ReturnType<ReturnType<typeof useLocalEchoes>['pushEcho']>
+    await act(async () => {
+      echo1 = api().pushEcho('look', image('AAAA'), [])
+      echo2 = api().pushEcho('look', image('BBBB'), [])
+      api().acceptEcho(echo1)
+      api().acceptEcho(echo2)
+    })
+    const item1 = imageItem('u-1', 'look', 10)
+    const item2 = imageItem('u-2', 'look', 20)
+    // First snapshot claims echo1 and clones echo2 with the updated baselineKeys.
+    await rerender([item1])
+    expect(api().sentPreviews.get('u-1')).toEqual(['data:image/png;base64,AAAA'])
+    // Second snapshot must still recognize echo2 as accepted and bind its preview.
+    await rerender([item1, item2])
+    expect(api().sentPreviews.get('u-2')).toEqual(['data:image/png;base64,BBBB'])
+    await act(async () => root.unmount())
+  })
+
+  it('records nothing for a send that was never accepted', async () => {
+    const { api, root, rerender } = await setup([])
+    await act(async () => { api().pushEcho('look', image('AAAA'), []) })
+    await rerender([imageItem('u-1', 'look', 10)])
+    expect(api().sentPreviews.size).toBe(0)
+    await act(async () => root.unmount())
+  })
+
+  it('records whether accept or match happens first', async () => {
+    const first = await setup([])
+    let echoA!: ReturnType<ReturnType<typeof useLocalEchoes>['pushEcho']>
+    await act(async () => { echoA = first.api().pushEcho('one', image('AAAA'), []) })
+    await first.rerender([imageItem('u-a', 'one', 10)])
+    await act(async () => { first.api().acceptEcho(echoA) })
+    expect(first.api().sentPreviews.get('u-a')).toEqual(['data:image/png;base64,AAAA'])
+    await act(async () => first.root.unmount())
+
+    const second = await setup([])
+    let echoB!: ReturnType<ReturnType<typeof useLocalEchoes>['pushEcho']>
+    await act(async () => {
+      echoB = second.api().pushEcho('two', image('CCCC'), [])
+      second.api().acceptEcho(echoB)
+    })
+    expect(second.api().sentPreviews.size).toBe(0)
+    await second.rerender([imageItem('u-b', 'two', 10)])
+    expect(second.api().sentPreviews.get('u-b')).toEqual(['data:image/png;base64,CCCC'])
+    await act(async () => second.root.unmount())
+  })
+
+  it('evicts the oldest preview beyond the cap', async () => {
+    const { api, root, rerender } = await setup([])
+    const total = SENT_PREVIEW_MAX + 2
+    const echoes: ReturnType<ReturnType<typeof useLocalEchoes>['pushEcho']>[] = []
+    await act(async () => {
+      for (let index = 0; index < total; index += 1) {
+        const echo = api().pushEcho(`m${index}`, image(`D${index}`), [])
+        api().acceptEcho(echo)
+        echoes.push(echo)
+      }
+    })
+    const items = echoes.map((_, index) => imageItem(`u-${index}`, `m${index}`, index))
+    await rerender(items)
+    expect(api().sentPreviews.size).toBe(SENT_PREVIEW_MAX)
+    expect(api().sentPreviews.has('u-0')).toBe(false)
+    expect(api().sentPreviews.has('u-1')).toBe(false)
+    expect(api().sentPreviews.get(`u-${total - 1}`)).toEqual([`data:image/png;base64,D${total - 1}`])
     await act(async () => root.unmount())
   })
 })

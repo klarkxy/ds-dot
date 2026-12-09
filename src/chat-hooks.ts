@@ -9,12 +9,15 @@ import type { BoardView, ChatItem, ChatSnapshot, DotSettings, RecipeBoardRow } f
 import type { ChatImage } from './chat-images.ts'
 import type { ChatFileReceipt } from './chat-files.ts'
 import type { ChatApi } from './chat-panel.tsx'
+import { isHumanPendingProposal } from './board-groups.ts'
 
 const BOARD_POLL_MS = 5_000
 const BOARD_FALLBACK_POLL_MS = 30_000
 const RETRY_MS = 2_000
 /** A sent message waits this long to show up in the log before its local echo is dropped. */
 const ECHO_MS = 60_000
+/** Sent-image previews are capped so a long session does not accumulate every data URL. */
+export const SENT_PREVIEW_MAX = 24
 const STICK_PX = 96
 const UNDO_REMINDER_MS = 4_500
 
@@ -119,6 +122,48 @@ export function useBoard(api: ChatApi, feedBoardRev?: number): [BoardView | unde
   return [view, error, useCallback(() => setRound(value => value + 1), [])]
 }
 
+/** Proposal badge count: same settle-then-schedule rhythm as useBoard, paused in a hidden tab. */
+export function useProposalCount(api: ChatApi, enabled: boolean): readonly [number, (next: number) => void] {
+  const [count, setCount] = useState(0)
+  useEffect(() => {
+    if (!enabled) return
+    const lifetime = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let inFlight = false
+    const schedule = () => {
+      if (lifetime.signal.aborted || isPageHidden() || inFlight) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => { timer = undefined; run() }, BOARD_POLL_MS)
+    }
+    const run = () => {
+      if (lifetime.signal.aborted || inFlight) return
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      inFlight = true
+      api.proposals(lifetime.signal).then(rows => {
+        if (!lifetime.signal.aborted) setCount(rows.filter(isHumanPendingProposal).length)
+      }, () => {}).finally(() => {
+        inFlight = false
+        schedule()
+      })
+    }
+    const onVisibility = () => {
+      if (isPageHidden()) {
+        if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      } else {
+        run()
+      }
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+    run()
+    return () => {
+      lifetime.abort()
+      if (timer !== undefined) clearTimeout(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [api, enabled])
+  return [count, setCount]
+}
+
 export function useRecipes(api: ChatApi, feedBoardRev?: number): [readonly RecipeBoardRow[], string | undefined, () => void] {
   const [rows, setRows] = useState<readonly RecipeBoardRow[]>([])
   const [error, setError] = useState<string>()
@@ -205,6 +250,8 @@ export type DrawerAction = { readonly kind: 'close' } | { readonly kind: 'tab'; 
 
 /** A message shown in the log before the host feed confirms it was accepted. */
 interface LocalEcho {
+  /** Stable identity token preserved across baseline-key clones. */
+  readonly token: object
   readonly text: string
   readonly at: number
   readonly images: readonly ChatImage[]
@@ -220,16 +267,17 @@ function matchesEcho(item: ChatItem, echo: LocalEcho): boolean {
     && echo.files.every((file, index) => item.files?.[index]?.name === file.name && item.files?.[index]?.bytes === file.bytes)
 }
 
-function resolveEchoes(items: readonly ChatItem[], echoes: readonly LocalEcho[]): { readonly pending: LocalEcho[]; readonly claimed: ReadonlySet<string> } {
+function resolveEchoes(items: readonly ChatItem[], echoes: readonly LocalEcho[]): { readonly pending: LocalEcho[]; readonly claimed: ReadonlySet<string>; readonly matches: ReadonlyMap<LocalEcho, string> } {
   const claimed = new Set<string>()
-  if (echoes.length === 0) return { pending: [], claimed }
+  const matches = new Map<LocalEcho, string>()
+  if (echoes.length === 0) return { pending: [], claimed, matches }
   const pending: LocalEcho[] = []
   for (const echo of echoes) {
     const match = items.find(item => !echo.baselineKeys.has(item.key) && !claimed.has(item.key) && matchesEcho(item, echo))
-    if (match) claimed.add(match.key)
+    if (match) { claimed.add(match.key); matches.set(echo, match.key) }
     else pending.push(echo)
   }
-  return { pending, claimed }
+  return { pending, claimed, matches }
 }
 
 /**
@@ -241,8 +289,14 @@ export function useLocalEchoes(items: readonly ChatItem[]): {
   pendingEchoes: readonly LocalEcho[]
   pushEcho: (text: string, images: readonly ChatImage[], files: readonly ChatFileReceipt[]) => LocalEcho
   removeEcho: (echo: LocalEcho) => void
+  acceptEcho: (echo: LocalEcho) => void
+  sentPreviews: ReadonlyMap<string, readonly string[]>
 } {
   const [echoes, setEchoes] = useState<LocalEcho[]>([])
+  const [sentPreviews, setSentPreviews] = useState<ReadonlyMap<string, readonly string[]>>(() => new Map())
+  const matchedKeysRef = useRef(new WeakMap<object, string>())
+  const acceptedRef = useRef(new WeakSet<object>())
+  const recordedRef = useRef(new WeakSet<object>())
   const itemsRef = useRef(items)
   itemsRef.current = items
   const resolved = useMemo(() => resolveEchoes(items, echoes), [items, echoes])
@@ -259,19 +313,45 @@ export function useLocalEchoes(items: readonly ChatItem[]): {
         : left.map(echo => ({ ...echo, baselineKeys: new Set([...echo.baselineKeys, ...resolved.claimed]) })))
     }
   }, [echoes, resolved])
+  // A preview is recorded only once the echo is BOTH accepted (the host took the
+  // send) and matched to its log item, whichever happens second: a rejected send
+  // must not leave a thumbnail behind, and an unmatched echo has no row to bind to.
+  const maybeRecord = useCallback((echo: LocalEcho) => {
+    if (echo.images.length === 0 || recordedRef.current.has(echo.token)) return
+    const key = matchedKeysRef.current.get(echo.token)
+    if (!key || !acceptedRef.current.has(echo.token)) return
+    recordedRef.current.add(echo.token)
+    const urls = echo.images.map(img => `data:${img.mediaType};base64,${img.data}`)
+    setSentPreviews(prev => {
+      const next = new Map(prev)
+      next.set(key, urls)
+      while (next.size > SENT_PREVIEW_MAX) next.delete(next.keys().next().value!)
+      return next
+    })
+  }, [])
+  useEffect(() => {
+    for (const [echo, key] of resolved.matches) {
+      matchedKeysRef.current.set(echo.token, key)
+      maybeRecord(echo)
+    }
+  }, [resolved, maybeRecord])
+  const acceptEcho = useCallback((echo: LocalEcho) => {
+    acceptedRef.current.add(echo.token)
+    maybeRecord(echo)
+  }, [maybeRecord])
   const pushEcho = useCallback((text: string, images: readonly ChatImage[], files: readonly ChatFileReceipt[]) => {
     const baselineKeys = new Set<string>()
     for (const item of itemsRef.current) {
       if (item.kind === 'user') baselineKeys.add(item.key)
     }
-    const echo: LocalEcho = { text, at: Date.now(), images, files, baselineKeys }
+    const echo: LocalEcho = { token: {}, text, at: Date.now(), images, files, baselineKeys }
     setEchoes(list => [...list, echo])
     return echo
   }, [])
   const removeEcho = useCallback((echo: LocalEcho) => {
-    setEchoes(list => list.filter(item => item !== echo))
+    setEchoes(list => list.filter(item => item.token !== echo.token))
   }, [])
-  return { pendingEchoes, pushEcho, removeEcho }
+  return { pendingEchoes, pushEcho, removeEcho, acceptEcho, sentPreviews }
 }
 
 /**

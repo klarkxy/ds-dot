@@ -1163,6 +1163,46 @@ describe('Composer images', () => {
     await act(async () => root.unmount())
   })
 
+  it('binds each sent image preview to its own log row when text and file name repeat', async () => {
+    const PNG_B = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    let items: readonly ChatItem[] = []
+    const snap = (rev: number): ChatSnapshot => ({ sessionId: 'dot-1', running: false, streaming: '', rev, itemsRev: rev, items })
+    const api = makeApi(snap(1))
+    const waiters: Array<(next: ChatSnapshot | undefined) => void> = []
+    api.chat = async () => snap(1)
+    api.wait = () => new Promise(resolve => { waiters.push(resolve) })
+    api.say = vi.fn(async () => {})
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => { root.render(<ChatPanel locale="en" api={api} onOpenSession={() => {}} />) })
+
+    const input = document.querySelector<HTMLTextAreaElement>('textarea.dsh-dot-input')!
+    const send = async (b64: string) => {
+      await pick(new File([Uint8Array.from(Buffer.from(b64, 'base64'))], 'image.png', { type: 'image/png' }))
+      await act(async () => { Simulate.change(input, { target: { value: 'look' } } as never) })
+      await act(async () => { document.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click() })
+      await act(async () => { await Promise.resolve() })
+    }
+    await send(PNG_B64)
+    await send(PNG_B)
+    expect(api.say).toHaveBeenCalledTimes(2)
+
+    items = [1, 2].map(index => ({
+      kind: 'user' as const, key: `u-${index}`, text: 'look', at: index,
+      images: [{ mediaType: 'image/png', name: 'image.png' }],
+    }))
+    await act(async () => {
+      for (const waiter of waiters.splice(0)) waiter(snap(2))
+      await Promise.resolve(); await Promise.resolve()
+    })
+    const thumbs = [...document.querySelectorAll<HTMLImageElement>('.dsh-dot-user img.dsh-dot-image-thumb-img')]
+    expect(thumbs.length).toBe(2)
+    const srcs = thumbs.map(img => img.getAttribute('src'))
+    expect(srcs[0]).toBe(`data:image/png;base64,${PNG_B64}`)
+    expect(srcs[1]).toBe(`data:image/png;base64,${PNG_B}`)
+    expect(srcs[0]).not.toBe(srcs[1])
+    await act(async () => root.unmount())
+  })
+
   it('does not re-upload files after a non-expiry send rejection', async () => {
     const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
     const api = makeApi(snapshot)

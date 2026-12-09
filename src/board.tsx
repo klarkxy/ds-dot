@@ -53,7 +53,7 @@ function GroupTitle({ title, count }: { title: string; count?: number }) {
 
 /**
  * Board: requests waiting on the human, watched sessions and Dorothy's reminders.
- * Pure render over a board snapshot; the work changes are drawn above by WorkBoardPanel.
+ * Pure render over a board snapshot; embeds WorkBoardPanel when the work prop is given.
  */
 export function Board({ locale, view, error, filter = 'all', work, onOpen, onRetry, onRemoveSchedule, onUnwatch }: BoardProps) {
   if (view === undefined) {
@@ -70,16 +70,15 @@ export function Board({ locale, view, error, filter = 'all', work, onOpen, onRet
   }
   const groups = groupBoard(view)
   const shows = (section: BoardFilter) => filter === 'all' || filter === section
-  const counts = boardCounts(view)
   const workItems = view.work ?? []
   const workGroups = groupWork(workItems, view.pending)
   const runningWatched = groups.watched.filter(task => task.status === 'running').length
   // One hint for the whole tab: empty means no work rows visible under this
   // filter and nothing in the requests / watched / reminders sections either.
   const empty = filter === 'all'
-    ? workItems.length === 0 && groups.requests.length === 0 && groups.liveCount === 0 && groups.watchedArchived === 0 && view.schedules.length === 0
+    ? (!work || workItems.length === 0) && groups.requests.length === 0 && groups.liveCount === 0 && groups.watchedArchived === 0 && view.schedules.length === 0
     : filter === 'waiting'
-      ? (work ? workGroups.needsHuman.length === 0 : true) && counts.waiting === 0
+      ? (work ? workGroups.needsHuman.length === 0 : true) && groups.requests.length === 0
       : filter === 'active'
         ? (work ? workGroups.active.length === 0 : true) && runningWatched === 0
         : groups.liveCount === 0 && groups.watchedArchived === 0 && view.schedules.length === 0
@@ -146,6 +145,7 @@ export function Board({ locale, view, error, filter = 'all', work, onOpen, onRet
 // Selectors spell the root out (.dsh-dot-board = BOARD_ROOT) so the repository scope check can read them.
 export const boardCss = `
 .dsh-dot-board { padding: 4px 2px 16px; overflow-y: auto; height: 100%; }
+.dsh-dot-board .dsh-dot-board { padding: 0; height: auto; overflow: visible; }
 .dsh-dot-board > .dsh-ui-stack { gap: 18px; }
 .dsh-dot-board section.dsh-ui-stack { gap: 8px; }
 /* Status hierarchy: group titles read as quiet headings, not as content rows. */

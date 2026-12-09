@@ -10779,3 +10779,122 @@ describe('turn-end summary pointers and idle notice recheck', () => {
     await h.service.dispose()
   })
 })
+
+describe('background rollover lane and immutable turn origin', () => {
+  const githubPollEvent = () => ({
+    source: 'github', sourceId: 'primary-github', deliveryId: 'gh-poll:ev-1',
+    type: 'issues.opened', subject: 'acme/widgets#10', title: 'Bug report',
+    actor: 'octocat', summary: 'broken', receivedAt: 1000, originSource: 'github-poll' as const,
+  })
+
+  function gateSummarize(h: ReturnType<typeof setup>) {
+    let entered = false
+    let release: () => void = () => {}
+    const gate = new Promise<void>(done => { release = done })
+    h.host.summarize = async () => { entered = true; await gate; return 'GATED NOTE' }
+    return { release, entered: () => entered }
+  }
+
+  // A transcript past the verbatim budget, so the handoff needs the summarize pass.
+  const longEvents = (): RawEvent[] => [human('work on this: ' + 'x'.repeat(70_000), 10), reply('on it', 20)]
+
+  it('keeps the serial lane free while a background rollover writes its summary', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    h.events.set(dot, longEvents())
+    h.setContext(OVER_THE_LINE)
+    const summarize = gateSummarize(h)
+    const idle = h.service.onDotIdle(dot)
+    await vi.waitFor(() => expect(summarize.entered()).toBe(true))
+    // The slow note is written outside the lane: a lane operation resolves while it is still pending.
+    await h.service.settingsChanged()
+    expect(h.store.dotSessionId).toBe(dot)
+    summarize.release()
+    await idle
+    expect(h.store.dotSessionId).not.toBe(dot)
+    expect(h.store.segment?.reason).toBe('context-full')
+    await h.service.dispose()
+  })
+
+  it('abandons the commit when the log advances while the summary is being written', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    h.events.set(dot, longEvents())
+    h.setContext(OVER_THE_LINE)
+    const summarize = gateSummarize(h)
+    const idle = h.service.onDotIdle(dot)
+    await vi.waitFor(() => expect(summarize.entered()).toBe(true))
+    h.events.get(dot)!.push(reply('late activity', 30))
+    summarize.release()
+    await idle
+    expect(h.store.dotSessionId).toBe(dot)
+    expect(h.calls.filter(call => call.startsWith('create-dot'))).toHaveLength(1)
+    await h.service.dispose()
+  })
+
+  it('does not commit a rollover when a factory reset lands while the summary is being written', async () => {
+    const logs: string[] = []
+    const h = setup(undefined, undefined, join(tmpdir(), 'dsh-dot-spec-reset-rollover'), { log: line => { logs.push(line) } })
+    const dot = await h.service.ensureDot()
+    h.events.set(dot, longEvents())
+    h.setContext(OVER_THE_LINE)
+    const summarize = gateSummarize(h)
+    const idle = h.service.onDotIdle(dot)
+    await vi.waitFor(() => expect(summarize.entered()).toBe(true))
+    const reset = h.service.confirmFactoryReset(h.service.previewFactoryReset().token)
+    await new Promise(done => setTimeout(done, 20))
+    summarize.release()
+    await Promise.allSettled([idle, reset])
+    expect(logs.some(line => line.includes(`rollover of ${dot} deferred`))).toBe(true)
+    // The only session move is the reset's own fresh conversation, never a context-full rollover.
+    expect(h.store.segment?.reason).toBeUndefined()
+    expect(h.store.pastSegments).toEqual([])
+    await h.service.dispose()
+  })
+
+  it('keeps the inbox turn origin when a late idle fires while the turn is still running', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    await h.service.submitInbox(githubPollEvent())
+    await h.service.flushNotices()
+    // The delivered turn is still in flight: a late idle for it must not wipe its provenance.
+    h.running.add(dot)
+    await h.service.onDotIdle(dot)
+    await h.service.manageTask({ action: 'dispatch', dir: '/proj', title: 'Poll task', message: 'investigate', access: 'read' })
+    expect(h.store.work.listRuns()[0]!.origin).toEqual({ strength: 'explicit', source: 'github-poll', sender: 'octocat' })
+
+    // Once no turn is in flight the idle clears it and dispatches default to the user again.
+    h.running.delete(dot)
+    await h.service.onDotIdle(dot)
+    await h.service.manageTask({ action: 'dispatch', dir: '/proj', title: 'After idle', message: 'normal', access: 'read' })
+    expect(h.store.work.listRuns()[1]!.origin).toEqual({ strength: 'explicit', source: 'user' })
+    await h.service.dispose()
+  })
+
+  it('marks a reminder turn carrying a github inbox notice with the github origin', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    // A quiet row never wakes on its own; it rides the reminder's carried notices instead.
+    await h.service.submitInbox({ ...githubPollEvent(), quiet: true })
+    await h.service.scheduleAdd({ title: 'Pulse', prompt: 'Look at the board.', afterMinutes: 10 })
+    h.service.startReminders()
+    h.advance(10 * 60_000)
+    h.fire()
+    await vi.waitFor(() => expect(h.relayed).toHaveLength(1))
+    expect(h.relayed[0]!.text).toContain('Bug report')
+    await h.service.manageTask({ action: 'dispatch', dir: '/proj', title: 'Reminder task', message: 'investigate', access: 'read' })
+    expect(h.store.work.listRuns()[0]!.origin).toEqual({ strength: 'explicit', source: 'github-poll', sender: 'octocat' })
+    await h.service.dispose()
+  })
+
+  it('keeps the user origin for a human say even right after a github inbox turn', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await h.service.submitInbox(githubPollEvent())
+    await h.service.flushNotices()
+    await h.service.say('hi')
+    await h.service.manageTask({ action: 'dispatch', dir: '/proj', title: 'Human task', message: 'go', access: 'read' })
+    expect(h.store.work.listRuns()[0]!.origin).toEqual({ strength: 'explicit', source: 'user' })
+    await h.service.dispose()
+  })
+})

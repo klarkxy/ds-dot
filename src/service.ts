@@ -296,7 +296,8 @@ export class DotService {
    */
   private readonly startupSelfUpgrade: SelfUpgradeMarker | undefined
   readonly lifecycle: RunLifecycleTracker
-  private activeTurnOrigin: RunOrigin | undefined
+  /** Provenance of the turn dot is in, frozen at delivery time and never mutated in place. */
+  private turnOrigin: Readonly<{ sessionId: string; origin: RunOrigin | undefined }> | undefined
   private readonly emittedClosures = new Set<string>()
   /** Snapshots saved but not yet referenced by a committed run or verification; snapshot GC keeps them. */
   private readonly pendingArtifacts = new Set<string>()
@@ -904,9 +905,9 @@ export class DotService {
     const fileIds = checkChatFileIds(files)
     if (!body && pictures.length === 0 && fileIds.length === 0) throw new DotError('dot/invalid', 'message must be non-empty')
     await this.serial(async () => {
-      this.activeTurnOrigin = undefined
       const documents = this.resolveFileReceipts(fileIds)
       const dot = await this.ready()
+      this.turnOrigin = Object.freeze({ sessionId: dot, origin: undefined })
       // The human already wakes dot, so carried updates join the same message
       // instead of becoming a separate model turn of their own.
       const notices = this.liveNotices(this.batcher.take())
@@ -1465,12 +1466,13 @@ export class DotService {
    */
   onDotIdle(sessionId: string): Promise<void> {
     if (this.closing || !this.isDot(sessionId)) return Promise.resolve()
-    this.activeTurnOrigin = undefined
     this.idleSince ??= this.now()
     this.batcher.wake()
     this.armIdleCheck()
-    return this.serial(async () => {
-      if (!this.isDot(sessionId) || !this.store.segment || this.host.isRunning(sessionId)) return
+    const decided = this.serial(async (): Promise<{ readonly reason: RolloverReason; readonly events: readonly RawEvent[] } | undefined> => {
+      if (!this.isDot(sessionId) || !this.store.segment || this.host.isRunning(sessionId)) return undefined
+      // No turn is in flight here, so no tool call can still read the provenance of the one that just ended.
+      if (this.turnOrigin?.sessionId === sessionId) this.turnOrigin = undefined
       const events = await this.host.readEvents(sessionId)
       await this.settleNoticeReads(sessionId, events)
       this.recheckUnreadNotices(sessionId)
@@ -1488,11 +1490,14 @@ export class DotService {
           this.options.log?.(`dsh-dot: rollover skipped for ${sessionId}: the fixed prompt (${fixed} tokens) is at least half of the rollover line (${view.rolloverAt}); trim [agreements] or pinned cognition`)
         }
         this.armKeepalive(sessionId, this.repliedInEvents(events).replied)
-        return
+        return undefined
       }
       this.cancelKeepalive()
-      await this.rollover(sessionId, reason, events)
-      this.requestedSegment = undefined
+      return { reason, events }
+    })
+    return decided.then(decision => {
+      if (!decision) return
+      return this.rolloverOffLane(sessionId, decision.reason, decision.events).then(() => undefined)
     }).catch(error => { this.options.log?.(`dsh-dot: segment check failed: ${messageOf(error)}`) })
   }
 
@@ -1749,7 +1754,7 @@ export class DotService {
         this.options.log?.(`dsh-dot: factory core settings acknowledgement was not persisted: ${messageOf(error)}`)
       }
       this.emittedClosures.clear()
-      this.activeTurnOrigin = undefined
+      this.turnOrigin = undefined
       await this.githubPollCursorStore.clear()
       this.releaseChildSeals()
       this.reminders.refresh()
@@ -2077,17 +2082,17 @@ export class DotService {
 
   private keepaliveTick(armed: NonNullable<DotService['keepalive']>): void {
     if (this.keepalive !== armed) return
-    void this.serial(async () => {
-      if (this.keepalive !== armed) return
+    void this.serial(async (): Promise<boolean> => {
+      if (this.keepalive !== armed) return false
       const sessionHolds = this.store.dotSessionId === armed.sessionId && this.store.segment?.sessionId === armed.sessionId
         && !this.host.isRunning(armed.sessionId)
-      if (!sessionHolds) { this.cancelKeepalive(); return }
+      if (!sessionHolds) { this.cancelKeepalive(); return false }
       const liveWork = this.hasLiveRunningTask()
-      if (!liveWork && armed.pings < KEEPALIVE_MAX_PINGS) { this.cancelKeepalive(); return }
+      if (!liveWork && armed.pings < KEEPALIVE_MAX_PINGS) { this.cancelKeepalive(); return false }
       const model = this.host.sessionModel?.(armed.sessionId)
       const intervalMs = model ? keepaliveIntervalMs(cacheTtlMinutes(this.store.settings, model.provider, model.model)) : undefined
       // A TTL turned off mid-stretch pauses the pings; the record survives.
-      if (intervalMs === undefined) return
+      if (intervalMs === undefined) return false
       if (armed.pings >= KEEPALIVE_MAX_PINGS) {
         // Active work outlives one cache stretch without paying a rollover or
         // another ping. Keep one quiet check armed so settling work can still
@@ -2095,18 +2100,14 @@ export class DotService {
         if (liveWork) {
           armed.lastAt = this.now()
           this.scheduleKeepalive(armed)
-          return
+          return false
         }
         this.cancelKeepalive()
         const view = await this.host.dotContext(armed.sessionId)
         // The cache is still warm: the handoff note rides it into the new segment.
-        if (this.store.segment?.sessionId === armed.sessionId && !this.host.isRunning(armed.sessionId) && (view.usedTokens ?? 0) >= IDLE_MIN_TOKENS) {
-          const next = await this.rollover(armed.sessionId, 'idle-expired')
-          if (next !== armed.sessionId) {
-            this.emit({ event: DOT_TRACE.keepaliveRollover, message: 'The warm idle segment was left for a fresh one.', sessionId: armed.sessionId })
-          }
-        }
-        return
+        // The rollover itself runs off-lane once this callback resolves.
+        if (this.store.segment?.sessionId === armed.sessionId && !this.host.isRunning(armed.sessionId) && (view.usedTokens ?? 0) >= IDLE_MIN_TOKENS) return true
+        return false
       }
       let usage: DotContextUsage | undefined
       await this.host.ping(armed.sessionId, seen => { usage = addUsage(usage, seen) })
@@ -2116,6 +2117,13 @@ export class DotService {
       armed.pings += 1
       this.emit({ event: DOT_TRACE.keepalivePing, message: 'Kept the prompt cache warm.', sessionId: armed.sessionId, data: { pings: armed.pings } })
       this.scheduleKeepalive(armed)
+      return false
+    }).then(async rolloverDue => {
+      if (!rolloverDue) return
+      const next = await this.rolloverOffLane(armed.sessionId, 'idle-expired')
+      if (next !== armed.sessionId) {
+        this.emit({ event: DOT_TRACE.keepaliveRollover, message: 'The warm idle segment was left for a fresh one.', sessionId: armed.sessionId })
+      }
     }).catch(error => {
       this.options.log?.(`dsh-dot: cache keepalive failed: ${messageOf(error)}`)
       this.emit({ event: DOT_TRACE.keepaliveFailed, level: 'warn', message: 'A cache keepalive ping failed.', sessionId: armed.sessionId })
@@ -2410,7 +2418,7 @@ export class DotService {
       return JSON.stringify({ presets, default: presets.length ? this.taskPreset(catalog).id : undefined })
     })
     const awaitsHost = ['create', 'finish', 'cancel', 'supplement', 'dispatch', 'check', 'closeout', 'reject', 'merge'].includes(action)
-    const origin = this.activeTurnOrigin ?? DEFAULT_RUN_ORIGIN
+    const origin = this.currentTurnOrigin()
     const work = awaitsHost
       ? this.manageWorkAction(args, { origin })
       : this.serial(() => this.manageWorkAction(args, { origin }))
@@ -4308,8 +4316,11 @@ export class DotService {
       const display = formatNoticeDisplay(notices)
       const batch = notices.length ? this.makeNoticeBatch(dot, 'remind', notices) : undefined
       if (batch) this.noticeReads.register(batch)
+      const previousOrigin = this.turnOrigin
+      this.turnOrigin = Object.freeze({ sessionId: dot, origin: this.inboxTurnOrigin(notices) })
       try { await this.host.relay(dot, dot, message, undefined, undefined, { ...reminder, entries: [...reminder.entries, ...display.entries] }, batch ? { id: batch.id, refs: batch.refs } : undefined) } catch (error) {
         if (batch) this.noticeReads.delete(batch.id)
+        this.turnOrigin = previousOrigin
         this.batcher.requeueCarried(this.liveNotices(notices))
         throw error
       }
@@ -4329,8 +4340,8 @@ export class DotService {
       const live = this.liveNotices(initial)
       if (live.length === 0) return
       if (this.host.isRunning(dot)) throw new Error('dot is running')
-      const turnOrigin = this.inboxTurnOrigin(live)
-      this.activeTurnOrigin = turnOrigin
+      const previousOrigin = this.turnOrigin
+      this.turnOrigin = Object.freeze({ sessionId: dot, origin: this.inboxTurnOrigin(live) })
       const settingsUpdate = this.settingsUpdateForDelivery(dot)
       const message = [settingsUpdate?.block ?? '', this.formatQueuedNotices(live)].filter(Boolean).join('\n\n')
       const batch = this.makeNoticeBatch(dot, 'relay', live)
@@ -4339,7 +4350,7 @@ export class DotService {
         await this.host.relay(dot, live[0]!.sessionId, message, undefined, undefined, formatNoticeDisplay(live), batch ? { id: batch.id, refs: batch.refs } : undefined)
       } catch (error) {
         if (batch) this.noticeReads.delete(batch.id)
-        this.activeTurnOrigin = undefined
+        this.turnOrigin = previousOrigin
         throw error
       }
       if (settingsUpdate) await this.acknowledgeSettingsUpdate(settingsUpdate)
@@ -4347,6 +4358,12 @@ export class DotService {
       this.recoverInbox()
       this.emit({ event: DOT_TRACE.noticeDelivered, message: `Delivered ${live.length} notice(s).`, sessionId: dot, data: { count: live.length, kinds: live.map(item => item.kind).join(',') } })
     })
+  }
+
+  /** The provenance tool calls inherit: only while the turn it belongs to is still dot's live session. */
+  private currentTurnOrigin(): RunOrigin {
+    const current = this.turnOrigin
+    return (current !== undefined && current.sessionId === this.store.dotSessionId ? current.origin : undefined) ?? DEFAULT_RUN_ORIGIN
   }
 
   private inboxTurnOrigin(items: readonly Notice[]): RunOrigin | undefined {
@@ -6824,23 +6841,47 @@ export class DotService {
     })()
   }
 
-  /**
-   * Move dot's conversation into a fresh session that opens with a handoff.
-   * @returns the session dot is in afterwards: the old one when the move could not be made.
-   */
-  private async rollover(from: string, reason: RolloverReason, knownEvents?: readonly RawEvent[]): Promise<string> {
+  /** Sequence watermark of a session log: the last event's seq, or the row count when seqs are missing. */
+  private seqMarkOf(events: readonly RawEvent[]): number {
+    const last = events.at(-1)
+    return typeof last?.seq === 'number' ? last.seq : events.length
+  }
+
+  /** Read-only half of a rollover: the log, the context view, and the slow handoff summary. Nothing mutates here. */
+  private async prepareRollover(from: string, reason: RolloverReason, knownEvents?: readonly RawEvent[]): Promise<{
+    readonly events: Awaited<ReturnType<DotHost['readEvents']>>
+    readonly seqMark: number
+    readonly fromContext: DotContextView | undefined
+    readonly handoff: Handoff | undefined
+    readonly summaryUsage: DotContextUsage | undefined
+    readonly requestedFocus: string | undefined
+  }> {
     const requestedFocus = reason === 'dot-requested' ? this.requestedSegment?.focus : undefined
     const live = reason !== 'lost'
     let events: Awaited<ReturnType<DotHost['readEvents']>> = knownEvents ? [...knownEvents] : []
     if (!knownEvents) try { events = await this.host.readEvents(from) } catch (error) {
       this.options.log?.(`dsh-dot: reading the log of ${from} failed: ${messageOf(error)}`)
     }
-    await this.settleNoticeReads(from, events)
     const fromContext = live ? await this.host.dotContext(from).catch(() => undefined) : undefined
     let summaryUsage: DotContextUsage | undefined
     const handoff = await this.handoffFrom(from, live, events, fromContext?.contextWindow, usage => {
       summaryUsage = addUsage(summaryUsage, usage)
     })
+    return { events, seqMark: this.seqMarkOf(events), fromContext, handoff, summaryUsage, requestedFocus }
+  }
+
+  /** Mutating half of a rollover: short enough to hold the serial lane. */
+  private async commitRollover(from: string, reason: RolloverReason, prepared: {
+    readonly events: Awaited<ReturnType<DotHost['readEvents']>>
+    readonly seqMark: number
+    readonly fromContext: DotContextView | undefined
+    readonly handoff: Handoff | undefined
+    readonly summaryUsage: DotContextUsage | undefined
+    readonly requestedFocus: string | undefined
+  }): Promise<string> {
+    const { events, fromContext, handoff, summaryUsage, requestedFocus } = prepared
+    const live = reason !== 'lost'
+    await this.settleNoticeReads(from, events)
     // A turn that started while the note was being written keeps the segment; the next check moves it.
     if (live && this.host.isRunning(from)) return from
     this.requeuePendingNoticeReads(from)
@@ -6878,6 +6919,43 @@ export class DotService {
     await this.host.releaseDot(from).catch(error => { this.options.log?.(`dsh-dot: could not release ${from}: ${messageOf(error)}`) })
     this.options.log?.(`dsh-dot: dot continues in ${sessionId} (${reason}${handoff ? `, ${handoff.tier} handoff` : ''}); before it was ${from}`)
     return sessionId
+  }
+
+  /**
+   * Move dot's conversation into a fresh session that opens with a handoff.
+   * In-lane prepare + commit for callers that need the new session id synchronously.
+   * @returns the session dot is in afterwards: the old one when the move could not be made.
+   */
+  private async rollover(from: string, reason: RolloverReason, knownEvents?: readonly RawEvent[]): Promise<string> {
+    const prepared = await this.prepareRollover(from, reason, knownEvents)
+    return this.commitRollover(from, reason, prepared)
+  }
+
+  /**
+   * Background rollover: the slow handoff summary is written outside the serial
+   * lane, and only the short commit enters it. The commit re-validates the world
+   * and the log watermark; a turn or a reset that intervened while the note was
+   * being written abandons the move and the next idle check decides again.
+   */
+  private rolloverOffLane(from: string, reason: RolloverReason, events?: readonly RawEvent[]): Promise<string> {
+    return this.track(async () => {
+      const generation = this.resetGeneration
+      const request = this.requestedSegment
+      const prepared = await this.prepareRollover(from, reason, events)
+      return this.serial(async () => {
+        const abandon = (why: string): string => {
+          this.options.log?.(`dsh-dot: rollover of ${from} deferred: ${why}`)
+          return from
+        }
+        if (this.closing || this.resetting || this.resetGeneration !== generation) return abandon('the service was reset or closed while the handoff note was being written')
+        if (!this.isDot(from) || this.store.segment?.sessionId !== from || this.host.isRunning(from)) return abandon('the segment moved on while the handoff note was being written')
+        const fresh = await this.host.readEvents(from).catch(() => undefined)
+        if (!fresh || this.seqMarkOf(fresh) !== prepared.seqMark) return abandon('the log advanced while the handoff note was being written')
+        const next = await this.commitRollover(from, reason, { ...prepared, events: [...fresh] })
+        if (next !== from && this.requestedSegment === request) this.requestedSegment = undefined
+        return next
+      })
+    })
   }
 
   /** What the ended segment hands on: its own conversation joined with what it had been handed itself. */

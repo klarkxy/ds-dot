@@ -171,6 +171,10 @@ export class NoticeReadLedger {
     return [...this.batches.values()].some(batch => batch.refs.some(ref => ref.kind === 'inbox' && ref.id === id))
   }
 
+  carriesDecision(key: string): boolean {
+    return [...this.batches.values()].some(batch => batch.refs.some(ref => ref.kind === 'decision' && ref.key === key))
+  }
+
   /** Count one unread turn for this notice lineage; the first unread retry is immediate. */
   fail(notice: Notice): number {
     const key = noticeIdentity(notice)

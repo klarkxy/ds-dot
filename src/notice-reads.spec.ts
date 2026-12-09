@@ -179,6 +179,16 @@ describe('NoticeReadLedger', () => {
     expect(ledger.carriesInbox('inbox-1')).toBe(false)
   })
 
+  it('tracks in-flight decision refs by key', () => {
+    const ledger = new NoticeReadLedger()
+    const key = 'c-1\u0000v-1\u0000subject-1\u00001000'
+    ledger.register({ id: 'batch-1', dotSessionId: 'dot', kind: 'relay', refs: [{ kind: 'decision', key }], notices: [], at: 1 })
+    expect(ledger.carriesDecision(key)).toBe(true)
+    expect(ledger.carriesDecision('c-2\u0000v-1\u0000subject-1\u00001000')).toBe(false)
+    ledger.delete('batch-1')
+    expect(ledger.carriesDecision(key)).toBe(false)
+  })
+
   it('clears batches and retry attempts together', () => {
     const ledger = new NoticeReadLedger()
     const notice = { sessionId: 'dot', kind: 'inbox' as const, wakeKey: 'inbox-1', text: 'inbox', at: 1 }

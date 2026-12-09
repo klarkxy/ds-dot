@@ -270,8 +270,6 @@ export class DotService {
   private readonly openCapabilityAsks = new Map<string, { readonly chain: readonly string[]; readonly withdraw: () => void }>()
   /** Uploaded files not yet consumed by a sent chat message; insertion order is age order. */
   private readonly fileReceipts = new Map<string, { readonly ref: ChatFileRef; readonly at: number }>()
-  /** Decision wakes already queued in this process. The durable mark is notifiedAt. */
-  private readonly decisionWakes = new Set<string>()
   /** Truncated approvals dot read in full; allowing one without a read is refused. */
   private readonly readApprovals = new Set<string>()
   private readonly childRefreshers = new Set<() => void>()
@@ -1475,6 +1473,7 @@ export class DotService {
       if (!this.isDot(sessionId) || !this.store.segment || this.host.isRunning(sessionId)) return
       const events = await this.host.readEvents(sessionId)
       await this.settleNoticeReads(sessionId, events)
+      this.recheckUnreadNotices(sessionId)
       const latest = transcriptRows(events).filter(row => row.role === 'dot').at(-1)
       if (latest) await this.store.noteConversation(latest.at, true)
       const requested = this.requestedSegment
@@ -3851,9 +3850,19 @@ export class DotService {
     const change = ownedNow ? this.store.work.change(ownedNow.changeId) : undefined
     const older = ownedNow && change && (ownedNow.inputRef !== change.currentInputRef || ownedNow.inputRevision !== change.currentRevision)
     const text = ownedNow
-      ? `${ownedNow.changeId} ${ownedNow.id} input ${ownedNow.inputRef}@${ownedNow.inputRevision}${older ? ' (older input; it does not advance the current one)' : ''}: ${clip(reply ?? '(no text)', 400)}${timeoutSummary}`
-      : `"${task.title}" finished a turn: ${clip(reply ?? '(no text)', 400)}`
+      ? `${ownedNow.changeId} ${ownedNow.id} input ${ownedNow.inputRef}@${ownedNow.inputRevision}${older ? ' (older input; it does not advance the current one)' : ''}: ${this.summaryClip(reply ?? '(no text)', sessionId)}${timeoutSummary}`
+      : `"${task.title}" finished a turn: ${this.summaryClip(reply ?? '(no text)', sessionId)}`
     this.notify({ sessionId, kind: 'turn-end', text, at: this.now() })
+  }
+
+  /**
+   * A clipped worker report or error is a summary, not a full read: when the
+   * text outgrew the clip, point dot at the full report before she acts on it.
+   */
+  private summaryClip(text: string, sessionId: string): string {
+    const clipped = clip(text, 400)
+    if (text.replace(/\s+/g, ' ').trim().length <= 400) return clipped
+    return `${clipped} [summary only; read the full report with ${TOOL.read} session_id=${sessionId} before acting on it]`
   }
 
   onError(sessionId: string, error: unknown): void {
@@ -3862,7 +3871,7 @@ export class DotService {
     const message = messageOf(error)
     void this.store.apply({ type: 'error', sessionId, at: this.now(), message }, this.pending.list())
     const owned = this.store.work.sessionRun(sessionId)
-    const text = owned ? `${owned.changeId} ${owned.id} input ${owned.inputRef}@${owned.inputRevision}: ${clip(message, 400)}` : clip(message, 400)
+    const text = owned ? `${owned.changeId} ${owned.id} input ${owned.inputRef}@${owned.inputRevision}: ${this.summaryClip(message, sessionId)}` : this.summaryClip(message, sessionId)
     this.notify({ sessionId, kind: 'error', text, at: this.now() })
   }
 
@@ -6240,6 +6249,19 @@ export class DotService {
     return sessionId
   }
 
+  /**
+   * Durable work that arrived or was left unqueued while dot was finishing her
+   * turn re-queues at idle; recoverInbox and queueDecisionWake dedupe against
+   * both the in-flight read ledger and the live batcher, so repeat idles stack
+   * no duplicates. The wake flushes whatever the recheck queued.
+   */
+  private recheckUnreadNotices(sessionId: string): void {
+    if (this.closing || this.resetting || !this.isDot(sessionId)) return
+    this.recoverDecisionWakes()
+    this.recoverInbox()
+    this.batcher.wake()
+  }
+
   private recoverDecisionWakes(): void {
     if (!this.store.dotSessionId) return
     for (const change of this.store.work.listChanges()) this.queueDecisionWake(change)
@@ -6254,8 +6276,7 @@ export class DotService {
     const dot = this.store.dotSessionId
     if (!dot) return
     const key = `${change.id}\0${decision.verificationId}\0${decision.subjectKey}\0${decision.at}`
-    if (this.decisionWakes.has(key)) return
-    this.decisionWakes.add(key)
+    if (this.noticeReads.carriesDecision(key) || this.batcher.some(notice => notice.wakeKey === key)) return
     const reviewRunId = this.store.work.verification(decision.verificationId)?.reviewRunId
     const next = decision.result === 'accept'
       ? `call action=closeout with task_id=${change.id}, expected_input_ref=${oversight.inputRef} and expected_input_revision=${oversight.inputRevision}`

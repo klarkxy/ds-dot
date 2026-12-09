@@ -10637,3 +10637,145 @@ describe('crash-safe prune recovery at service level', () => {
   })
 
 })
+
+describe('turn-end summary pointers and idle notice recheck', () => {
+  const inboxEvent = (over: Partial<import('./contracts.ts').InboxEventInput> = {}) => ({
+    source: 'github', sourceId: 'primary', deliveryId: `d-${Math.random().toString(36).slice(2)}`,
+    type: 'pull_request.opened', subject: 'acme/widgets#12', title: 'Add feature', summary: 'opened', receivedAt: 900, ...over,
+  })
+
+  it('points dot at the full report when a worker reply outgrows the clip, and adds nothing to short replies', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await h.service.watch('watched', 'keep an eye')
+    h.host.latestReply = async () => 'x'.repeat(500)
+    await h.service.onTurnEnd('watched')
+    await h.service.flushNotices()
+    // A watched turn-end is held, not woken; it reaches dot carried with the next say.
+    await h.service.say('hi')
+    expect(h.said[0]?.carriedNotices).toContain('[summary only; read the full report with dot_read session_id=watched before acting on it]')
+    await h.service.dispose()
+
+    const short = setup()
+    await short.service.ensureDot()
+    await short.service.watch('watched', 'keep an eye')
+    await short.service.onTurnEnd('watched')
+    await short.service.say('hi')
+    expect(short.said[0]?.carriedNotices).toContain('finished a turn')
+    expect(short.said[0]?.carriedNotices).not.toContain('summary only')
+    await short.service.dispose()
+  })
+
+  it('points dot at the full message when a worker error outgrows the clip, and adds nothing to short errors', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await h.service.watch('watched', 'keep an eye')
+    h.service.onError('watched', new Error('e'.repeat(500)))
+    await h.service.flushNotices()
+    const text = h.relayed.map(row => row.text).join(' ')
+    expect(text).toContain('summary only')
+    expect(text).toContain('dot_read session_id=watched')
+    await h.service.dispose()
+
+    const short = setup()
+    await short.service.ensureDot()
+    await short.service.watch('watched', 'keep an eye')
+    short.service.onError('watched', new Error('brief failure'))
+    await short.service.flushNotices()
+    const shortText = short.relayed.map(row => row.text).join(' ')
+    expect(shortText).toContain('brief failure')
+    expect(shortText).not.toContain('summary only')
+    await short.service.dispose()
+  })
+
+  it('queues an unnotified version-matched decision once on dot idle and never duplicates it', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    const change = await h.service.createWorkChange({ title: 'Look', cwd: '/look', goal: 'see', at: 1 })
+    await h.service.manageTask({
+      action: 'decide', task_id: change.id, verification_id: 'v-1',
+      expected_input_revision: change.currentRevision, expected_subject_key: 'subject-1',
+    })
+    // The decision lands with its wake never queued, as if the notice was dropped while dot was mid-turn.
+    const noted = await h.store.work.noteOversight(change.id, {
+      result: 'accept', verificationId: 'v-1', subjectKey: 'subject-1', source: 'user',
+      expectedInputRevision: change.currentRevision,
+    }, 1000)
+    if (!('id' in noted)) throw new Error('decision was refused')
+    await h.service.flushNotices()
+    expect(h.relayed).toHaveLength(0)
+
+    await h.service.onDotIdle(dot)
+    await h.service.flushNotices()
+    expect(h.relayed).toHaveLength(1)
+    expect(h.relayed[0]!.text).toContain('user accept is already recorded')
+    expect(h.relayed[0]!.text).toContain('verification v-1')
+
+    await h.service.onDotIdle(dot)
+    await h.service.flushNotices()
+    expect(h.relayed).toHaveLength(1)
+    await h.service.dispose()
+  })
+
+  it('does not re-queue a decision whose notice was read once', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    // Record relayed batches in dot's log with a completed consuming turn, so the ledger can prove the read.
+    let turn = 0
+    const original = h.host.relay
+    h.host.relay = async (target, sender, text, deliveryId, confirm, notice, batch) => {
+      await original(target, sender, text, deliveryId, confirm, notice)
+      if (!batch) return
+      turn += 1
+      const rows = h.events.get(target) ?? []
+      const seq = rows.length
+      rows.push(
+        { type: 'turn/start', seq: seq + 1, time: seq + 1, data: { turn } },
+        { type: 'step/start', seq: seq + 2, time: seq + 2, data: { turn, step: 1 } },
+        { type: 'system/message', seq: seq + 3, time: seq + 3, data: { turn, step: 1 } },
+        { type: 'user/message', seq: seq + 4, time: seq + 4, data: { turn, step: 1, content: [{ type: 'text', text }], source: { kind: 'agent-message', dshDot: { batch } } } },
+        { type: 'step/end', seq: seq + 5, time: seq + 5, data: { turn, step: 1 } },
+        { type: 'turn/end', seq: seq + 6, time: seq + 6, data: { turn, reason: { kind: 'completed' } } },
+      )
+      h.events.set(target, rows)
+    }
+    const change = await h.service.createWorkChange({ title: 'Look', cwd: '/look', goal: 'see', at: 1 })
+    const asked = await h.service.manageTask({
+      action: 'decide', task_id: change.id, verification_id: 'v-1',
+      expected_input_revision: change.currentRevision, expected_subject_key: 'subject-1',
+    })
+    const pending = /pending (\S+)/.exec(asked)![1]!
+    await h.service.answerWorkReview(pending, true)
+    await h.service.flushNotices()
+    expect(h.relayed).toHaveLength(1)
+    expect(h.relayed[0]!.text).toContain('user accept is already recorded')
+
+    await h.service.onDotIdle(dot)
+    expect(h.store.work.change(change.id)?.oversight?.decision?.notifiedAt).toBe(1000)
+    await h.service.flushNotices()
+    await h.service.onDotIdle(dot)
+    await h.service.flushNotices()
+    expect(h.relayed).toHaveLength(1)
+    await h.service.dispose()
+  })
+
+  it('delivers an inbox row submitted during a turn exactly once across idle rechecks', async () => {
+    const memory = memoryDomain()
+    const store = new DotStore(memory.domain)
+    const h = setup({}, undefined, join(tmpdir(), 'dsh-dot-spec'), { store, inbox: new InboxLedger(memory.domain.table('inbox'), parseInboxRecord) })
+    const dot = await h.service.ensureDot()
+    h.running.add(dot)
+    await h.service.submitInbox(inboxEvent({ deliveryId: 'd-1', title: 'Add feature' }))
+    h.running.delete(dot)
+    await h.service.onDotIdle(dot)
+    await h.service.flushNotices()
+    expect(h.relayed).toHaveLength(1)
+    expect(h.relayed[0]!.text).toContain('Add feature')
+    expect(h.relayed[0]!.text.split('Add feature').length - 1).toBe(1)
+
+    await h.service.onDotIdle(dot)
+    await h.service.flushNotices()
+    expect(h.relayed).toHaveLength(1)
+    await h.service.dispose()
+  })
+})

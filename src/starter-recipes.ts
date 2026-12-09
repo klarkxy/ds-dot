@@ -12,16 +12,16 @@ import type { RecipeBody, RecipeRecord } from './contracts.ts'
 export const STARTER_RECIPE_SLUGS = ['investigation', 'bug-fix', 'feature', 'review'] as const
 export type StarterRecipeSlug = (typeof STARTER_RECIPE_SLUGS)[number]
 
-export interface RecipePatternSpec {
-  readonly slug: string
+export const EXTRA_RECIPE_PATTERN_SLUGS = ['debt-collector'] as const
+export type ExtraRecipePatternSlug = (typeof EXTRA_RECIPE_PATTERN_SLUGS)[number]
+export type RecipePatternSlug = StarterRecipeSlug | ExtraRecipePatternSlug
+
+export interface StarterRecipeSpec {
+  readonly slug: RecipePatternSlug
   readonly name: string
   /** Optional default dispatch role when dot_task dispatches a change tagged with this recipe. */
   readonly defaultRole?: 'review'
   readonly body: Omit<RecipeBody, 'dir'>
-}
-
-export interface StarterRecipeSpec extends RecipePatternSpec {
-  readonly slug: StarterRecipeSlug
 }
 
 export const STARTER_RECIPES: readonly StarterRecipeSpec[] = [
@@ -218,7 +218,7 @@ export const STARTER_RECIPES: readonly StarterRecipeSpec[] = [
  * outside the 4 default starters so default imports stay minimal while
  * targeted `findStarterRecipe('debt-collector')` imports remain available.
  */
-export const DEBT_COLLECTOR_PATTERN: RecipePatternSpec = {
+export const DEBT_COLLECTOR_PATTERN: StarterRecipeSpec = {
   slug: 'debt-collector',
   name: 'starter:debt-collector',
   body: {
@@ -264,9 +264,9 @@ export const DEBT_COLLECTOR_PATTERN: RecipePatternSpec = {
   },
 }
 
-export const EXTRA_RECIPE_PATTERNS: readonly RecipePatternSpec[] = [DEBT_COLLECTOR_PATTERN]
+export const EXTRA_RECIPE_PATTERNS: readonly StarterRecipeSpec[] = [DEBT_COLLECTOR_PATTERN]
 
-const BY_REF = new Map<string, RecipePatternSpec>(
+const BY_REF = new Map<string, StarterRecipeSpec>(
   [...STARTER_RECIPES, ...EXTRA_RECIPE_PATTERNS].flatMap(spec => [
     [spec.slug.toLowerCase(), spec],
     [spec.name.toLowerCase(), spec],
@@ -274,7 +274,7 @@ const BY_REF = new Map<string, RecipePatternSpec>(
 )
 
 /** Look up an official starter recipe or opt-in pattern by slug (`review`, `debt-collector`) or canonical name (`starter:review`). */
-export function findStarterRecipe(ref: string): RecipePatternSpec | undefined {
+export function findStarterRecipe(ref: string): StarterRecipeSpec | undefined {
   const key = ref.trim().toLowerCase()
   return key ? BY_REF.get(key) : undefined
 }
@@ -292,6 +292,6 @@ export function starterDefaultRole(recipe: Pick<RecipeRecord, 'name' | 'notes'> 
 }
 
 /** Materialize a starter recipe or pattern body with a concrete absolute directory. */
-export function materializeStarterBody(spec: RecipePatternSpec, dir: string): RecipeBody {
+export function materializeStarterBody(spec: StarterRecipeSpec, dir: string): RecipeBody {
   return { ...spec.body, dir }
 }

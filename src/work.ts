@@ -3,6 +3,7 @@
  * runs themselves. There is no lock table. The short lane only commits; a
  * caller reads the workspace outside it and must pass the revision it saw.
  */
+import { evidenceLedger } from './evidence-ledger.ts'
 import { existsSync, lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs'
 import path from 'node:path'
 import { subjectKey, subjectMaterial, type DeliverySubject, type SubjectLook } from './acceptance.ts'
@@ -1049,6 +1050,7 @@ export class WorkBook {
     return {
       id: change.id, title: change.title, priority: change.priority, revision: change.currentRevision,
       inputRef: change.currentInputRef, control: change.control, status,
+      evidence: evidenceLedger({ change, inputs: this.inputsFor(changeId), runs, verifications: history }),
       ...(material?.goal ? { summary: material.goal } : {}),
       ...runCostTotals(runs),
       runs: runs.map(run => ({

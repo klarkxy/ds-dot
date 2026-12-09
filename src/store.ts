@@ -948,6 +948,12 @@ export class DotStore {
       .filter(change => change.control !== 'cancelled')
       .map(change => this.workViewWithLinks(change.id))
       .filter((row): row is NonNullable<typeof row> => row !== undefined && row.status !== 'done')
+      // The attention summary stays small: the evidence chain is a board-details
+      // view, so this projection drops it rather than carrying every entry along.
+      .map(row => {
+        const { evidence: _evidence, ...rest } = row
+        return rest
+      })
   }
 
   linksFor(changeId: string): readonly TaskLink[] {

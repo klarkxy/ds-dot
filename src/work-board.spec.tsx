@@ -1370,3 +1370,93 @@ describe('WorkBoard background job badge', () => {
     }
   })
 })
+
+describe('WorkBoard evidence chain', () => {
+  const evidenceEntries = [
+    { at: 1, pointer: 'input:in-4@4', role: 'requested' as const, actor: 'user', inputRef: 'in-4', inputRevision: 4, cites: [], label: 'revision 4' },
+    { at: 2, pointer: 'run:run-1', role: 'worked' as const, actor: 'session:s-1', inputRef: 'in-4', inputRevision: 4, cites: [], label: 'work stopped' },
+    { at: 3, pointer: 'verification:v-1', role: 'found' as const, actor: 'dot', inputRef: 'in-4', inputRevision: 4, cites: ['run:run-1'], label: '0 pass · 1 fail · 0 unverified' },
+    { at: 4, pointer: 'run:run-2', role: 'fixed' as const, actor: 'session:s-2', inputRef: 'in-4', inputRevision: 4, cites: ['run:run-1'], label: 'rework stopped' },
+    { at: 5, pointer: 'verification:v-2', role: 'verified' as const, actor: 'dot', inputRef: 'in-4', inputRevision: 4, cites: ['run:run-2'], label: '1 pass · 0 fail · 0 unverified' },
+    { at: 6, pointer: 'closeout:v-2', role: 'closed' as const, actor: 'dot', inputRef: 'in-4', inputRevision: 4, cites: ['verification:v-2'], label: 'closed out' },
+  ]
+  const chained: WorkBoardItem = {
+    ...item, humanAction: undefined, oversight: undefined,
+    runs: [
+      { id: 'run-1', kind: 'work', phase: 'stopped', cwd: 'H:/repo', sessionId: 's-1' },
+      { id: 'run-2', kind: 'rework', phase: 'stopped', cwd: 'H:/repo', sessionId: 's-2' },
+    ],
+    evidence: evidenceEntries,
+  }
+  const render = async (props: Partial<Parameters<typeof WorkBoard>[0]> = {}) => {
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(
+      <WorkBoard locale="en" items={[chained]} pending={[]} onAccept={vi.fn()} onReject={vi.fn()} onAnswer={vi.fn()} onResume={vi.fn()} {...props} />,
+    ))
+    await openDetails()
+    return root
+  }
+
+  it('renders the chain in order with localized role chips', async () => {
+    const root = await render()
+    const rows = [...document.querySelectorAll('.dsh-dot-work-evidence-row')]
+    expect(rows.length).toBe(6)
+    expect(rows.map(row => row.querySelector('code')?.textContent ?? row.querySelector('button')?.textContent)).toEqual([
+      'input:in-4@4', 'run:run-1', 'verification:v-1', 'run:run-2', 'verification:v-2', 'closeout:v-2',
+    ])
+    const section = document.querySelector('.dsh-dot-work-evidence')
+    expect(section?.textContent).toContain('Evidence chain')
+    expect(section?.textContent).toContain('Worked')
+    expect(section?.textContent).toContain('Found problems')
+    expect(section?.textContent).toContain('Verified')
+    await act(async () => root.unmount())
+  })
+
+  it('opens the session from a session actor pointer and from a run cite', async () => {
+    const onOpenSession = vi.fn()
+    const root = await render({ onOpenSession })
+    const rows = [...document.querySelectorAll('.dsh-dot-work-evidence-row')]
+    const pointerButton = rows[1]?.querySelector('button.dsh-dot-work-session-link')
+    expect(pointerButton?.textContent).toBe('run:run-1')
+    await act(async () => (pointerButton as HTMLButtonElement)?.click())
+    expect(onOpenSession).toHaveBeenCalledWith('s-1')
+    const citeButtons = rows[2]?.querySelectorAll('button.dsh-dot-work-session-link')
+    expect(citeButtons?.length).toBe(1)
+    expect(citeButtons?.[0]?.textContent).toBe('run:run-1')
+    await act(async () => (citeButtons?.[0] as HTMLButtonElement)?.click())
+    expect(onOpenSession).toHaveBeenCalledWith('s-1')
+    await act(async () => root.unmount())
+  })
+
+  it('collapses beyond the latest six entries and expands on show all', async () => {
+    const extra = Array.from({ length: 4 }, (_, index) => ({
+      at: 7 + index, pointer: `run:extra-${index}`, role: 'worked' as const, actor: 'dot',
+      inputRef: 'in-4', inputRevision: 4, cites: [], label: 'work stopped',
+    }))
+    const many: WorkBoardItem = { ...chained, evidence: [...evidenceEntries, ...extra] }
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(
+      <WorkBoard locale="en" items={[many]} pending={[]} onAccept={vi.fn()} onReject={vi.fn()} onAnswer={vi.fn()} onResume={vi.fn()} />,
+    ))
+    await openDetails()
+    expect(document.querySelectorAll('.dsh-dot-work-evidence-row').length).toBe(6)
+    const toggle = buttonIncluding('Show all (10)')
+    expect(toggle).toBeTruthy()
+    await act(async () => toggle?.click())
+    expect(document.querySelectorAll('.dsh-dot-work-evidence-row').length).toBe(10)
+    // The latest entries are the visible ones while collapsed.
+    const first = document.querySelector('.dsh-dot-work-evidence-row')
+    expect(first?.textContent).toContain('input:in-4@4')
+    await act(async () => root.unmount())
+  })
+
+  it('renders no chain section when evidence is absent', async () => {
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(
+      <WorkBoard locale="en" items={[{ ...item, humanAction: undefined }]} pending={[]} onAccept={vi.fn()} onReject={vi.fn()} onAnswer={vi.fn()} onResume={vi.fn()} />,
+    ))
+    await openDetails()
+    expect(document.querySelector('.dsh-dot-work-evidence')).toBeNull()
+    await act(async () => root.unmount())
+  })
+})

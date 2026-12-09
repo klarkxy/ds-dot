@@ -1,6 +1,7 @@
 import { Button, Input, SegmentedTabs, StateDot, Tag, Tooltip, type SegmentedTab, type StateDotState, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { parseEvidenceRef } from './contracts.ts'
+import type { EvidenceEntry, EvidenceRole } from './evidence-ledger.ts'
 import { BOARD_ROOT } from './board.tsx'
 import { FINISHED_SHOWN } from './board-groups.ts'
 import { totalUsage } from './context.ts'
@@ -26,6 +27,16 @@ const ISOLATION_STATE_KEY: Record<'committed' | 'merged' | 'discarded', TextKey>
 const FAILURE_KEY: Record<ReturnType<typeof workFailure>, TextKey> = {
   stale: 'workStale', withdrawn: 'workWithdrawn', conflict: 'workConflict', unknown: 'workUnknown',
 }
+const EVIDENCE_ROLE_KEY: Record<EvidenceRole, TextKey> = {
+  requested: 'workEvidenceRole_requested', worked: 'workEvidenceRole_worked', fixed: 'workEvidenceRole_fixed',
+  reviewed: 'workEvidenceRole_reviewed', found: 'workEvidenceRole_found', verified: 'workEvidenceRole_verified',
+  unverified: 'workEvidenceRole_unverified', decided: 'workEvidenceRole_decided', closed: 'workEvidenceRole_closed',
+}
+const EVIDENCE_ROLE_TONE: Record<EvidenceRole, TagTone> = {
+  requested: 'neutral', worked: 'neutral', fixed: 'neutral', reviewed: 'neutral',
+  found: 'warning', verified: 'success', unverified: 'warning', decided: 'neutral', closed: 'success',
+}
+const EVIDENCE_CHAIN_SHOWN = 6
 
 export interface WorkApi {
   workAccept(payload: WorkAcceptPayload): Promise<void>
@@ -385,6 +396,9 @@ function WorkFacts({ locale, item, onRead, onOpenSession, onQuote }: {
             ))}
           </div>
         ) : null}
+        {item.evidence && item.evidence.length > 0 ? (
+          <EvidenceChain locale={locale} entries={item.evidence} runs={item.runs} {...onOpenSession ? { onOpenSession } : {}} />
+        ) : null}
         {(evidencePane && filesPane) || activeKeys.length > 1 ? (
           <div className="dsh-dot-work-pane-bar">
             {evidencePane && filesPane ? <SourceTabs locale={locale} value={pane} evidence={evidence.length} files={changes.length} onChange={setPane} /> : (!evidencePane && filesPane ? <span className="dsh-ui-meta">{t(locale, 'workFiles')}</span> : <span />)}
@@ -543,6 +557,63 @@ function LiveElapsed({ startedAt }: { readonly startedAt: number }) {
     return () => clearInterval(handle)
   }, [])
   return <>{formatDuration(Math.max(0, now - startedAt))}</>
+}
+
+function EvidenceChain({ locale, entries, runs, onOpenSession }: {
+  readonly locale: CopyLocale
+  readonly entries: readonly EvidenceEntry[]
+  readonly runs: readonly WorkRunView[]
+  readonly onOpenSession?: (sessionId: string) => void
+}) {
+  const [showAll, setShowAll] = useState(false)
+  const runSessions = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const run of runs) if (run.sessionId) map.set(run.id, run.sessionId)
+    return map
+  }, [runs])
+  const hidden = entries.length > EVIDENCE_CHAIN_SHOWN && !showAll ? entries.length - EVIDENCE_CHAIN_SHOWN : 0
+  const visible = hidden > 0 ? entries.slice(hidden) : entries
+  const citeChip = (cite: string) => {
+    const runId = cite.startsWith('run:') ? cite.slice(4).split('#')[0]! : undefined
+    const sessionId = runId ? runSessions.get(runId) : undefined
+    if (sessionId && onOpenSession) {
+      return (
+        <button key={cite} type="button" className="dsh-dot-work-session-link" onClick={() => onOpenSession(sessionId)}>
+          {cite}
+        </button>
+      )
+    }
+    return <code key={cite} className="dsh-dot-work-evidence-cite">{cite}</code>
+  }
+  return (
+    <section className="dsh-dot-work-evidence" aria-label={t(locale, 'workEvidenceChain')}>
+      <span className="dsh-ui-meta">{t(locale, 'workEvidenceChain')}</span>
+      <ol className="dsh-dot-work-evidence-list">
+        {visible.map(entry => {
+          const actorSession = entry.actor.startsWith('session:') ? entry.actor.slice('session:'.length) : undefined
+          return (
+            <li key={entry.pointer} className="dsh-dot-work-evidence-row">
+              <Tag tone={EVIDENCE_ROLE_TONE[entry.role]}>{t(locale, EVIDENCE_ROLE_KEY[entry.role])}</Tag>
+              {actorSession && onOpenSession ? (
+                <button type="button" className="dsh-dot-work-session-link" onClick={() => onOpenSession(actorSession)}>
+                  {entry.pointer}
+                </button>
+              ) : (
+                <code className="dsh-dot-work-evidence-pointer">{entry.pointer}</code>
+              )}
+              <span className="dsh-dot-work-evidence-label">{entry.label}</span>
+              {entry.cites.length > 0 ? <span className="dsh-dot-work-evidence-cites">{entry.cites.map(citeChip)}</span> : null}
+            </li>
+          )
+        })}
+      </ol>
+      {hidden > 0 ? (
+        <Button variant="ghost" size="sm" onClick={() => setShowAll(true)}>
+          {fillText(t(locale, 'workEvidenceShowAll'), { count: String(entries.length) })}
+        </Button>
+      ) : null}
+    </section>
+  )
 }
 
 function RunFacts({ locale, run, onOpenSession }: { readonly locale: CopyLocale; readonly run: WorkRunView; readonly onOpenSession?: (sessionId: string) => void }) {

@@ -1,11 +1,10 @@
 import { Button, StateDot, Tag, type StateDotState, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { backendMissingText } from './backend-state.ts'
-import { groupBoard, headerBoardCounts } from './board-groups.ts'
+import { BOARD_ROOT, groupBoard, headerBoardCounts } from './board-groups.ts'
 import { groupWork } from './work-board.ts'
+import { WorkBoardPanel, type WorkApi } from './work-board.tsx'
 import type { BoardView, TaskStatus } from './contracts.ts'
 import { formatWhen, t, timingLabel, type CopyLocale, type TextKey } from './ui-copy.ts'
-
-export const BOARD_ROOT = 'dsh-dot-board'
 
 const DOT: Record<TaskStatus, StateDotState> = {
   running: 'ongoing', idle: 'done', blocked: 'warning', error: 'error', archived: 'idle',
@@ -26,6 +25,14 @@ export function boardCounts(view: BoardView | undefined): Record<Exclude<BoardFi
   }
 }
 
+/** Drawer badge total: open work changes plus requests, watched sessions and reminders. */
+export function boardTotal(view: BoardView | undefined): number {
+  if (!view) return 0
+  const groups = groupBoard(view)
+  const openWork = (view.work ?? []).filter(w => w.status !== 'done' && w.status !== 'cancelled').length
+  return openWork + groups.requests.length + groups.watched.length + view.schedules.length
+}
+
 export interface BoardProps {
   readonly locale: CopyLocale
   readonly view: BoardView | undefined
@@ -36,8 +43,8 @@ export interface BoardProps {
   readonly onRemoveSchedule: (id: string) => void
   /** Dismiss a watch. Does not archive the host session. */
   readonly onUnwatch?: (sessionId: string) => void
-  /** Suppress the empty hint when WorkBoardPanel above already renders Changes. */
-  readonly suppressEmpty?: boolean
+  /** When set, the work Changes section renders inside this board (hidden under the watch filter). */
+  readonly work?: { readonly api: WorkApi }
 }
 
 function GroupTitle({ title, count }: { title: string; count?: number }) {
@@ -48,7 +55,7 @@ function GroupTitle({ title, count }: { title: string; count?: number }) {
  * Board: requests waiting on the human, watched sessions and Dorothy's reminders.
  * Pure render over a board snapshot; the work changes are drawn above by WorkBoardPanel.
  */
-export function Board({ locale, view, error, filter = 'all', onOpen, onRetry, onRemoveSchedule, onUnwatch, suppressEmpty }: BoardProps) {
+export function Board({ locale, view, error, filter = 'all', work, onOpen, onRetry, onRemoveSchedule, onUnwatch }: BoardProps) {
   if (view === undefined) {
     return (
       <div className={BOARD_ROOT}>
@@ -64,14 +71,25 @@ export function Board({ locale, view, error, filter = 'all', onOpen, onRetry, on
   const groups = groupBoard(view)
   const shows = (section: BoardFilter) => filter === 'all' || filter === section
   const counts = boardCounts(view)
-  const empty = !suppressEmpty && (filter === 'all'
-    ? groups.liveCount === 0 && view.pending.length === 0 && view.schedules.length === 0
-    : counts[filter] === 0 && !(filter === 'watch' && groups.watchedArchived > 0))
+  const workItems = view.work ?? []
+  const workGroups = groupWork(workItems, view.pending)
+  const runningWatched = groups.watched.filter(task => task.status === 'running').length
+  // One hint for the whole tab: empty means no work rows visible under this
+  // filter and nothing in the requests / watched / reminders sections either.
+  const empty = filter === 'all'
+    ? workItems.length === 0 && groups.requests.length === 0 && groups.liveCount === 0 && groups.watchedArchived === 0 && view.schedules.length === 0
+    : filter === 'waiting'
+      ? (work ? workGroups.needsHuman.length === 0 : true) && counts.waiting === 0
+      : filter === 'active'
+        ? (work ? workGroups.active.length === 0 : true) && runningWatched === 0
+        : groups.liveCount === 0 && groups.watchedArchived === 0 && view.schedules.length === 0
+  const showWork = work !== undefined && filter !== 'watch'
   return (
     <div className={BOARD_ROOT}>
       <div className="dsh-ui-stack">
         {error !== undefined ? <div className="dsh-ui-row" role="alert"><span className="dsh-ui-error" style={{ whiteSpace: 'pre-line' }}>{backendMissingText(locale, error) ?? `${t(locale, 'loadFailed')}: ${error}`}</span><Button variant="ghost" onClick={onRetry}>{t(locale, 'retry')}</Button></div> : null}
         {empty ? <p className="dsh-ui-hint">{t(locale, 'empty')}</p> : null}
+        {showWork ? <WorkBoardPanel locale={locale} api={work.api} filter={filter} items={workItems} pending={view.pending} suppressEmptyHint onChanged={onRetry} {...onOpen ? { onOpenSession: onOpen } : {}} /> : null}
         {shows('waiting') && groups.requests.length > 0 ? (
           <section className="dsh-ui-stack" aria-label={t(locale, 'boardWaiting')}>
             <GroupTitle title={t(locale, 'boardWaiting')} count={groups.requests.length} />

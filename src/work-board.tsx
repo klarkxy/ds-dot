@@ -2,7 +2,7 @@ import { Button, Input, SegmentedTabs, StateDot, Tag, Tooltip, type SegmentedTab
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { parseEvidenceRef } from './contracts.ts'
 import type { EvidenceEntry, EvidenceRole } from './evidence-ledger.ts'
-import { BOARD_ROOT } from './board.tsx'
+import { BOARD_ROOT } from './board-groups.ts'
 import { FINISHED_SHOWN } from './board-groups.ts'
 import { totalUsage } from './context.ts'
 import { formatAge } from './ledger.ts'
@@ -53,12 +53,13 @@ type WorkRead = NonNullable<WorkApi['workRead']>
 /** Which groups the drawer filter keeps: everything, only what needs the human, or only work in progress. */
 type WorkFilter = 'all' | 'waiting' | 'active'
 
-export function WorkBoard({ locale, items, pending, notice, filter = 'all', onAccept, onReject, onAnswer, onResume, onForceRelease, onIntegrate, onRead, onOpenSession }: {
+export function WorkBoard({ locale, items, pending, notice, filter = 'all', suppressEmptyHint, onAccept, onReject, onAnswer, onResume, onForceRelease, onIntegrate, onRead, onOpenSession }: {
   readonly locale: CopyLocale
   readonly filter?: WorkFilter
   readonly items: readonly WorkBoardItem[]
   readonly pending: readonly PendingGlance[]
   readonly notice?: string
+  readonly suppressEmptyHint?: boolean
   readonly onAccept: (payload: WorkAcceptPayload) => void
   readonly onReject: (payload: WorkRejectPayload) => void
   readonly onAnswer: (payload: { readonly id: string; readonly allow: boolean; readonly note?: string }) => void
@@ -81,7 +82,7 @@ export function WorkBoard({ locale, items, pending, notice, filter = 'all', onAc
     <div className={BOARD_ROOT} data-work-board="">
       <div className="dsh-ui-stack">
         {notice ? <div className="dsh-ui-error" role="alert">{notice}</div> : null}
-        {items.length === 0 && filter === 'all' ? <p className="dsh-ui-hint">{t(locale, 'workEmpty')}</p> : null}
+        {!suppressEmptyHint && items.length === 0 && filter === 'all' ? <p className="dsh-ui-hint">{t(locale, 'workEmpty')}</p> : null}
         {filter !== 'active' ? section('workNeedsHuman', groups.needsHuman) : null}
         {filter !== 'waiting' ? section('workActive', groups.active) : null}
         {filter === 'all' && groups.done.length > 0 ? (
@@ -850,12 +851,13 @@ function WorkRow({ locale, item, pending, onAccept, onReject, onAnswer, onResume
   )
 }
 /** Renders the board's work and sends versioned actions. A refusal stays on screen; the parent re-reads the board after every action. */
-export function WorkBoardPanel({ locale, api, items, pending, filter = 'all', onChanged, onOpenSession }: {
+export function WorkBoardPanel({ locale, api, items, pending, filter = 'all', suppressEmptyHint, onChanged, onOpenSession }: {
   readonly locale: CopyLocale
   readonly api: WorkApi
   readonly items: readonly WorkBoardItem[]
   readonly pending: readonly PendingGlance[]
   readonly filter?: WorkFilter
+  readonly suppressEmptyHint?: boolean
   readonly onChanged: () => void
   readonly onOpenSession?: (sessionId: string) => void
 }) {
@@ -875,6 +877,7 @@ export function WorkBoardPanel({ locale, api, items, pending, filter = 'all', on
       items={items}
       pending={pending}
       filter={filter}
+      {...suppressEmptyHint ? { suppressEmptyHint } : {}}
       {...notice === undefined ? {} : { notice }}
       onAccept={payload => run(api.workAccept(payload))}
       onReject={payload => run(api.workReject(payload))}

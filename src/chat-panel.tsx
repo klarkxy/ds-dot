@@ -20,7 +20,7 @@ import { filterVisibleChat } from './chat-filter.ts'
 import { formatToolDetail, parseNotice, permissionLabel, resolveSessionBadge, summarizeNotice, summarizeToolCall, summarizeToolGroup, type NoticeEntry, type ParsedNotice, type SessionBadge, type TaskLookup } from './chat-format.ts'
 import { BellGlyph, Composer, GearGlyph, JumpGlyph, NarrowGlyph, ToolGlyph, WidenGlyph } from './composer.tsx'
 import {
-  DRAWER_MIN_PX, useBoard, useChatFeed, useContextUse, useDrawerGuard, useLocalEchoes, useRecipes, useReminderRemoval, useScrollPin, useSettings,
+  DRAWER_MIN_PX, useBoard, useChatFeed, useContextUse, useProposalCount, useDrawerGuard, useLocalEchoes, useRecipes, useReminderRemoval, useScrollPin, useSettings,
   type DrawerAction, type DrawerTab, type SettingsSection,
 } from './chat-hooks.ts'
 import { ContextPanel, type ContextApi } from './context-panel.tsx'
@@ -550,10 +550,6 @@ interface ChatPanelProps {
   readonly renderFactorySlot?: RenderFactorySlot
 }
 
-function imageCacheKey(text: string, images: readonly { readonly mediaType: string; readonly name?: string }[]): string {
-  return `${text.trim()}\0${images.map(img => `${img.mediaType}:${img.name ?? ''}`).join('|')}`
-}
-
 export function ChatPanel({ locale, api, Card, onOpenSession, renderFactorySlot }: ChatPanelProps) {
   const { state, error, retry } = useChatFeed(api)
   const [rawBoard, boardError, refreshBoard] = useBoard(api, state.snapshot?.boardRev)
@@ -570,21 +566,12 @@ export function ChatPanel({ locale, api, Card, onOpenSession, renderFactorySlot 
   const snapshot = state.snapshot
   const running = snapshot?.running === true
   const streaming = snapshot?.streaming ?? ''
-  const [sentPreviews, setSentPreviews] = useState<Readonly<Record<string, readonly string[]>>>({})
   const [previewImage, setPreviewImage] = useState<{ src: string; name: string }>()
   const [sendError, setSendError] = useState<string>()
   const [settings, setSettings] = useSettings(api)
   const { drawerTab, drawerWide, drawerWidthPx, personaDirty, discardSignal, pendingDrawerAction, configOpen, requestDrawer, discardDrawerAction, cancelDrawerAction, setPersonaDirty, toggleDrawerWide, setDrawerWidthPx } = useDrawerGuard()
-  const [proposalCount, setProposalCount] = useState(0)
   const proposalPollEnabled = drawerTab === null || drawerTab === 'tasks'
-  useEffect(() => {
-    if (!proposalPollEnabled) return
-    const life = new AbortController()
-    const load = () => api.proposals(life.signal).then(rows => { if (!life.signal.aborted) setProposalCount(rows.filter(isHumanPendingProposal).length) }, () => {})
-    void load()
-    const timer = setInterval(load, 5000)
-    return () => { life.abort(); clearInterval(timer) }
-  }, [api, proposalPollEnabled])
+  const [proposalCount, setProposalCount] = useProposalCount(api, proposalPollEnabled)
   // One mount-time probe: the newest self-upgrade backup caches for the
   // backendMissing restore hint. An older backend's not-found is the version
   // skew the RPC wrapper already records; it must never break the panel.
@@ -607,7 +594,7 @@ export function ChatPanel({ locale, api, Card, onOpenSession, renderFactorySlot 
     return { code: { copyLabel: c.copy, copiedLabel: c.copied }, footnotes: c.footnotes }
   }, [locale])
 
-  const { pendingEchoes, pushEcho, removeEcho } = useLocalEchoes(state.items)
+  const { pendingEchoes, pushEcho, removeEcho, acceptEcho, sentPreviews } = useLocalEchoes(state.items)
 
   const send = useCallback(async (text: string, images: readonly ChatImage[], files: readonly ChatFileReceipt[]) => {
     setSendError(undefined)
@@ -623,12 +610,8 @@ export function ChatPanel({ locale, api, Card, onOpenSession, renderFactorySlot 
     }
     // Keep the local bytes only for a message the host accepted: a rejected send must not
     // leave a thumbnail keyed by text and file name for the next message that happens to match.
-    if (images.length > 0) {
-      const key = imageCacheKey(text, images)
-      const urls = images.map(img => `data:${img.mediaType};base64,${img.data}`)
-      setSentPreviews(prev => ({ ...prev, [key]: urls }))
-    }
-  }, [api, locale, pushEcho, removeEcho])
+    acceptEcho(echo)
+  }, [api, locale, pushEcho, removeEcho, acceptEcho])
 
   const hasStreaming = Boolean(streaming.trim())
   const preparingCard = snapshot?.preparingCard === true
@@ -841,7 +824,7 @@ interface RenderContext {
   readonly answers: NonNullable<ChatSnapshot['answers']>
   readonly hiddenRequestIds: ReadonlySet<string>
   readonly tasks: TaskLookup
-  readonly sentPreviews: Readonly<Record<string, readonly string[]>>
+  readonly sentPreviews: ReadonlyMap<string, readonly string[]>
   readonly onPreviewImage: (src: string, name: string) => void
   readonly onOpenSession: (sessionId: string) => void
 }
@@ -851,7 +834,7 @@ function renderRow(row: Row, context: RenderContext): ReactNode {
   const item = row.item
   switch (item.kind) {
     case 'user': {
-      const previews = item.images && item.images.length > 0 ? context.sentPreviews[imageCacheKey(item.text, item.images)] : undefined
+      const previews = item.images && item.images.length > 0 ? context.sentPreviews.get(item.key) : undefined
       return (
         <div className="dsh-dot-user">
           {item.text ? <UserMessageBubble>{item.text}</UserMessageBubble> : null}

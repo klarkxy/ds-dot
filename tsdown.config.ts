@@ -96,7 +96,7 @@ export default defineConfig([
     },
     hash: false,
     define: { 'process.env.NODE_ENV': '"production"' },
-    outputOptions: options => ({ ...options, codeSplitting: false }),
+    outputOptions: options => ({ ...options, chunkFileNames: 'client.[name].cjs' }),
     plugins: [richViewAlias, wrapClient],
     deps: {
       neverBundle: ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],

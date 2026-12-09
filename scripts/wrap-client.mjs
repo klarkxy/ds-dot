@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { wrapClientBundle } from './wrap-client-core.mjs'
 
 const requestedPackage = process.argv[2]
 if (!requestedPackage) {
@@ -17,20 +18,20 @@ if (!fs.existsSync(srcPath)) {
   console.error(`missing ${srcPath}`)
   process.exit(1)
 }
-const body = fs.readFileSync(srcPath, 'utf8').replace(/\n?\/\/#\s*sourceMappingURL=client\.inner\.c?js\.map\s*$/, '')
-const wrapped = `window.__ModuleLoader__.load({
-  id: ${JSON.stringify(pkg)},
-  factory: (dshRequire) => {
-    var require = dshRequire;
-    var module = { exports: {} };
-    var exports = module.exports;
-${body}
-    return module.exports;
-  }
-});
-`
-fs.writeFileSync(path.resolve('lib/client.js'), wrapped)
-for (const leftover of ['lib/client.inner.cjs', 'lib/client.inner.js', 'lib/client.inner.cjs.map', 'lib/client.inner.js.map']) {
-  fs.rmSync(path.resolve(leftover), { force: true })
+const innerSpec = './client.inner.cjs'
+const entry = { spec: innerSpec, body: fs.readFileSync(srcPath, 'utf8') }
+const chunks = []
+for (const file of fs.readdirSync(path.resolve('lib'))) {
+  if (!/^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.cjs$/.test(file) || file === 'client.inner.cjs') continue
+  chunks.push({ spec: `./${file}`, body: fs.readFileSync(path.resolve('lib', file), 'utf8') })
 }
-console.log('wrapped', pkg, '-> lib/client.js')
+const { files } = wrapClientBundle({ pkg, entry, chunks })
+for (const [name, content] of Object.entries(files)) {
+  fs.writeFileSync(path.resolve('lib', name), content)
+}
+for (const file of fs.readdirSync(path.resolve('lib'))) {
+  if (/^client\.inner\.(cjs|js)(\.map)?$/.test(file) || (/^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.cjs$/.test(file) && file !== 'client.inner.cjs')) {
+    fs.rmSync(path.resolve('lib', file), { force: true })
+  }
+}
+console.log('wrapped', pkg, '->', Object.keys(files).sort().join(', '))

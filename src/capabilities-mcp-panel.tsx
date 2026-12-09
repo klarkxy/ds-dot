@@ -11,7 +11,7 @@ import { Button, Checkbox, IconChevronRightOutlineRegular, IconCloseOutlineRegul
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { mcpCredentialName, mcpPrefix, mcpServerOf, isMcpServerUrl, MCP_NEW_SERVER_NAME_PATTERN, type CapabilityGrant, type CapabilityCatalogView, type CapabilityGroupView, type CapabilityToolView, type DotMcpCatalogEntry, type DotMcpListView, type DotMcpServer, type DotMcpServerView, type DotSettings } from './contracts.ts'
 import type { SettingsApi, SettingsPatch } from './settings-panel.tsx'
-import { PaneSkeleton } from './settings-panel.tsx'
+import { PaneSkeleton } from './settings-fields.tsx'
 import { t, type CopyLocale, type TextKey } from './ui-copy.ts'
 
 const GRANT_MODES: readonly [CapabilityGrant, CapabilityGrant, CapabilityGrant] = ['off', 'ask', 'auto']

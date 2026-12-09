@@ -2,7 +2,8 @@ import { act, useState } from 'react'
 import { JSDOM } from 'jsdom'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_GITHUB_POLL_SETTINGS, DEFAULT_SETTINGS, type DotSettings, type GithubPollStatusView, type GithubPollTestResult } from './contracts.ts'
-import { SettingsPanel, settingsCss } from './settings-panel.tsx'
+import { SettingsPanel } from './settings-panel.tsx'
+import { settingsCss } from './settings-css.ts'
 
 const dom = new JSDOM('<div id="root"></div>', { url: 'https://local.test' })
 vi.stubGlobal('window', dom.window)
@@ -1928,5 +1929,179 @@ describe('retired Run Watchdog settings', () => {
       'DeepSeek / DeepSeek Reasoner',
     ])
     await act(async () => root.unmount())
+  })
+})
+
+describe('save sequencing', () => {
+  const makeHarness = (setSettingsImpl: (patch: Partial<DotSettings>) => Promise<DotSettings>) => {
+    let current: DotSettings = { ...DEFAULT_SETTINGS }
+    const saved: DotSettings[] = []
+    const api = {
+      models: async () => ({ groups: [] }),
+      settings: async () => current,
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
+      setSettings: (patch: Partial<DotSettings>) => setSettingsImpl(patch),
+    }
+    function Harness() {
+      const [settings, setSettingsState] = useState<DotSettings>(current)
+      return <SettingsPanel locale="en" api={api as never} settings={settings} onSaved={next => { saved.push(next); current = next; setSettingsState(next) }} />
+    }
+    return { api, saved, Harness }
+  }
+  const commitIdle = async (value: string) => {
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Routine check"]')!
+    await act(async () => { type(input, value) })
+    await act(async () => { blur(input) })
+  }
+
+  it('drops a stale success when the first of two overlapping saves resolves last', async () => {
+    const releases: Array<() => void> = []
+    const responses: DotSettings[] = []
+    const { saved, Harness } = makeHarness(patch => new Promise<DotSettings>(resolve => {
+      releases.push(() => {
+        const next = { ...DEFAULT_SETTINGS, ...patch, idleCheckMinutes: (patch.idleCheckMinutes as number) ?? 10 } as DotSettings
+        responses.push(next)
+        resolve(next)
+      })
+    }))
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(<Harness />))
+    await act(async () => { await Promise.resolve() })
+
+    await commitIdle('20')
+    await commitIdle('30')
+    expect(releases).toHaveLength(2)
+
+    // The second (newer) save resolves first, then the stale first one.
+    await act(async () => { releases[1]!(); await Promise.resolve() })
+    expect(saved).toHaveLength(1)
+    const afterNewer = saved.slice()
+    await act(async () => { releases[0]!(); await Promise.resolve() })
+    // The stale response never reaches onSaved; state stays at the newer value.
+    expect(saved).toEqual(afterNewer)
+    expect(saved[0]?.idleCheckMinutes).toBe(30)
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Routine check"]')!.value).toBe('30')
+    expect(document.body.textContent).toContain('Saved')
+    expect(document.body.textContent).not.toContain('Could not save')
+    await act(async () => root.unmount())
+  })
+
+  it('hides a stale failure that lands after a newer save already reported', async () => {
+    const control: Array<{ resolve: (value: DotSettings) => void; reject: (error: Error) => void }> = []
+    const { Harness } = makeHarness(patch => new Promise<DotSettings>((resolve, reject) => {
+      control.push({ resolve: () => resolve({ ...DEFAULT_SETTINGS, ...patch } as DotSettings), reject })
+    }))
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(<Harness />))
+    await act(async () => { await Promise.resolve() })
+
+    await commitIdle('20')
+    await commitIdle('30')
+    expect(control).toHaveLength(2)
+    await act(async () => { control[1]!.resolve({} as DotSettings); await Promise.resolve() })
+    expect(document.body.textContent).toContain('Saved')
+    // The older save fails late: a newer one already answered, so no error surfaces.
+    await act(async () => { control[0]!.reject(new Error('stale boom')); await Promise.resolve() })
+    expect(document.body.textContent).not.toContain('stale boom')
+    await act(async () => root.unmount())
+  })
+
+  it('still shows the error of a single failing save', async () => {
+    const control: Array<{ resolve: (value: DotSettings) => void; reject: (error: Error) => void }> = []
+    const { Harness } = makeHarness(patch => new Promise<DotSettings>((resolve, reject) => {
+      control.push({ resolve: () => resolve({ ...DEFAULT_SETTINGS, ...patch } as DotSettings), reject })
+    }))
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(<Harness />))
+    await act(async () => { await Promise.resolve() })
+
+    await commitIdle('20')
+    expect(control).toHaveLength(1)
+    await act(async () => { control[0]!.reject(new Error('loud boom')); await Promise.resolve() })
+    expect(document.body.textContent).toContain('loud boom')
+    await act(async () => root.unmount())
+  })
+})
+
+describe('settings polls pause in a hidden tab', () => {
+  it('stops proposals polling while hidden', async () => {
+    vi.useFakeTimers()
+    try {
+      const proposals = vi.fn(async () => [])
+      const api = {
+        models: async () => ({ groups: [] }),
+        settings: async () => ({ ...DEFAULT_SETTINGS }),
+        proposals,
+        decideProposal: async () => 'ok',
+        setSettings: async (patch: Partial<DotSettings>) => ({ ...DEFAULT_SETTINGS, ...patch } as DotSettings),
+      }
+      const root = createRoot(document.getElementById('root')!)
+      await act(async () => root.render(<SettingsPanel locale="en" section="proposals" api={api as never} settings={{ ...DEFAULT_SETTINGS }} onSaved={() => {}} />))
+      await act(async () => { await Promise.resolve() })
+      expect(proposals.mock.calls.length).toBe(1)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+      expect(proposals.mock.calls.length).toBe(2)
+
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+      await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(proposals.mock.calls.length).toBe(2)
+
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+      await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
+      await act(async () => { await Promise.resolve() })
+      expect(proposals.mock.calls.length).toBe(3)
+      await act(async () => root.unmount())
+    } finally {
+      vi.useRealTimers()
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    }
+  })
+
+  it('stops github status polling while hidden', async () => {
+    vi.useFakeTimers()
+    try {
+      const statusView = {
+        enabled: true, polling: true, ghPath: 'gh', userIntervalSec: 60, effectiveIntervalSec: 60,
+        xPollIntervalSec: 120, rateLimitRemaining: 100, rateLimitLimit: 5000, hourlyRequests: 4,
+        budgetLimitPerHour: 50, budgetAdjusted: false, health: 'ok', alert: false, consecutiveFailures: 0, repos: [],
+      } as unknown as GithubPollStatusView
+      const githubPollStatus = vi.fn(async () => statusView)
+      const current: DotSettings = {
+        ...DEFAULT_SETTINGS,
+        githubPoll: { ...DEFAULT_GITHUB_POLL_SETTINGS, enabled: true, repos: ['klarkxy/dot-test'], intervalSec: 60 },
+      }
+      const api = {
+        models: async () => ({ groups: [] }),
+        settings: async () => current,
+        proposals: async () => [],
+        decideProposal: async () => 'ok',
+        setSettings: async () => current,
+        githubPollStatus,
+      }
+      const root = createRoot(document.getElementById('root')!)
+      await act(async () => root.render(<SettingsPanel locale="en" section="github" api={api as never} settings={current} onSaved={() => {}} />))
+      await act(async () => { await Promise.resolve() })
+      expect(githubPollStatus.mock.calls.length).toBe(1)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+      expect(githubPollStatus.mock.calls.length).toBe(2)
+
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+      await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(githubPollStatus.mock.calls.length).toBe(2)
+
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+      await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
+      await act(async () => { await Promise.resolve() })
+      expect(githubPollStatus.mock.calls.length).toBe(3)
+      await act(async () => root.unmount())
+    } finally {
+      vi.useRealTimers()
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    }
   })
 })

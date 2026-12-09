@@ -16,7 +16,7 @@ import { officialSurfaceParts } from './context-surface.ts'
 import { SurfaceBrowser, SURFACE_CATEGORIES, SURFACE_COLORS } from './context-surface-browser.tsx'
 import type { PartsPart, ViewKit } from './context-widget-types.ts'
 import { formatPercent, formatTokens, intlLocale, t, type CopyLocale, type TextKey } from './ui-copy.ts'
-import { PaneSkeleton } from './settings-panel.tsx'
+import { PaneSkeleton } from './settings-fields.tsx'
 
 const REFRESH_MS = 5_000
 

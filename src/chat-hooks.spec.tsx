@@ -3,7 +3,7 @@ import { JSDOM } from 'jsdom'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { BoardView, ChatItem } from './contracts.ts'
 import type { ChatApi } from './chat-panel.tsx'
-import { useBoard, useLocalEchoes, useProposalCount, useRecipes, SENT_PREVIEW_MAX } from './chat-hooks.ts'
+import { useBoard, useLocalEchoes, useProposalCount, useRecipes, useVisibilityPoll, SENT_PREVIEW_MAX } from './chat-hooks.ts'
 
 const dom = new JSDOM('<div id="root"></div>', { url: 'https://local.test' })
 vi.stubGlobal('window', dom.window)
@@ -325,6 +325,59 @@ describe('useLocalEchoes sent previews', () => {
     expect(api().sentPreviews.has('u-0')).toBe(false)
     expect(api().sentPreviews.has('u-1')).toBe(false)
     expect(api().sentPreviews.get(`u-${total - 1}`)).toEqual([`data:image/png;base64,D${total - 1}`])
+    await act(async () => root.unmount())
+  })
+})
+
+describe('useVisibilityPoll', () => {
+  const mount = (run: (signal: AbortSignal) => Promise<unknown>, deps: readonly unknown[], enabled = true) => {
+    function Harness({ d, on }: { d: readonly unknown[]; on: boolean }) {
+      useVisibilityPoll(run, 5_000, on, d)
+      return null
+    }
+    const root = createRoot(document.getElementById('root')!)
+    return { root, Harness }
+  }
+
+  it('never overlaps a slow request and pauses while hidden', async () => {
+    vi.useFakeTimers()
+    let release!: () => void
+    const gate = () => new Promise<void>(resolve => { release = resolve })
+    const run = vi.fn((_signal: AbortSignal) => gate())
+    const { root, Harness } = mount(run, ['a'])
+    await act(async () => { root.render(<Harness d={['a']} on />) })
+    await act(async () => { await Promise.resolve() })
+    expect(run).toHaveBeenCalledTimes(1)
+    // 15s pass with the first request still pending: no overlap.
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    expect(run).toHaveBeenCalledTimes(1)
+    await act(async () => { release(); await Promise.resolve() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    expect(run).toHaveBeenCalledTimes(2)
+
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+    await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
+    await act(async () => { release(); await Promise.resolve() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(run).toHaveBeenCalledTimes(2)
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
+    await act(async () => { await Promise.resolve() })
+    expect(run).toHaveBeenCalledTimes(3)
+    await act(async () => root.unmount())
+  })
+
+  it('restarts when the deps change', async () => {
+    vi.useFakeTimers()
+    const run = vi.fn(async (_signal: AbortSignal) => {})
+    const { root, Harness } = mount(run, ['a'])
+    await act(async () => { root.render(<Harness d={['a']} on />) })
+    await act(async () => { await Promise.resolve() })
+    expect(run).toHaveBeenCalledTimes(1)
+    await act(async () => { root.render(<Harness d={['b']} on />) })
+    await act(async () => { await Promise.resolve() })
+    expect(run).toHaveBeenCalledTimes(2)
     await act(async () => root.unmount())
   })
 })

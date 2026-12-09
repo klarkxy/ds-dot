@@ -38,11 +38,14 @@ import { CHAT_FILE_RECEIPT_LIMIT, CHAT_FILE_RECEIPT_TTL_MS, checkChatFileData, c
 import { approvalDisplay, parseNotice } from './chat-format.ts'
 import { cardText } from './cards.ts'
 import { NoticeBatcher, formatNotices, formatNoticeDisplay, realTimer, type Notice, type Timer } from './batcher.ts'
+import { DotError } from './dot-error.ts'
+import { HistoryModule } from './service-history.ts'
+import { RecipeModule } from './service-recipes.ts'
+import { RunUsageModule } from './service-run-usage.ts'
 import { NoticeReadLedger, readBatches, readOutcome, type NoticeBatch, type NoticeBatchRef } from './notice-reads.ts'
 import { ZERO_USAGE, addUsage, combineUsage, netSegmentUsage, totalUsage, usageFromEvents } from './context.ts'
 import { parseEvidenceRef, PRESET_ID, TOOL, type AttentionView, type BoardView, type DotContextSections, type DotContextUsage, type DotContextView, type FactoryResetPreview, type FactoryResetResult, type InboxEventInput, type InboxRecord, type InboxSubmitResult, type KeepaliveInfo, type KnowledgeView, type ModelChoice, type PendingKind, type PendingQuestionItem, type Proposal, type ProposalView, type RecipeBody, type RecipeProposalPatch, type RecipeProposalView, type RecipeRecord, type ReflectionRun, type RolloverReason, type RuleConfig, type TaskPermission, type TrajectoryView } from './contracts.ts'
 import { SUMMARY_INSTRUCTION, SUMMARY_MAX_TOKENS, buildHandoff, type Handoff } from './handoff.ts'
-import { READ_ROWS_DEFAULT, READ_ROWS_MAX, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX, SEARCH_SESSIONS_MAX, formatRead, formatSearch, historyRows, queryTerms, searchRows, windowRows, type SessionHits } from './history.ts'
 import { InboxLedger, fenceUntrusted, inboxNotice, memoryInboxTable } from './inbox.ts'
 import { type DotHost, type WorkspaceRow } from './host.ts'
 import { clip, ledgerSummary } from './ledger.ts'
@@ -58,7 +61,7 @@ import { COGNITION_PROMPT_ENTRIES_DEFAULT, type AgreementEntry, type CognitionEn
 import { deliverPeer, guardRunWriteTool, PeerLedger, refreshChildSeals, sealChildSession, type PeerSendInput } from './peer.ts'
 import { PendingHub, type PendingAnswer } from './pending.ts'
 import { personaSection } from './persona.ts'
-import { goalRequirements, mergedRecipeBody, mergeRecipeOutcomes, recipeBody, recipeBodyAt, recipeRequirements, recipeRevisionStats, recipeStatsLine, recipeVersionAt, requirementsFollowGoal, reviseRecipe as reviseRecipeRecord, sameRecipeBody, upsertRecipeOutcome, type LiveRecipeChange } from './recipes.ts'
+import { goalRequirements, recipeBodyAt, recipeRequirements, recipeRevisionStats, requirementsFollowGoal, upsertRecipeOutcome, type LiveRecipeChange } from './recipes.ts'
 import { ReflectionRunner, reflectionCognitionLine } from './reflection.ts'
 import { ReminderClock } from './reminders.ts'
 import { routeRequest } from './rules.ts'
@@ -162,7 +165,6 @@ interface DotServiceOptions {
 }
 
 /** The history tools themselves: their calls and results are not part of the record they read. */
-const LOOKUP_TOOLS: ReadonlySet<string> = new Set([TOOL.searchHistory, TOOL.readHistory])
 
 /** Writer/rework dispatches on one input revision stop after this many failed rounds. */
 const FAILED_ROUND_LIMIT = 3
@@ -179,9 +181,6 @@ const NPM_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]{0,213}$/i
 /** Install proposals pin an exact published version, never a range or tag. */
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/
 
-export class DotError extends HarnessError {
-  constructor(code: string, message: string) { super(message, code) }
-}
 
 type RelayOutcome =
   | { readonly decided: 'pending'; readonly id: string; readonly settled: Promise<PendingAnswer | undefined>; readonly withdraw: () => void }
@@ -298,6 +297,9 @@ export class DotService {
   readonly lifecycle: RunLifecycleTracker
   /** Provenance of the turn dot is in, frozen at delivery time and never mutated in place. */
   private turnOrigin: Readonly<{ sessionId: string; origin: RunOrigin | undefined }> | undefined
+  private readonly runUsage: RunUsageModule
+  private readonly recipes: RecipeModule
+  private readonly history: HistoryModule
   private readonly emittedClosures = new Set<string>()
   /** Snapshots saved but not yet referenced by a committed run or verification; snapshot GC keeps them. */
   private readonly pendingArtifacts = new Set<string>()
@@ -331,6 +333,20 @@ export class DotService {
     this.cards = new DotCards(options.store, options.log, () => this.now())
     this.now = options.now ?? Date.now
     this.timer = options.timer ?? realTimer
+    this.runUsage = new RunUsageModule({
+      store: this.store, host: this.host, timer: this.timer,
+      isClosing: () => this.closing,
+      ...options.log ? { log: options.log } : {},
+    })
+    this.recipes = new RecipeModule({
+      store: this.store, now: () => this.now(),
+      track: work => this.track(work), serial: work => this.serial(work),
+      batcher: { push: notice => this.batcher.push(notice), hold: notice => this.batcher.hold(notice) },
+      captureRunUsage: () => this.runUsage.captureRunUsage(),
+      decideProposal: (id, allow, actor) => this.decideProposal(id, allow, actor),
+      recipeDirFromChange: change => this.recipeDirFromChange(change),
+    })
+    this.history = new HistoryModule({ store: this.store, host: this.host })
     this.lifecycle = new RunLifecycleTracker({
       getService: options.get,
       isClosing: () => this.closing,
@@ -362,8 +378,8 @@ export class DotService {
         const dot = this.store.dotSessionId
         return dot !== undefined && !this.options.host.isRunning(dot)
       },
-      recipeHints: () => this.reflectionRecipeHints(),
-      sessions: () => this.reflectionSessions(options.store.lastReflectedAt),
+      recipeHints: () => this.recipes.reflectionRecipeHints(),
+      sessions: () => this.history.reflectionSessions(options.store.lastReflectedAt),
       ...options.log ? { log: options.log } : {},
     })
     this.pending.onChange(() => {
@@ -440,7 +456,7 @@ export class DotService {
       // drained backlog still resumes on the next tick.
       onPeriodic: () => {
         if (this.resetting) return
-        void this.captureRunUsage()
+        void this.runUsage.captureRunUsage()
         void this.reflection.tick().catch(() => undefined)
       },
       ...options.timer ? { timer: options.timer } : {},
@@ -1247,7 +1263,7 @@ export class DotService {
           }
           if (proposal.status !== 'pending') throw new DotError('dot/invalid', `proposal ${id} is already ${proposal.status}`)
           if (proposal.target.kind === 'setting') return await this.selfSettings.decideNow(proposal, allow)
-          if (proposal.target.kind === 'recipe') return { message: await this.decideRecipeProposalNow(proposal, allow, actor), changed: false }
+          if (proposal.target.kind === 'recipe') return { message: await this.recipes.decideRecipeProposalNow(proposal, allow, actor), changed: false }
           if (this.installingProposals.has(id)) throw new DotError('dot/invalid', `proposal ${id} is already being installed`)
           if (!allow) return { message: await this.decideInstallProposalNow(proposal, false), changed: false }
           const pm = this.options.capabilities?.pluginManager()
@@ -1604,7 +1620,7 @@ export class DotService {
     // itself be waiting for that lane, and holding the lane here would deadlock.
     this.updates.interrupt()
     this.resetting = true
-    this.usageStopped = true
+    this.runUsage.setStopped(true)
     return (async () => {
       let drainCompleted = false
       try {
@@ -1619,7 +1635,7 @@ export class DotService {
         throw failure
       } finally {
         this.resetting = false
-        this.usageStopped = false
+        this.runUsage.setStopped(false)
         if (!this.closing) {
           // Only a completed drain proves the old self-deploy chain settled;
           // a partial drain stays fail-closed instead of re-arming too early.
@@ -1636,7 +1652,7 @@ export class DotService {
   private async drainFactoryResetWork(): Promise<void> {
     this.selfDeployAbort.abort()
     this.lifecycle.abortAllQuietWaits(this.now(), 'factory-reset')
-    if (this.usageHandle !== undefined) { this.timer.clear(this.usageHandle); this.usageHandle = undefined }
+    this.runUsage.cancelTimer()
     this.reminders.cancel()
     this.updates.interrupt()
     await this.reflection.cancelActive()
@@ -1647,7 +1663,7 @@ export class DotService {
       this.watchedSync,
       this.knowledgeLane,
       this.selfDeployChain,
-      this.usagePass,
+      this.runUsage.pass,
     ])
   }
 
@@ -1716,8 +1732,8 @@ export class DotService {
         throw new DotError('dot/reset-incomplete', `Factory reset is incomplete: sessions were stopped and archived, but cleanup failed (${messageOf(failure)}). Some files may already have been removed; Dorothy's records and settings are retained. Request a new preview to retry.`)
       }
       const activeLocale = this.currentLocale ?? this.store.uiLocale
-      if (this.usageHandle !== undefined) { this.timer.clear(this.usageHandle); this.usageHandle = undefined }
-      await this.usagePass
+      this.runUsage.cancelTimer()
+      await this.runUsage.pass
       // Dot-owned MCP tokens leave the host credential store with the servers.
       const mcpRefs = dotOwnedCredentialRefs(Object.values(this.store.settings.mcpServers ?? {}))
       const credentialsRetained: string[] = []
@@ -1781,7 +1797,7 @@ export class DotService {
       })
       return { archived, archiveFailed, sessionId, at: this.now(), ...(credentialsRetained.length > 0 ? { credentialsRetained } : {}) }
     } finally {
-      this.usageStopped = false
+      this.runUsage.setStopped(false)
     }
   }
 
@@ -1872,7 +1888,7 @@ export class DotService {
   serialSettings<T>(work: () => Promise<T>): Promise<T> { return this.serial(work) }
 
   board(): BoardView {
-    this.scheduleRunUsage()
+    this.runUsage.scheduleRunUsage()
     const view = this.store.board(this.pending.list())
     return view.work ? { ...view, work: view.work.map(item => this.withRetryStatus(item)) } : view
   }
@@ -2220,104 +2236,19 @@ export class DotService {
     this.armIdleCheck()
     // Runs that terminalized before this start still have their sessions'
     // events around, so one capture pass backfills their cost up front.
-    await this.captureRunUsage()
+    await this.runUsage.captureRunUsage()
   }
 
   /** The human removed a reminder in the board. */
   removeSchedule(id: string): Promise<boolean> { return this.track(() => this.reminders.remove(id)) }
 
-  // ---- run usage: cost recorded after a run settles ---------------------
+  manageRecipe(args: Record<string, unknown>): Promise<string> { return this.recipes.manageRecipe(args) }
 
-  private usageHandle: unknown
-  private usagePass: Promise<void> | undefined
-  private usageWanted = false
-  private usageSeenRevision = -1
-  /** Runs that failed to read during the current drain; cleared when it ends. */
-  private readonly usageFailed = new Set<string>()
-  /** Set while a factory reset wipes the book: no pass may start or commit. */
-  private usageStopped = false
+  reflectionRecipePropose(args: Record<string, unknown>): Promise<string> { return this.recipes.reflectionRecipePropose(args) }
 
-  /**
-   * Debounced capture re-armed whenever the work revision moved since the last
-   * board read. Usage is metadata and does not move the revision, so no extra
-   * pass is scheduled by a capture itself.
-   */
-  private scheduleRunUsage(): void {
-    if (this.closing || this.usageStopped || this.usageSeenRevision === this.store.work.revision) return
-    this.usageSeenRevision = this.store.work.revision
-    if (this.usageHandle !== undefined) this.timer.clear(this.usageHandle)
-    this.usageHandle = this.timer.set(() => {
-      this.usageHandle = undefined
-      void this.captureRunUsage()
-    }, 2000)
-  }
+  async searchHistory(input: { query: string; sessionId?: string; scope?: string; tools?: boolean; limit?: number; since?: string; signal?: AbortSignal }): Promise<string> { return this.history.searchHistory(input) }
 
-  /** At most one pass at a time; another request during it queues one follow-up. */
-  private captureRunUsage(): Promise<void> {
-    if (this.usageStopped || this.closing) return Promise.resolve()
-    if (this.usagePass) {
-      this.usageWanted = true
-      return this.usagePass
-    }
-    this.usageWanted = false
-    const pass = this.captureRunUsageNow()
-      .catch(error => this.options.log?.(`dsh-dot: run usage capture failed: ${messageOf(error)}`))
-      .finally(() => {
-        this.usagePass = undefined
-        if (this.usageWanted && !this.closing) void this.captureRunUsage()
-      })
-    this.usagePass = pass
-    return pass
-  }
-
-  /**
-   * Backfill bounded per pass: terminal runs whose session still exists and
-   * whose usage was never committed. A read or write failure skips the run so
-   * the next pass retries it.
-   */
-  private async captureRunUsageNow(): Promise<void> {
-    const candidates = this.store.work.listRuns()
-      .filter(run => runIsTerminal(run) && run.sessionId !== undefined && run.usage === undefined && !this.usageFailed.has(run.id))
-      .slice(0, 20)
-    let recorded = 0
-    for (const run of candidates) {
-      if (this.closing || this.usageStopped) return
-      if (await this.captureRunUsageFor(run.id)) recorded += 1
-      else this.usageFailed.add(run.id)
-    }
-    // Usage does not move the work revision, so the panel needs the store's
-    // change signal (the same one other writes use) to fetch the new numbers.
-    if (recorded > 0) this.store.workChanged()
-    // A full batch means the backlog continues: chain a follow-up pass through
-    // the shared usageWanted slot. Runs that already failed in this drain are
-    // skipped so one unreadable session cannot loop the chain; a non-full
-    // pass ends the drain and they become eligible again on the next trigger.
-    if (candidates.length === 20) this.usageWanted = true
-    else this.usageFailed.clear()
-  }
-
-  /** Read one terminal run's session events and persist its cost. Returns true when usage is now recorded. */
-  private async captureRunUsageFor(runId: string): Promise<boolean> {
-    const run = this.store.work.run(runId)
-    const sessionId = run?.sessionId
-    if (!run || !runIsTerminal(run) || run.usage !== undefined || sessionId === undefined) return run?.usage !== undefined
-    try {
-      const events = await this.host.readEvents(sessionId)
-      let firstAt: number | undefined
-      let lastAt: number | undefined
-      for (const event of events) {
-        if (typeof event.time !== 'number') continue
-        firstAt ??= event.time
-        lastAt = event.time
-      }
-      const wallMs = Math.max(0, firstAt !== undefined && lastAt !== undefined ? lastAt - firstAt : run.updatedAt - run.createdAt)
-      const recorded = await this.store.work.recordRunUsage(run.id, usageFromEvents(events) ?? ZERO_USAGE, wallMs)
-      return !('code' in recorded)
-    } catch (error) {
-      this.options.log?.(`dsh-dot: usage for run ${run.id} was not captured: ${messageOf(error)}`)
-      return false
-    }
-  }
+  async readHistory(input: { sessionId: string; seq?: number; before?: number; after?: number; tools?: boolean }): Promise<string> { return this.history.readHistory(input) }
 
   // ---- tool operations -------------------------------------------------
 
@@ -2423,7 +2354,7 @@ export class DotService {
       ? this.manageWorkAction(args, { origin })
       : this.serial(() => this.manageWorkAction(args, { origin }))
     // Settling runs earn their token/wall cost whether or not the panel is open.
-    return work.finally(() => this.scheduleRunUsage())
+    return work.finally(() => this.runUsage.scheduleRunUsage())
   }
 
   private async manageWorkAction(args: Record<string, unknown>, internal?: { readonly origin?: RunOrigin }): Promise<string> {
@@ -2445,7 +2376,7 @@ export class DotService {
       const dispatchChange = changeId
         ? this.store.work.change(changeId)
         : namedRun ? this.store.work.change(namedRun.changeId) : undefined
-      const pinnedRecipe = dispatchChange ? this.taggedRecipe(dispatchChange) : undefined
+      const pinnedRecipe = dispatchChange ? this.recipes.taggedRecipe(dispatchChange) : undefined
       const pinnedBody = pinnedRecipe && dispatchChange?.recipe ? recipeBodyAt(pinnedRecipe, dispatchChange.recipe.revision) : undefined
       const message = typeof args.instruction === 'string' ? args.instruction : typeof args.message === 'string' ? args.message : ''
       const instruction = pinnedBody?.notes ? `Recipe notes:\n${pinnedBody.notes}${message ? `\n\n${message}` : ''}` : message
@@ -2708,7 +2639,7 @@ export class DotService {
     // no pass has reached it yet.
     let run = this.store.work.sessionRun(sessionId)
     if (run && runIsTerminal(run) && run.usage === undefined) {
-      await this.captureRunUsageFor(run.id)
+      await this.runUsage.captureRunUsageFor(run.id)
       run = this.store.work.run(run.id)
     }
     const cost = run?.usage
@@ -2866,7 +2797,7 @@ export class DotService {
   /** Recipes as the Tasks panel's Recipes filter renders them. */
   recipeBoard(): readonly import('./contracts.ts').RecipeBoardRow[] {
     return this.store.recipes.map(recipe => {
-      const live = this.liveRecipeChanges(recipe.id)
+      const live = this.recipes.liveRecipeChanges(recipe.id)
       return {
         id: recipe.id, name: recipe.name, revision: recipe.revision, updatedAt: recipe.updatedAt,
         stats: recipeRevisionStats(recipe, live),
@@ -2877,47 +2808,9 @@ export class DotService {
         reminders: this.store.schedules
           .filter(row => row.recipe === recipe.id && !onceDelivered(row))
           .map(row => ({ id: row.id, title: row.title, nextAt: row.nextAt })),
-        ...(this.recipeProposalView(recipe) ? { proposal: this.recipeProposalView(recipe) } : {}),
+        ...(this.recipes.recipeProposalView(recipe) ? { proposal: this.recipes.recipeProposalView(recipe) } : {}),
       }
     })
-  }
-
-  private pendingRecipeProposal(recipeId: string): Proposal | undefined {
-    return this.store.pendingProposalWhere(row => row.target.kind === 'recipe' && row.target.recipeId === recipeId)
-  }
-
-  private recipeProposalPatch(proposal: Proposal): RecipeProposalPatch | undefined {
-    if (typeof proposal.after !== 'object' || proposal.after === null) return undefined
-    return proposal.after as RecipeProposalPatch
-  }
-
-  private recipeProposalTargetRevision(proposal: Proposal): number | undefined {
-    if (typeof proposal.after !== 'object' || proposal.after === null) return undefined
-    const revision = (proposal.after as { targetRevision?: unknown }).targetRevision
-    return typeof revision === 'number' && Number.isInteger(revision) && revision > 0 ? revision : undefined
-  }
-
-  /** The pending proposal as the Recipes view renders it, with the base body for the revise diff. */
-  private recipeProposalView(recipe: RecipeRecord, proposal = this.pendingRecipeProposal(recipe.id)): RecipeProposalView | undefined {
-    if (!proposal || proposal.target.kind !== 'recipe') return undefined
-    const target = proposal.target
-    const version = target.baseRevision === recipe.revision ? recipe : recipeVersionAt(recipe, target.baseRevision)
-    const targetRevision = this.recipeProposalTargetRevision(proposal)
-    const patch = this.recipeProposalPatch(proposal)
-    return {
-      id: proposal.id, kind: target.action, origin: proposal.source === 'detector' ? 'detector' : 'reflection',
-      baseRevision: target.baseRevision,
-      ...(target.action === 'restore' && targetRevision !== undefined ? { targetRevision } : {}),
-      ...(target.action === 'revise' && patch ? { patch } : {}),
-      ...(version ? { base: {
-        goal: version.goal,
-        ...(version.notes !== undefined ? { notes: version.notes } : {}),
-        requirementsFromGoal: requirementsFollowGoal(version),
-        requirements: version.requirements ?? [],
-        constraints: version.constraints ?? [],
-      } } : {}),
-      reason: proposal.reason, createdAt: proposal.createdAt,
-    }
   }
 
   proposalViews(includeRecipeHistory = false): readonly ProposalView[] {
@@ -2935,523 +2828,9 @@ export class DotService {
       return {
         ...row,
         recipeName: recipe?.name ?? target.recipeId,
-        ...(recipe ? { recipe: this.recipeProposalView(recipe, proposal) } : {}),
+        ...(recipe ? { recipe: this.recipes.recipeProposalView(recipe, proposal) } : {}),
       }
     })
-  }
-
-  // ---- task recipes: saved, versioned work orders -----------------------
-
-  async manageRecipe(args: Record<string, unknown>): Promise<string> {
-    const action = typeof args.action === 'string' ? args.action : ''
-    if (action === 'decide') {
-      if (typeof args.proposal_id !== 'string' || !args.proposal_id.trim() || typeof args.allow !== 'boolean') {
-        throw new DotError('dot/invalid', 'decide requires proposal_id and a boolean allow')
-      }
-      return this.decideProposal(args.proposal_id.trim(), args.allow, 'dot')
-    }
-    return this.track(async () => {
-      if (action === 'read' || action === 'list') await this.captureRunUsage()
-      return this.serial(() => this.manageRecipeAction(args))
-    })
-  }
-
-  private async manageRecipeAction(args: Record<string, unknown>): Promise<string> {
-    const action = typeof args.action === 'string' ? args.action : ''
-    if (action === 'list') return this.recipeListText()
-    if (action === 'save') return this.recipeSave(args)
-    if (action === 'read' || action === 'revise' || action === 'restore' || action === 'remove') {
-      const recipe = this.requireRecipe(typeof args.recipe === 'string' ? args.recipe : '')
-      if (action === 'read') return this.recipeReadText(recipe)
-      if (action === 'remove') {
-        await this.store.deleteRecipe(recipe.id)
-        return `Removed recipe ${recipe.id} "${recipe.name}".`
-      }
-      return action === 'revise' ? this.recipeRevise(recipe, args) : this.recipeRestore(recipe, args)
-    }
-    throw new DotError('dot/invalid', `unknown recipe action ${action}`)
-  }
-
-  private requireRecipe(ref: string): RecipeRecord {
-    const recipe = ref ? this.store.recipe(ref) : undefined
-    if (!recipe) {
-      const known = this.store.recipes.map(row => `${row.id} "${row.name}"`).join(', ')
-      throw new DotError('dot/invalid', `unknown recipe ${ref || '(missing recipe)'}; saved recipes: ${known || 'none'}`)
-    }
-    return recipe
-  }
-
-  /**
-   * Body fields from tool args over a base body: an absent argument keeps the
-   * base field, an explicitly empty string clears it. The result is validated
-   * with the same contract a change input must pass, so a stored recipe can
-   * never fail a create for shape reasons.
-   */
-  private recipeArgsBody(base: Partial<RecipeBody> | undefined, args: Record<string, unknown>): Omit<RecipeBody, 'requirements'> & { readonly requirements?: readonly Requirement[] } {
-    const raw = (key: string): string | undefined => typeof args[key] === 'string' ? args[key] : undefined
-    const text = (key: string, fallback?: string): string | undefined => {
-      const given = raw(key)
-      return given === undefined ? fallback : given.trim() || undefined
-    }
-    const goal = text('goal', base?.goal)
-    if (!goal?.trim()) throw new DotError('dot/invalid', 'goal must be a non-empty English sentence')
-    const requirements = args.requirements === undefined ? base?.requirements : requirementList(args.requirements)
-    const constraints = args.constraints === undefined ? base?.constraints : constraintList(args.constraints)
-    const dir = text('dir', base?.dir)
-    if (dir !== undefined && !isAbsolute(dir)) throw new DotError('dot/invalid', 'dir must be an absolute directory')
-    let access = base?.access
-    const accessRaw = raw('access')
-    if (accessRaw !== undefined) {
-      if (accessRaw === 'read' || accessRaw === 'write') access = accessRaw
-      else if (!accessRaw.trim()) access = undefined
-      else throw new DotError('dot/invalid', 'access must be "read" or "write"')
-    }
-    let humanReview = base?.humanReview
-    if (args.human_review !== undefined) humanReview = args.human_review === true ? true : undefined
-    let isolation = base?.isolation
-    const isolationRaw = raw('isolation')
-    if (isolationRaw !== undefined) {
-      if (isolationRaw === 'worktree') isolation = 'worktree'
-      else if (isolationRaw === 'none' || !isolationRaw.trim()) isolation = undefined
-      else throw new DotError('dot/invalid', 'isolation must be "none" or "worktree"')
-    }
-    const problem = inputContractError(requirements ?? [], [], constraints)
-    if (problem) throw new DotError('dot/invalid', problem)
-    const notes = text('notes', base?.notes)
-    const deliverableLanguage = text('deliverable_language', base?.deliverableLanguage)
-    const preset = text('preset', base?.preset)
-    const model = text('model', base?.model)
-    return {
-      goal,
-      ...(requirements !== undefined ? { requirements } : {}),
-      ...(constraints && constraints.length > 0 ? { constraints } : {}),
-      ...(notes !== undefined ? { notes } : {}),
-      ...(deliverableLanguage !== undefined ? { deliverableLanguage } : {}),
-      ...(dir !== undefined ? { dir } : {}),
-      ...(preset !== undefined ? { preset } : {}),
-      ...(model !== undefined ? { model } : {}),
-      ...(access !== undefined ? { access } : {}),
-      ...(humanReview !== undefined ? { humanReview } : {}),
-      ...(isolation !== undefined ? { isolation } : {}),
-    }
-  }
-
-  private async recipeSave(args: Record<string, unknown>): Promise<string> {
-    const name = (typeof args.name === 'string' ? args.name : '').trim()
-    if (!name) throw new DotError('dot/invalid', 'save requires name')
-    if (this.store.recipe(name)) throw new DotError('dot/invalid', `a recipe named "${name}" exists already; revise it instead`)
-    const fromTask = typeof args.from_task === 'string' ? args.from_task : ''
-    let base: RecipeBody | undefined
-    if (fromTask) {
-      const change = this.store.work.change(fromTask)
-      if (!change) throw new DotError('dot/invalid', `unknown change ${fromTask}`)
-      const material = this.store.work.input(change.currentInputRef)
-      const lastWork = this.store.work.listRuns()
-        .filter(run => run.changeId === change.id && run.kind === 'work')
-        .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))[0]
-      const fromChange = this.recipeDirFromChange(change)
-      base = {
-        goal: material?.goal ?? '',
-        requirements: material?.requirements ?? [],
-        ...(material?.requirementsFromGoal !== undefined ? { requirementsFromGoal: material.requirementsFromGoal } : {}),
-        ...(material?.constraints ? { constraints: material.constraints } : {}),
-        ...(material?.deliverableLanguage ? { deliverableLanguage: material.deliverableLanguage } : {}),
-        dir: fromChange.dir,
-        ...(fromChange.isolation !== undefined ? { isolation: fromChange.isolation } : {}),
-        ...(lastWork?.expectedPreset ? { preset: lastWork.expectedPreset } : {}),
-        ...(lastWork?.access ? { access: lastWork.access } : {}),
-      }
-    }
-    const body = this.recipeArgsBody(base, args)
-    if (args.requirements !== undefined && body.requirements === undefined) {
-      throw new DotError('dot/invalid', 'requirements must be a JSON array')
-    }
-    const requirementsFromGoal = args.requirements === undefined && (base === undefined || requirementsFollowGoal(base))
-    const requirements = requirementsFromGoal ? goalRequirements(body.goal) : body.requirements ?? goalRequirements(body.goal)
-    if (!body.dir) throw new DotError('dot/invalid', 'save requires an absolute dir (or from_task)')
-    const now = this.now()
-    let id = ''
-    do { id = `rcp-${randomUUID().slice(0, 6)}` } while (this.store.recipe(id))
-    const record: RecipeRecord = { ...body, requirements, requirementsFromGoal, dir: body.dir, id, name, revision: 1, history: [], outcomes: [], createdAt: now, updatedAt: now }
-    await this.store.putRecipe(record)
-    return `Saved recipe ${record.id} "${record.name}" rev 1.`
-  }
-
-  private async recipeRevise(recipe: RecipeRecord, args: Record<string, unknown>): Promise<string> {
-    const reason = (typeof args.reason === 'string' ? args.reason : '').trim()
-    if (!reason) throw new DotError('dot/invalid', 'revise requires reason naming what changed')
-    const body = this.recipeArgsBody(recipe, args)
-    const explicitRequirements = args.requirements !== undefined
-    if (explicitRequirements && body.requirements === undefined) {
-      throw new DotError('dot/invalid', 'requirements must be a JSON array')
-    }
-    const requirementsFromGoal = !explicitRequirements && requirementsFollowGoal(recipe)
-    const requirements = explicitRequirements
-      ? body.requirements!
-      : requirementsFromGoal ? goalRequirements(body.goal) : recipe.requirements
-    const name = (typeof args.name === 'string' && args.name.trim() ? args.name.trim() : recipe.name)
-    const clash = this.store.recipe(name)
-    if (clash && clash.id !== recipe.id) throw new DotError('dot/invalid', `a recipe named "${name}" exists already`)
-    if (sameRecipeBody({ ...body, requirements, requirementsFromGoal, name }, recipe)) {
-      throw new DotError('dot/invalid', 'revise changes nothing')
-    }
-    const next = reviseRecipeRecord(recipe, { ...body, requirements, requirementsFromGoal, name, reason }, this.now())
-    await this.store.putRecipe(next)
-    return `Revised recipe ${recipe.id} "${name}" → rev ${next.revision}.`
-  }
-
-  private async recipeRestore(recipe: RecipeRecord, args: Record<string, unknown>): Promise<string> {
-    const reason = (typeof args.reason === 'string' ? args.reason : '').trim()
-    if (!reason) throw new DotError('dot/invalid', 'restore requires reason')
-    const revision = typeof args.revision === 'number' && Number.isInteger(args.revision) ? args.revision : undefined
-    const version = revision === undefined ? undefined : recipeVersionAt(recipe, revision)
-    if (revision === undefined || !version) {
-      const known = recipe.history.map(row => row.revision).join(', ')
-      throw new DotError('dot/invalid', `no revision ${revision ?? '?'} in ${recipe.id} history${known ? ` (recorded: ${known})` : ''}`)
-    }
-    const clash = this.store.recipe(version.name)
-    if (clash && clash.id !== recipe.id) throw new DotError('dot/invalid', `a recipe named "${version.name}" exists already`)
-    const next = reviseRecipeRecord(recipe, { ...recipeBody(version), name: version.name, reason }, this.now())
-    await this.store.putRecipe(next)
-    return `Restored recipe ${recipe.id} "${version.name}" to rev ${revision} content as rev ${next.revision}.`
-  }
-
-  // ---- recipe proposals -------------------------------------------------
-
-  /** Persist a pending proposal; at most one pending per recipe. */
-  private async newRecipeProposal(input: {
-    recipe: RecipeRecord
-    kind: 'restore' | 'revise'
-    targetRevision?: number
-    patch?: RecipeProposalPatch
-    reason: string
-    origin: 'reflection'
-  }): Promise<Proposal | undefined> {
-    if (this.pendingRecipeProposal(input.recipe.id)) return undefined
-    let id = ''
-    do { id = `rpp-${randomUUID().slice(0, 6)}` } while (this.store.proposal(id))
-    const proposal: Proposal = {
-      id,
-      source: input.origin,
-      target: {
-        kind: 'recipe',
-        recipeId: input.recipe.id,
-        baseRevision: input.recipe.revision,
-        action: input.kind,
-      },
-      before: null,
-      after: input.kind === 'restore'
-        ? { ...(input.targetRevision !== undefined ? { targetRevision: input.targetRevision } : {}) }
-        : input.patch ?? {},
-      reason: input.reason,
-      status: 'pending',
-      createdAt: this.now(),
-    }
-    // The recipe may be gone by the write (a reset or a delete raced the sweep);
-    // a proposal without its recipe is an orphan that survives restart.
-    if (!this.store.recipes.some(row => row.id === input.recipe.id)) return undefined
-    await this.store.putProposal(proposal)
-    this.queueRecipeNotice(`Recipe proposal ${proposal.id} for ${input.recipe.id} "${input.recipe.name}" (${input.kind}, ${input.origin}): ${input.reason} Review it and decide with dot_recipe action=decide.`, true)
-    return proposal
-  }
-
-  private queueRecipeNotice(text: string, wake = false): void {
-    const kind = 'recipe-proposal'
-    const sessionId = this.store.dotSessionId ?? ''
-    const notice: Notice = {
-      sessionId, kind, text, at: this.now(),
-      display: { kind, sessionId, summary: text },
-    }
-    if (wake) this.batcher.push(notice)
-    else this.batcher.hold(notice)
-  }
-
-  /**
-   * The reflection pass files one recipe proposal. `restore` names an earlier
-   * revision; `revise` carries the same fields dot_recipe revise accepts, with
-   * requirements/constraints as JSON strings like the tool schema declares.
-   */
-  async reflectionRecipePropose(args: Record<string, unknown>): Promise<string> {
-    return this.track(() => this.serial(async () => {
-      const recipe = this.requireRecipe(typeof args.recipe === 'string' ? args.recipe : '')
-      const reason = (typeof args.reason === 'string' ? args.reason : '').trim()
-      if (!reason) throw new DotError('dot/invalid', 'propose requires reason')
-      const action = args.action
-      if (action !== 'restore' && action !== 'revise') throw new DotError('dot/invalid', 'action must be "restore" or "revise"')
-      if (this.pendingRecipeProposal(recipe.id)) throw new DotError('dot/invalid', `a proposal is already pending for recipe ${recipe.id}`)
-      if (action === 'restore') {
-        const revision = typeof args.revision === 'number' && Number.isInteger(args.revision) ? args.revision : undefined
-        if (revision === undefined || !recipeVersionAt(recipe, revision)) {
-          throw new DotError('dot/invalid', `no revision ${revision ?? '?'} in ${recipe.id} history (recorded: ${recipe.history.map(row => row.revision).join(', ') || 'none'})`)
-        }
-        const proposal = await this.newRecipeProposal({ recipe, kind: 'restore', targetRevision: revision, reason, origin: 'reflection' })
-        return `Proposed restoring recipe ${recipe.id} "${recipe.name}" to rev ${revision} content (proposal ${proposal!.id}); Dorothy will review it.`
-      }
-      const body = this.recipeArgsBody(recipe, args)
-      // Parse the JSON-string fields through the same validators a revise
-      // uses; requirementList tolerates unparsable strings, so an explicit
-      // value that parsed to nothing is rejected like recipeRevise does.
-      const patchRequirements = args.requirements !== undefined ? requirementList(args.requirements) : undefined
-      if (args.requirements !== undefined && patchRequirements === undefined) {
-        throw new DotError('dot/invalid', 'requirements must be a JSON array')
-      }
-      const patch: RecipeProposalPatch = {
-        ...(args.goal !== undefined ? { goal: body.goal } : {}),
-        ...(patchRequirements !== undefined ? { requirements: patchRequirements } : {}),
-        ...(args.constraints !== undefined ? { constraints: constraintList(args.constraints) ?? [] } : {}),
-        ...(args.notes !== undefined ? { notes: body.notes ?? '' } : {}),
-      }
-      if (Object.keys(patch).length === 0) throw new DotError('dot/invalid', 'revise proposal needs at least one of goal, requirements, constraints, notes')
-      // A patch that merges into the current body unchanged is refused at
-      // submit, like recipeRevise's 'revise changes nothing'.
-      if (sameRecipeBody({ ...mergedRecipeBody(recipe, patch), name: recipe.name }, recipe)) {
-        throw new DotError('dot/invalid', 'revise proposal changes nothing')
-      }
-      const proposal = await this.newRecipeProposal({ recipe, kind: 'revise', patch, reason, origin: 'reflection' })
-      return `Proposed revising recipe ${recipe.id} "${recipe.name}" (proposal ${proposal!.id}); Dorothy will review it.`
-    }))
-  }
-
-  /**
-   * Approval applies through the same revise/restore paths dot uses; a recipe
-   * that moved past baseRevision marks the proposal stale instead of applying.
-   * The caller owns the settings serial lane.
-   */
-  private async decideRecipeProposalNow(proposal: Proposal, allow: boolean, actor: 'human' | 'dot'): Promise<string> {
-    if (proposal.target.kind !== 'recipe') throw new DotError('dot/invalid', `proposal ${proposal.id} is not a recipe proposal`)
-    const target = proposal.target
-    const decidedAt = this.now()
-    if (!allow) {
-      await this.store.putProposal({ ...proposal, status: 'declined', decidedAt })
-      if (actor === 'human') this.queueRecipeNotice(`Recipe proposal ${proposal.id} for ${target.recipeId} was declined by the human.`)
-      return `Declined recipe proposal ${proposal.id}.`
-    }
-    const recipe = this.store.recipes.find(row => row.id === target.recipeId)
-    if (!recipe) {
-      await this.store.putProposal({ ...proposal, status: 'stale', decidedAt })
-      throw new DotError('dot/invalid', `recipe ${target.recipeId} no longer exists`)
-    }
-    if (recipe.revision !== target.baseRevision) {
-      await this.store.putProposal({ ...proposal, status: 'stale', decidedAt })
-      throw new DotError('dot/invalid', `recipe ${recipe.id} is now rev ${recipe.revision}; proposal ${proposal.id} was made against rev ${target.baseRevision} and is stale`)
-    }
-    const reason = `Approved proposal ${proposal.id}: ${proposal.reason}`
-    let text: string
-    if (target.action === 'restore') {
-      text = await this.recipeRestore(recipe, { revision: this.recipeProposalTargetRevision(proposal), reason })
-    } else {
-      const patch = this.recipeProposalPatch(proposal) ?? {}
-      const patchArgs: Record<string, unknown> = { reason }
-      if (patch.goal !== undefined) patchArgs.goal = patch.goal
-      if (patch.requirements !== undefined) patchArgs.requirements = patch.requirements
-      if (patch.constraints !== undefined) patchArgs.constraints = patch.constraints
-      if (patch.notes !== undefined) patchArgs.notes = patch.notes
-      text = await this.recipeRevise(recipe, patchArgs)
-    }
-    await this.store.putProposal({ ...proposal, status: 'approved', decidedAt })
-    if (actor === 'human') this.queueRecipeNotice(`Recipe proposal ${proposal.id} for ${recipe.id} "${recipe.name}" was approved by the human. ${text}`)
-    return `${text} Proposal ${proposal.id} approved.`
-  }
-
-  /**
-   * The [recipes] section of the reflection instruction: up to three recipes
-   * with at least three finished outcomes on the current revision, most recent
-   * result first so a recipe with new outcomes is not crowded out, with
-   * objective per-revision counts for earlier restorable revisions.
-   */
-  private reflectionRecipeHints(): string {
-    const finished = (row: { readonly accepted: number; readonly cancelled: number }) => row.accepted + row.cancelled
-    const candidates = this.store.recipes
-      .map(recipe => {
-        const live = this.liveRecipeChanges(recipe.id)
-        return { recipe, live, latest: mergeRecipeOutcomes(recipe.outcomes, live)[0]?.at ?? 0 }
-      })
-      .sort((a, b) => b.latest - a.latest)
-    const rows: string[] = []
-    for (const { recipe, live } of candidates) {
-      if (rows.length >= 3) break
-      const stats = recipeRevisionStats(recipe, live)
-      const current = stats.find(row => row.revision === recipe.revision)
-      if (!current || finished(current) < 3) continue
-      const earlier = stats
-        .filter(row => row.revision < recipe.revision && recipeVersionAt(recipe, row.revision) !== undefined && finished(row) >= 1)
-        .slice(0, 3)
-        .map(row => `  rev ${row.revision}: ${row.accepted} accepted, ${row.cancelled} cancelled, ${(row.failedRounds / finished(row)).toFixed(1)} failed rounds avg${row.avgTokens !== undefined ? `, avg per accepted ${formatTokens(row.avgTokens)} tok` : ''}`)
-      rows.push([`- ${recipe.id} "${recipe.name}" rev ${recipe.revision} — ${recipeStatsLine(recipe, live)}`, ...earlier].join('\n'))
-    }
-    return rows.join('\n')
-  }
-
-  /** Live changes tagged with a recipe, reduced to what its stats need. */
-  private liveRecipeChanges(recipeId: string): LiveRecipeChange[] {
-    const runs = this.store.work.listRuns()
-    return this.store.work.listChanges().flatMap(change => {
-      if (change.recipe?.id !== recipeId) return []
-      const own = runs.filter(run => run.changeId === change.id)
-      const terminal = changeIsTerminal(change, own)
-      return [{
-        changeId: change.id,
-        title: change.title,
-        revision: change.recipe.revision,
-        terminal,
-        accepted: change.closeout !== undefined,
-        failedRounds: terminal ? this.store.work.failedRoundsAcrossInputs(change.id) : 0,
-        ...runCostTotals(own),
-        at: change.updatedAt,
-      }]
-    })
-  }
-
-  private recipeListText(): string {
-    const rows = this.store.recipes
-    if (rows.length === 0) return 'No recipes.'
-    return rows.map(recipe => `${recipe.id} "${recipe.name}" rev ${recipe.revision} — ${recipeStatsLine(recipe, this.liveRecipeChanges(recipe.id))}`).join('\n')
-  }
-
-  private recipeReadText(recipe: RecipeRecord): string {
-    const live = this.liveRecipeChanges(recipe.id)
-    return JSON.stringify({
-      id: recipe.id,
-      name: recipe.name,
-      revision: recipe.revision,
-      ...(recipe.reason !== undefined ? { reason: recipe.reason } : {}),
-      goal: recipe.goal,
-      requirements: recipe.requirements,
-      requirementsFromGoal: requirementsFollowGoal(recipe),
-      constraints: recipe.constraints ?? [],
-      ...(recipe.notes !== undefined ? { notes: recipe.notes } : {}),
-      ...(recipe.deliverableLanguage !== undefined ? { deliverableLanguage: recipe.deliverableLanguage } : {}),
-      ...(recipe.dir !== undefined ? { dir: recipe.dir } : {}),
-      ...(recipe.preset !== undefined ? { preset: recipe.preset } : {}),
-      ...(recipe.model !== undefined ? { model: recipe.model } : {}),
-      ...(recipe.access !== undefined ? { access: recipe.access } : {}),
-      ...(recipe.humanReview !== undefined ? { humanReview: recipe.humanReview } : {}),
-      ...(recipe.isolation !== undefined ? { isolation: recipe.isolation } : {}),
-      history: recipe.history.map(row => ({
-        ...recipeBody(row), requirementsFromGoal: requirementsFollowGoal(row),
-        revision: row.revision, name: row.name, ...(row.reason !== undefined ? { reason: row.reason } : {}), at: row.at,
-      })),
-      stats: recipeRevisionStats(recipe, live),
-      outcomes: mergeRecipeOutcomes(recipe.outcomes, live).slice(0, 10),
-      ...(this.pendingRecipeProposal(recipe.id) ? { pendingProposal: this.pendingRecipeProposal(recipe.id) } : {}),
-    })
-  }
-
-  /** The recipe a change tag names, when that exact recipe still exists. */
-  private taggedRecipe(change: ChangeRecord | undefined): RecipeRecord | undefined {
-    const tag = change?.recipe
-    if (!tag) return undefined
-    const recipe = this.store.recipe(tag.id)
-    return recipe && recipe.id === tag.id ? recipe : undefined
-  }
-
-  // ---- history: the record dot looks things up in ----------------------
-
-  /** The sessions a search covers, newest first: dot's own segments, then the sessions on its ledger. */
-  private historySessions(scope: 'all' | 'own' | 'tasks', since?: number): { sessionId: string; what: string; own: boolean }[] {
-    const out: { sessionId: string; what: string; own: boolean }[] = []
-    if (scope !== 'tasks') {
-      const current = this.store.dotSessionId
-      if (current) out.push({ sessionId: current, what: 'Your conversation, current session', own: true })
-    }
-    const rest: { readonly activity: number; readonly row: { sessionId: string; what: string; own: boolean } }[] = []
-    if (scope !== 'tasks') {
-      for (const past of this.store.pastSegments) {
-        if (since !== undefined && past.endedAt < since) continue
-        const span = past.startedAt > 0 ? ` (${stamp(past.startedAt)} to ${stamp(past.endedAt)})` : ` (until ${stamp(past.endedAt)})`
-        rest.push({ activity: past.endedAt, row: { sessionId: past.sessionId, what: `Your conversation, earlier session${span}`, own: true } })
-      }
-    }
-    if (scope !== 'own') {
-      for (const task of this.store.list()) {
-        if (since !== undefined && task.updatedAt < since && task.status === 'idle') continue
-        rest.push({ activity: task.updatedAt, row: { sessionId: task.sessionId, what: `Task "${task.title}"${task.status === 'archived' ? ' (archived)' : ''}`, own: false } })
-      }
-    }
-    rest.sort((a, b) => b.activity - a.activity)
-    return [...out, ...rest.map(item => item.row)]
-  }
-
-  /** Recent activity for reflection: stricter than search, so archived old tasks do not count as recent. */
-  private reflectionSessions(since?: number): { sessionId: string; what: string; own: boolean }[] {
-    const out: { sessionId: string; what: string; own: boolean }[] = []
-    const current = this.store.dotSessionId
-    if (current) out.push({ sessionId: current, what: 'Your conversation, current session', own: true })
-    const rest: { readonly activity: number; readonly row: { sessionId: string; what: string; own: boolean } }[] = []
-    for (const past of this.store.pastSegments) {
-      if (since !== undefined && past.endedAt < since) continue
-      const span = past.startedAt > 0 ? ` (${stamp(past.startedAt)} to ${stamp(past.endedAt)})` : ` (until ${stamp(past.endedAt)})`
-      rest.push({ activity: past.endedAt, row: { sessionId: past.sessionId, what: `Your conversation, earlier session${span}`, own: true } })
-    }
-    for (const task of this.store.list()) {
-      if (since !== undefined && task.updatedAt < since && task.status !== 'running') continue
-      rest.push({ activity: task.updatedAt, row: { sessionId: task.sessionId, what: `Task "${task.title}"${task.status === 'archived' ? ' (archived)' : ''}`, own: false } })
-    }
-    rest.sort((a, b) => b.activity - a.activity)
-    return [...out, ...rest.map(item => item.row)].slice(0, 50)
-  }
-
-  private describeSession(sessionId: string): { sessionId: string; what: string; own: boolean } {
-    return this.historySessions('all').find(row => row.sessionId === sessionId) ?? { sessionId, what: 'Session not on your ledger', own: false }
-  }
-
-  /**
-   * Find earlier messages. Every word of the query has to occur in one message;
-   * the search reads the session logs themselves, so nothing has to be kept in step.
-   */
-  async searchHistory(input: { query: string; sessionId?: string; scope?: string; tools?: boolean; limit?: number; since?: string; signal?: AbortSignal }): Promise<string> {
-    const terms = queryTerms(input.query)
-    if (terms.length === 0) throw new DotError('dot/invalid', 'query must hold at least one word')
-    const sinceAt = input.since === undefined ? undefined : Date.parse(input.since)
-    if (input.since !== undefined && (!/^\d{4}-\d{2}-\d{2}/.test(input.since) || Number.isNaN(sinceAt))) {
-      throw new DotError('dot/invalid', 'since must be an ISO 8601 date or date-time')
-    }
-    const scope = input.scope === 'own' || input.scope === 'tasks' ? input.scope : 'all'
-    const only = input.sessionId?.trim()
-    const candidates = only ? [this.describeSession(only)] : this.historySessions(scope, sinceAt)
-    const targets = candidates.slice(0, SEARCH_SESSIONS_MAX)
-    const limit = Math.max(1, Math.min(Math.trunc(input.limit ?? SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX))
-    const groups: SessionHits[] = []
-    let failed = 0
-    const batchSize = 8
-    for (let start = 0; start < targets.length; start += batchSize) {
-      input.signal?.throwIfAborted()
-      const batch = targets.slice(start, start + batchSize)
-      const results = await Promise.all(batch.map(async target => {
-        try {
-          const events = await this.host.readEvents(target.sessionId)
-          return { ok: true as const, target, events }
-        } catch (error) {
-          return { ok: false as const, target, error }
-        }
-      }))
-      input.signal?.throwIfAborted()
-      for (const item of results) {
-        if (!item.ok) {
-          if (only) throw new DotError('dot/unknown-session', `session ${only} could not be read: ${messageOf(item.error)}`)
-          failed++
-          continue
-        }
-        const rows = historyRows(item.events, input.tools === true, LOOKUP_TOOLS)
-        const hits = searchRows(sinceAt === undefined ? rows : rows.filter(row => row.at >= sinceAt), terms).reverse()
-        if (hits.length > 0) groups.push({ ...item.target, hits })
-      }
-    }
-    groups.sort((a, b) => b.hits[0]!.at - a.hits[0]!.at)
-    return formatSearch({ query: input.query.trim(), groups, limit, searched: targets.length - failed, skipped: candidates.length - targets.length, failed, readTool: TOOL.readHistory })
-  }
-
-  /** Read a stretch of one session word for word: around a position, or its last messages. */
-  async readHistory(input: { sessionId: string; seq?: number; before?: number; after?: number; tools?: boolean }): Promise<string> {
-    const sessionId = input.sessionId.trim()
-    if (!sessionId) throw new DotError('dot/invalid', 'session_id must be non-empty')
-    let events
-    try { events = await this.host.readEvents(sessionId) } catch (error) {
-      throw new DotError('dot/unknown-session', `session ${sessionId} could not be read: ${messageOf(error)}`)
-    }
-    const bound = (value: number | undefined) => Math.max(0, Math.min(Math.trunc(value ?? READ_ROWS_DEFAULT), READ_ROWS_MAX))
-    const window = windowRows(historyRows(events, input.tools === true, LOOKUP_TOOLS), { ...input.seq === undefined ? {} : { seq: Math.trunc(input.seq) }, before: bound(input.before), after: bound(input.after) })
-    return formatRead({ ...this.describeSession(sessionId), ...window })
   }
 
   // ---- agreements and cognition: what dot knows in every conversation ----
@@ -4281,7 +3660,7 @@ export class DotService {
     this.idleChecker.cancel()
     this.cancelFakeRunningTimer()
     this.cancelKeepalive()
-    if (this.usageHandle !== undefined) this.timer.clear(this.usageHandle)
+    this.runUsage.cancelTimer()
     if (this.settlingTimer !== undefined) clearInterval(this.settlingTimer)
     this.settlingTimer = undefined
     this.settlingRetries.clear()
@@ -4294,7 +3673,7 @@ export class DotService {
       await this.lane
       await Promise.allSettled([...this.inFlight])
       await this.ensuring?.catch(() => undefined)
-      await this.usagePass
+      await this.runUsage.pass
       await this.knowledgeLane
       await this.store.flush()
     })()
@@ -4891,7 +4270,7 @@ export class DotService {
         .sort((a, b) => a.updatedAt - b.updatedAt || Number(a.id.slice(2)) - Number(b.id.slice(2)))
       const excess = Math.max(0, terminal.length - Math.max(1, maxKeep ?? MAX_COMPLETED_CHANGES))
       for (const change of terminal.slice(0, excess)) {
-        for (const run of runs.filter(row => row.changeId === change.id)) await this.captureRunUsageFor(run.id)
+        for (const run of runs.filter(row => row.changeId === change.id)) await this.runUsage.captureRunUsageFor(run.id)
       }
       const { prunedChanges, keptArtifacts, sweptRows } = await this.store.pruneWorkHistory(maxKeep, async change => {
         // A leftover isolated worktree goes with its change; a branch carrying
@@ -4909,7 +4288,7 @@ export class DotService {
         // A tagged change records its terminal outcome on the recipe before its
         // rows are deleted; a removed recipe or an untagged change records none.
         const tag = change.recipe
-        const recipe = tag ? this.taggedRecipe(change) : undefined
+        const recipe = tag ? this.recipes.taggedRecipe(change) : undefined
         if (!tag || !recipe) return
         await this.store.putRecipe(upsertRecipeOutcome(recipe, {
           changeId: change.id, title: change.title, revision: tag.revision,
@@ -5656,7 +5035,7 @@ export class DotService {
     const userRequest = text('user_request')
     const deliverableLanguage = text('deliverable_language')
     const maxConcurrentRuns = typeof args.max_concurrent === 'number' ? args.max_concurrent : undefined
-    const recipe = text('recipe') === undefined ? undefined : this.requireRecipe(text('recipe')!)
+    const recipe = text('recipe') === undefined ? undefined : this.recipes.requireRecipe(text('recipe')!)
     const createTitle = title ?? recipe?.name
     const createGoal = goal ?? recipe?.goal
     const createDir = dir ?? recipe?.dir
@@ -5778,7 +5157,7 @@ export class DotService {
       constraints: material?.constraints ?? [],
       userRequest: material?.userRequest ?? null,
       deliverableLanguage: material?.deliverableLanguage ?? null,
-      ...(change.recipe ? { recipe: { id: change.recipe.id, name: this.taggedRecipe(change)?.name ?? null, revision: change.recipe.revision } } : {}),
+      ...(change.recipe ? { recipe: { id: change.recipe.id, name: this.recipes.taggedRecipe(change)?.name ?? null, revision: change.recipe.revision } } : {}),
       // lastEvent carries GitHub-authored title/summary (comment bodies etc.):
       // fence them as untrusted in tool output; the board keeps plain text.
       links: this.store.linksFor(changeId).map(link => link.lastEvent === undefined ? link : {

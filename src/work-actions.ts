@@ -6,7 +6,7 @@ import { normalize } from 'node:path'
 import { detectWorkspaceRoot } from './git-root.ts'
 import type { WorkIdleItem } from './idle-check.ts'
 import type { WorkLedgerItem } from './ledger.ts'
-import { DotError } from './service.ts'
+import { DotError } from './dot-error.ts'
 import {
   absoluteScopePath,
   canonicalPath,

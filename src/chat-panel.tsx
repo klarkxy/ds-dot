@@ -14,7 +14,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import { backendMissingText, backendOutdatedStore, writeSelfBackup } from './backend-state.ts'
-import { Board, boardCounts, type BoardFilter } from './board.tsx'
+import { Board, boardCounts, boardTotal, type BoardFilter } from './board.tsx'
 import { groupBoard, headerBoardCounts, isHumanPendingProposal, sessionLookup } from './board-groups.ts'
 import { filterVisibleChat } from './chat-filter.ts'
 import { formatToolDetail, parseNotice, permissionLabel, resolveSessionBadge, summarizeNotice, summarizeToolCall, summarizeToolGroup, type NoticeEntry, type ParsedNotice, type SessionBadge, type TaskLookup } from './chat-format.ts'
@@ -35,7 +35,7 @@ import { ProposalDiff } from './proposal-diff.tsx'
 import type { RenderFactorySlot } from '@klarkxy/dsh-plugin-kit/model-picker'
 import { cardCopy, fillText, formatDuration, formatTokens, formatWhen, intlLocale, t, toolLabel, type CopyLocale, type TextKey } from './ui-copy.ts'
 import { mergedRecipeBody } from './recipes.ts'
-import { WorkBoardPanel, type WorkApi } from './work-board.tsx'
+import { type WorkApi } from './work-board.tsx'
 import type { WorkAcceptPayload, PendingGlance, WorkBoardItem, WorkIntegratePayload, WorkReadRequest, WorkRejectPayload } from './work-board.ts'
 import { DotAvatar } from './whale.tsx'
 
@@ -75,8 +75,6 @@ export interface ChatApi extends SettingsApi, ContextApi, TrajectoryApi, Knowled
 /** deep-view's client card, read from its service when that plugin is installed. */
 export type CardComponent = ComponentType<{ sessionId: string; callId: string; presentation?: unknown; title?: unknown; view?: unknown; failed?: boolean; answer?: { id: string; action: string; values: Record<string, unknown> } }>
 
-const NO_PENDING: readonly PendingGlance[] = []
-const NO_WORK: readonly WorkBoardItem[] = []
 
 type Row =
   | { kind: 'item'; item: ChatItem; lead: boolean }
@@ -507,12 +505,7 @@ function TasksTab({ locale, view, api, workApi, boardError, pendingRemoveTitle, 
 }) {
   const [filter, setFilter] = useState<BoardFilter | 'recipes'>('all')
   const counts = boardCounts(view)
-  const totalCount = useMemo(() => {
-    if (!view) return 0
-    const groups = groupBoard(view)
-    const openWork = (view.work ?? []).filter(w => w.status !== 'done' && w.status !== 'cancelled').length
-    return openWork + groups.requests.length + groups.watched.length + view.schedules.length
-  }, [view])
+  const totalCount = boardTotal(view)
   const [recipes, recipesError, refreshRecipes] = useRecipes(api)
   const filters: readonly { value: BoardFilter | 'recipes'; label: string }[] = [
     { value: 'all', label: totalCount > 0 ? `${t(locale, 'filterAll')} (${totalCount})` : t(locale, 'filterAll') },
@@ -533,8 +526,7 @@ function TasksTab({ locale, view, api, workApi, boardError, pendingRemoveTitle, 
         </div>
       ) : null}
       {filter === 'recipes' ? <RecipesView locale={locale} api={api} rows={recipes} {...recipesError === undefined ? {} : { error: recipesError }} onChanged={() => { refreshRecipes(); onRetry() }} /> : null}
-      {workApi && filter !== 'watch' && filter !== 'recipes' ? <WorkBoardPanel locale={locale} api={workApi} filter={filter} items={view?.work ?? NO_WORK} pending={view?.pending ?? NO_PENDING} onChanged={onRetry} onOpenSession={onOpen} /> : null}
-      {filter !== 'recipes' ? <Board locale={locale} view={view} filter={filter} suppressEmpty={(view?.work?.length ?? 0) > 0 || (Boolean(workApi) && filter === 'all')} {...boardError === undefined ? {} : { error: boardError }} onOpen={onOpen} onRetry={onRetry} onRemoveSchedule={onRemoveSchedule} onUnwatch={sessionId => { if (!api.unwatch) return; void api.unwatch(sessionId).then(onRetry, onRetry) }} /> : null}
+      {filter !== 'recipes' ? <Board locale={locale} view={view} filter={filter} {...workApi ? { work: { api: workApi } } : {}} {...boardError === undefined ? {} : { error: boardError }} onOpen={onOpen} onRetry={onRetry} onRemoveSchedule={onRemoveSchedule} onUnwatch={sessionId => { if (!api.unwatch) return; void api.unwatch(sessionId).then(onRetry, onRetry) }} /> : null}
     </div>
   )
 }

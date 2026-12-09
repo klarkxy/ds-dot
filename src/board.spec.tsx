@@ -120,3 +120,71 @@ describe('Board', () => {
     await act(async () => root.unmount())
   })
 })
+
+describe('merged work board', () => {
+  const workItem = {
+    id: 'c-1', title: 'Ship', priority: 2, revision: 4, inputRef: 'in-4', control: 'open', status: 'review',
+    runs: [{ id: 'run-2', kind: 'review', phase: 'settling', cwd: 'H:/repo' }],
+    blockers: ['run-2'],
+    verification: { id: 'v-3', verdict: 'accept', subjectKey: 'subject-key-long', inputRef: 'in-4', inputRevision: 4 },
+    oversight: { requested: true, inputRef: 'in-4', inputRevision: 4 },
+    humanAction: { action: 'accept', expectedInputRef: 'in-4', expectedInputRevision: 4, expectedVerificationId: 'v-3', expectedSubjectKey: 'subject-key-long' },
+  } as const
+  const workApi = () => ({
+    workAccept: vi.fn(async () => {}), workReject: vi.fn(async () => {}),
+    workAnswer: vi.fn(async () => {}), workResume: vi.fn(async () => {}),
+  })
+  const hints = () => [...document.querySelectorAll('p.dsh-ui-hint')].length
+  const emptyView = { tasks: [], pending: [], schedules: [] }
+
+  it('shows exactly one empty hint per filter when the merged tab is empty', async () => {
+    for (const filter of ['all', 'waiting', 'active', 'watch'] as const) {
+      const { root } = await render(emptyView, { filter, work: { api: workApi() } })
+      expect(hints(), `filter ${filter}`).toBe(1)
+      expect(document.body.textContent).toContain('No tasks yet.')
+      expect(document.body.textContent).not.toContain('No open changes yet.')
+      await act(async () => root.unmount())
+    }
+  })
+
+  it('shows exactly one error row for the whole tab', async () => {
+    const { root } = await render(full, { error: 'offline', work: { api: workApi() } })
+    expect([...document.querySelectorAll('.dsh-ui-error')].length).toBe(1)
+    expect(document.body.textContent).toContain('offline')
+    await act(async () => root.unmount())
+  })
+
+  it('renders work changes and watched sessions together under all', async () => {
+    const withWork: BoardView = { ...full, work: [workItem] as never }
+    const { root } = await render(withWork, { work: { api: workApi() } })
+    expect(document.querySelector('[data-work-board]')).not.toBeNull()
+    expect(document.body.textContent).toContain('Ship')
+    expect(document.body.textContent).toContain('Watched one')
+    expect(document.body.textContent).toContain('Nightly')
+    expect(document.body.textContent).not.toContain('No tasks yet.')
+    expect(document.body.textContent).not.toContain('No open changes yet.')
+    await act(async () => root.unmount())
+  })
+
+  it('hides the work section under the watch filter', async () => {
+    const withWork: BoardView = { ...full, work: [workItem] as never }
+    const { root } = await render(withWork, { filter: 'watch', work: { api: workApi() } })
+    expect(document.querySelector('[data-work-board]')).toBeNull()
+    expect(document.body.textContent).not.toContain('Ship')
+    expect(document.body.textContent).toContain('Watched one')
+    await act(async () => root.unmount())
+  })
+
+  it('keeps the hint hidden when work rows are visible even if requests are empty', async () => {
+    const onlyWork: BoardView = { tasks: [], pending: [], schedules: [], work: [workItem] as never }
+    const { root } = await render(onlyWork, { work: { api: workApi() } })
+    expect(document.body.textContent).not.toContain('No tasks yet.')
+    await act(async () => root.unmount())
+  })
+
+  it('without a work prop the empty hint appears when nothing renders', async () => {
+    const { root } = await render(emptyView)
+    expect(hints()).toBe(1)
+    await act(async () => root.unmount())
+  })
+})

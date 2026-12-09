@@ -3,6 +3,8 @@ import type { AttentionItem, BoardView, PendingView, ProposalView, TaskRecord } 
 import type { DotCardRecord } from './card-state.ts'
 import { acceptPayload, groupWork, lookRequest, parseWorkLook, workLane } from './work-board.ts'
 
+export const BOARD_ROOT = 'dsh-dot-board'
+
 /** How many finished tasks the collapsed group lists once opened. */
 export const FINISHED_SHOWN = 50
 

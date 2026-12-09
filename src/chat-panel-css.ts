@@ -1,4 +1,4 @@
-import { settingsCss } from './settings-panel.tsx'
+import { settingsCss } from './settings-css.ts'
 
 // Selectors spell the root out (.dsh-dot-chat = CHAT_ROOT) so the repository scope check can read them.
 export const chatCss = settingsCss + `

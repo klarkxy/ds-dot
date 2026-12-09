@@ -122,9 +122,15 @@ export function useBoard(api: ChatApi, feedBoardRev?: number): [BoardView | unde
   return [view, error, useCallback(() => setRound(value => value + 1), [])]
 }
 
-/** Proposal badge count: same settle-then-schedule rhythm as useBoard, paused in a hidden tab. */
-export function useProposalCount(api: ChatApi, enabled: boolean): readonly [number, (next: number) => void] {
-  const [count, setCount] = useState(0)
+/**
+ * Generic visibility-aware poller: the next tick is scheduled only after the
+ * current request settles, requests never overlap, a hidden tab pauses the
+ * cadence, becoming visible runs at once, and teardown aborts in-flight work.
+ * `run` is read through a ref, so callers need not memoize it.
+ */
+export function useVisibilityPoll(run: (signal: AbortSignal) => Promise<unknown>, periodMs: number, enabled: boolean, deps: readonly unknown[]): void {
+  const runRef = useRef(run)
+  runRef.current = run
   useEffect(() => {
     if (!enabled) return
     const lifetime = new AbortController()
@@ -133,15 +139,13 @@ export function useProposalCount(api: ChatApi, enabled: boolean): readonly [numb
     const schedule = () => {
       if (lifetime.signal.aborted || isPageHidden() || inFlight) return
       if (timer !== undefined) clearTimeout(timer)
-      timer = setTimeout(() => { timer = undefined; run() }, BOARD_POLL_MS)
+      timer = setTimeout(() => { timer = undefined; tick() }, periodMs)
     }
-    const run = () => {
+    const tick = () => {
       if (lifetime.signal.aborted || inFlight) return
       if (timer !== undefined) { clearTimeout(timer); timer = undefined }
       inFlight = true
-      api.proposals(lifetime.signal).then(rows => {
-        if (!lifetime.signal.aborted) setCount(rows.filter(isHumanPendingProposal).length)
-      }, () => {}).finally(() => {
+      Promise.resolve(runRef.current(lifetime.signal)).then(() => {}, () => {}).finally(() => {
         inFlight = false
         schedule()
       })
@@ -150,17 +154,31 @@ export function useProposalCount(api: ChatApi, enabled: boolean): readonly [numb
       if (isPageHidden()) {
         if (timer !== undefined) { clearTimeout(timer); timer = undefined }
       } else {
-        run()
+        tick()
       }
     }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
-    run()
+    tick()
     return () => {
       lifetime.abort()
       if (timer !== undefined) clearTimeout(timer)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [api, enabled])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, periodMs, ...deps])
+}
+
+/** Proposal badge count: same settle-then-schedule rhythm as useBoard, paused in a hidden tab. */
+export function useProposalCount(api: ChatApi, enabled: boolean): readonly [number, (next: number) => void] {
+  const [count, setCount] = useState(0)
+  useVisibilityPoll(
+    signal => api.proposals(signal).then(rows => {
+      if (!signal.aborted) setCount(rows.filter(isHumanPendingProposal).length)
+    }, () => {}),
+    BOARD_POLL_MS,
+    enabled,
+    [api],
+  )
   return [count, setCount]
 }
 

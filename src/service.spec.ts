@@ -2798,6 +2798,20 @@ describe('DotService WorkBook sessions', () => {
     await h.service.dispose()
   })
 
+  it('rejects an invalid dispatch access instead of silently degrading it to read-only', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await expect(h.service.manageTask({
+      action: 'dispatch',
+      dir: '/proj',
+      title: 'Bad access',
+      message: 'go',
+      access: 'execute',
+    })).rejects.toMatchObject({ code: 'dot/invalid', message: 'access must be "read" or "write"' })
+    expect(h.store.work.listRuns()).toEqual([])
+    await h.service.dispose()
+  })
+
   it('propagates github-poll and inbox-github origin into manageTask during an inbox turn and clears on say/idle', async () => {
     const h = setup()
     await h.service.ensureDot()
@@ -5205,6 +5219,20 @@ describe('task recipes', () => {
     await h.service.manageTask({ action: 'dispatch', task_id: bugTask.id, instruction: 'fix the defect' })
     const bugRun = h.store.work.listRuns().find(row => row.changeId === bugTask.id)!
     expect(bugRun.kind).toBe('work')
+    await h.service.dispose()
+  })
+
+  it('reads the pinned recipe revision when inheriting a starter default role', async () => {
+    const h = setup()
+    const cwd = dir()
+    await h.service.manageRecipe({ action: 'import_starters', dir: cwd, starter: 'review' })
+    const created = JSON.parse(await h.service.manageTask({ action: 'create', recipe: 'starter:review' })) as { id: string }
+    await h.service.manageRecipe({ action: 'revise', recipe: 'starter:review', name: 'renamed-review', notes: 'custom review notes', reason: 'renamed after tasks started' })
+
+    await h.service.manageTask({ action: 'dispatch', task_id: created.id, instruction: 'review the delivery' })
+
+    const run = h.store.work.listRuns().find(row => row.changeId === created.id)!
+    expect(run.kind).toBe('review')
     await h.service.dispose()
   })
 
@@ -10812,11 +10840,11 @@ describe('background rollover lane and immutable turn origin', () => {
   })
 
   function gateSummarize(h: ReturnType<typeof setup>) {
-    let entered = false
+    let entries = 0
     let release: () => void = () => {}
     const gate = new Promise<void>(done => { release = done })
-    h.host.summarize = async () => { entered = true; await gate; return 'GATED NOTE' }
-    return { release, entered: () => entered }
+    h.host.summarize = async () => { entries += 1; await gate; return 'GATED NOTE' }
+    return { release, entered: () => entries > 0, count: () => entries }
   }
 
   // A transcript past the verbatim budget, so the handoff needs the summarize pass.
@@ -10837,6 +10865,31 @@ describe('background rollover lane and immutable turn origin', () => {
     await idle
     expect(h.store.dotSessionId).not.toBe(dot)
     expect(h.store.segment?.reason).toBe('context-full')
+    await h.service.dispose()
+  })
+
+  it('clears a requested segment consumed by a synchronous rollover before the off-lane commit', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    h.events.set(dot, longEvents())
+    h.service.requestSegment('focus next')
+    const summarize = gateSummarize(h)
+    const background = h.service.onDotIdle(dot)
+    await vi.waitFor(() => expect(summarize.count()).toBe(1))
+    const manual = h.service.newSegment()
+    await vi.waitFor(() => expect(summarize.count()).toBe(2))
+    summarize.release()
+    const manualSession = await manual
+    await background
+
+    expect(manualSession).not.toBe(dot)
+    expect(h.store.dotSessionId).toBe(manualSession)
+    expect(h.store.segment?.reason).toBe('manual')
+    const creates = h.calls.filter(call => call.startsWith('create-dot')).length
+    await h.service.say('continue')
+    expect(h.store.dotSessionId).toBe(manualSession)
+    expect(h.store.segment?.reason).toBe('manual')
+    expect(h.calls.filter(call => call.startsWith('create-dot'))).toHaveLength(creates)
     await h.service.dispose()
   })
 
@@ -10919,6 +10972,33 @@ describe('background rollover lane and immutable turn origin', () => {
     await h.service.say('hi')
     await h.service.manageTask({ action: 'dispatch', dir: '/proj', title: 'Human task', message: 'go', access: 'read' })
     expect(h.store.work.listRuns()[0]!.origin).toEqual({ strength: 'explicit', source: 'user' })
+    await h.service.dispose()
+  })
+
+  it('keeps the github turn origin when a human say arrives while that turn still runs', async () => {
+    const h = setup()
+    const dot = await h.service.ensureDot()
+    await h.service.submitInbox(githubPollEvent())
+    await h.service.flushNotices()
+    h.running.add(dot)
+    await h.service.say('human follow-up')
+    await h.service.manageTask({ action: 'dispatch', dir: '/proj', title: 'Follow-up task', message: 'investigate', access: 'read' })
+    expect(h.store.work.listRuns()[0]!.origin).toEqual({ strength: 'explicit', source: 'github-poll', sender: 'octocat' })
+    h.running.delete(dot)
+    await h.service.dispose()
+  })
+
+  it('restores the previous turn origin when a human say fails', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    await h.service.submitInbox(githubPollEvent())
+    await h.service.flushNotices()
+    const realSay = h.host.say
+    h.host.say = async (..._args: Parameters<typeof realSay>) => { throw new Error('send failed') }
+    await expect(h.service.say('hi')).rejects.toThrow('send failed')
+    h.host.say = realSay
+    await h.service.manageTask({ action: 'dispatch', dir: '/proj', title: 'Still github', message: 'investigate', access: 'read' })
+    expect(h.store.work.listRuns()[0]!.origin).toEqual({ strength: 'explicit', source: 'github-poll', sender: 'octocat' })
     await h.service.dispose()
   })
 })

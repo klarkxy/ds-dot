@@ -62,7 +62,7 @@ import { COGNITION_PROMPT_ENTRIES_DEFAULT, type AgreementEntry, type CognitionEn
 import { deliverPeer, guardRunWriteTool, PeerLedger, refreshChildSeals, sealChildSession, type PeerSendInput } from './peer.ts'
 import { PendingHub, type PendingAnswer } from './pending.ts'
 import { personaSection } from './persona.ts'
-import { goalRequirements, recipeBodyAt, recipeRequirements, recipeRevisionStats, requirementsFollowGoal, upsertRecipeOutcome, type LiveRecipeChange } from './recipes.ts'
+import { goalRequirements, recipeBodyAt, recipeRequirements, recipeRevisionStats, recipeVersionAt, requirementsFollowGoal, upsertRecipeOutcome, type LiveRecipeChange } from './recipes.ts'
 import { ReflectionRunner, reflectionCognitionLine } from './reflection.ts'
 import { ReminderClock } from './reminders.ts'
 import { routeRequest } from './rules.ts'
@@ -924,7 +924,8 @@ export class DotService {
     await this.serial(async () => {
       const documents = this.resolveFileReceipts(fileIds)
       const dot = await this.ready()
-      this.turnOrigin = Object.freeze({ sessionId: dot, origin: undefined })
+      const previousOrigin = this.turnOrigin
+      if (!this.host.isRunning(dot)) this.turnOrigin = Object.freeze({ sessionId: dot, origin: undefined })
       // The human already wakes dot, so carried updates join the same message
       // instead of becoming a separate model turn of their own.
       const notices = this.liveNotices(this.batcher.take())
@@ -945,6 +946,7 @@ export class DotService {
         await this.host.say(dot, message, carried || undefined, cardReply?.answer, pictures.length > 0 ? pictures : undefined, notices.length ? formatNoticeDisplay(notices) : undefined, documents, batch ? { id: batch.id, refs: batch.refs } : undefined)
       } catch (error) {
         if (batch) this.noticeReads.delete(batch.id)
+        this.turnOrigin = previousOrigin
         this.batcher.requeueCarried(this.liveNotices(notices))
         throw error
       }
@@ -2393,8 +2395,14 @@ export class DotService {
         : namedRun ? this.store.work.change(namedRun.changeId) : undefined
       const pinnedRecipe = dispatchChange ? this.recipes.taggedRecipe(dispatchChange) : undefined
       const pinnedBody = pinnedRecipe && dispatchChange?.recipe ? recipeBodyAt(pinnedRecipe, dispatchChange.recipe.revision) : undefined
+      const pinnedVersion = pinnedRecipe && dispatchChange?.recipe ? recipeVersionAt(pinnedRecipe, dispatchChange.recipe.revision) ?? pinnedRecipe : pinnedRecipe
       // A named reservation keeps its own resolution; only fresh dispatches inherit the recipe's default role.
-      const role = explicitRole ?? (namedRun ? undefined : this.recipes.defaultRoleFor(pinnedRecipe))
+      const role = explicitRole ?? (namedRun ? undefined : this.recipes.defaultRoleFor(pinnedVersion))
+      let access: RunAccess | undefined
+      if (typeof args.access === 'string') {
+        if (args.access !== 'read' && args.access !== 'write') throw new DotError('dot/invalid', 'access must be "read" or "write"')
+        access = args.access
+      }
       const message = typeof args.instruction === 'string' ? args.instruction : typeof args.message === 'string' ? args.message : ''
       const instruction = pinnedBody?.notes ? `Recipe notes:\n${pinnedBody.notes}${message ? `\n\n${message}` : ''}` : message
       return this.startWorkSession({
@@ -2407,7 +2415,7 @@ export class DotService {
         ...(typeof args.goal === 'string' ? { goal: args.goal } : {}),
         ...(typeof args.priority === 'number' && (args.priority === 1 || args.priority === 2 || args.priority === 3) ? { priority: args.priority } : {}),
         ...(role !== undefined ? { role } : {}),
-        ...(typeof args.access === 'string' ? { access: args.access as RunAccess } : role !== 'review' && pinnedBody?.access !== undefined ? { access: pinnedBody.access } : {}),
+        ...(access !== undefined ? { access } : role !== 'review' && pinnedBody?.access !== undefined ? { access: pinnedBody.access } : {}),
         ...(typeof args.paths === 'string' ? { paths: args.paths } : Array.isArray(args.paths) ? { paths: JSON.stringify(args.paths) } : {}),
         ...(requestedRunId ? { runId: requestedRunId } : {}),
         ...(typeof args.expected_input_revision === 'number' ? { expectedInputRevision: args.expected_input_revision } : {}),
@@ -6343,8 +6351,11 @@ export class DotService {
    * @returns the session dot is in afterwards: the old one when the move could not be made.
    */
   private async rollover(from: string, reason: RolloverReason, knownEvents?: readonly RawEvent[]): Promise<string> {
+    const request = this.requestedSegment
     const prepared = await this.prepareRollover(from, reason, knownEvents)
-    return this.commitRollover(from, reason, prepared)
+    const next = await this.commitRollover(from, reason, prepared)
+    if (next !== from && this.requestedSegment === request) this.requestedSegment = undefined
+    return next
   }
 
   /**

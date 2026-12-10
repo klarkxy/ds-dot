@@ -24,8 +24,16 @@ export class RunUsageModule {
     if (this.usageHandle !== undefined) { this.deps.timer.clear(this.usageHandle); this.usageHandle = undefined }
   }
 
-  /** The factory-reset gate: a stopped usage book neither schedules nor captures. */
-  setStopped(stopped: boolean): void { this.usageStopped = stopped }
+  /** The factory-reset gate: a stopped usage book neither schedules nor captures and resets prior revision/failure state. */
+  setStopped(stopped: boolean): void {
+    this.usageStopped = stopped
+    if (stopped) {
+      this.cancelTimer()
+      this.usageWanted = false
+      this.usageSeenRevision = -1
+      this.usageFailed.clear()
+    }
+  }
 
   // ---- run usage: cost recorded after a run settles ---------------------
 
@@ -65,7 +73,7 @@ export class RunUsageModule {
       .catch(error => this.deps.log?.(`dsh-dot: run usage capture failed: ${messageOf(error)}`))
       .finally(() => {
         this.usagePass = undefined
-        if (this.usageWanted && !this.deps.isClosing()) void this.captureRunUsage()
+        if (this.usageWanted && !this.deps.isClosing() && !this.usageStopped) void this.captureRunUsage()
       })
     this.usagePass = pass
     return pass
@@ -83,9 +91,12 @@ export class RunUsageModule {
     let recorded = 0
     for (const run of candidates) {
       if (this.deps.isClosing() || this.usageStopped) return
-      if (await this.captureRunUsageFor(run.id)) recorded += 1
+      const ok = await this.captureRunUsageFor(run.id)
+      if (this.deps.isClosing() || this.usageStopped) return
+      if (ok) recorded += 1
       else this.usageFailed.add(run.id)
     }
+    if (this.deps.isClosing() || this.usageStopped) return
     // Usage does not move the work revision, so the panel needs the store's
     // change signal (the same one other writes use) to fetch the new numbers.
     if (recorded > 0) this.deps.store.workChanged()
@@ -99,11 +110,13 @@ export class RunUsageModule {
 
   /** Read one terminal run's session events and persist its cost. Returns true when usage is now recorded. */
   async captureRunUsageFor(runId: string): Promise<boolean> {
+    if (this.usageStopped || this.deps.isClosing()) return false
     const run = this.deps.store.work.run(runId)
     const sessionId = run?.sessionId
     if (!run || !runIsTerminal(run) || run.usage !== undefined || sessionId === undefined) return run?.usage !== undefined
     try {
       const events = await this.deps.host.readEvents(sessionId)
+      if (this.usageStopped || this.deps.isClosing()) return false
       let firstAt: number | undefined
       let lastAt: number | undefined
       for (const event of events) {

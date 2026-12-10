@@ -94,8 +94,8 @@ export function wrapClientBundle({ pkg, entry, chunks }) {
   const main = `window.__ModuleLoader__.load({
   id: ${JSON.stringify(pkg)},
   factory: (dshRequire) => {
-    var defs = {};
-    var cache = {};
+    var defs = Object.create(null);
+    var cache = Object.create(null);
     function localRequire(spec) {
       if (spec.slice(0, 9) === './client.' && spec.slice(-4) === '.cjs') {
         if (cache[spec]) return cache[spec].exports;
@@ -103,13 +103,28 @@ export function wrapClientBundle({ pkg, entry, chunks }) {
         if (!factory) throw new Error('client chunk not registered: ' + spec);
         var module = { exports: {} };
         cache[spec] = module;
-        factory(localRequire, module, module.exports);
+        try {
+          factory(localRequire, module, module.exports);
+        } catch (err) {
+          delete cache[spec];
+          throw err;
+        }
         return module.exports;
       }
       return dshRequire(spec);
     }
-    localRequire.async = function (spec) { return dshRequire.async(spec); };
-    localRequire.asset = function (spec) { return dshRequire.asset(spec); };
+    localRequire.async = function (spec) {
+      if (typeof dshRequire.async !== 'function') {
+        return Promise.reject(new Error('host does not support async client chunk loading: ' + spec));
+      }
+      return dshRequire.async(spec);
+    };
+    localRequire.asset = function (spec) {
+      if (typeof dshRequire.asset !== 'function') {
+        throw new Error('host does not support client asset resolution: ' + spec);
+      }
+      return dshRequire.asset(spec);
+    };
     function define(spec, factory) { if (!defs[spec]) defs[spec] = factory; }
 ${eagerDefs ? eagerDefs + '\n' : ''}    var require = localRequire;
     var module = { exports: {} };

@@ -165,10 +165,19 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     const restored = useMemo(() => valid ? checkedAnswer(props.answer, id, valid.view) : null, [props.answer, id, valid])
     const [localAnswer, setAnswer] = useState<Answer | null>(null)
     const [loadingDetail, setLoadingDetail] = useState(() => Boolean(valid?.interactive && id))
+    const [loadedId, setLoadedId] = useState<string | undefined>(undefined)
     const [pending, setPending] = useState(false)
     const [rpcExpired, setRpcExpired] = useState(false)
     const [busy, setBusy] = useState(false)
     const answering = useRef(false)
+    const activeId = useRef<string | undefined>(id)
+    activeId.current = id
+    const epochRef = useRef(0)
+    const mounted = useRef(true)
+    useEffect(() => {
+      mounted.current = true
+      return () => { mounted.current = false }
+    }, [])
     const [failed, setFailed] = useState(false)
     const [detailFailed, setDetailFailed] = useState(false)
     const [answerStatus, setAnswerStatus] = useState<'answered' | 'busy'>()
@@ -179,21 +188,44 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     const [notifyPending, setNotifyPending] = useState(false)
     const [retryBusy, setRetryBusy] = useState(false)
     const [retryFailed, setRetryFailed] = useState(false)
-    const answer = restored ?? localAnswer
+    // Gate all per-card state on loadedId === id so switching viewId on a mounted
+    // Card never flashes stale state from the previous card before the effect resets it.
+    const current = Boolean(id && loadedId === id)
+    const detailPending = Boolean(valid?.interactive && id && (loadingDetail || !current))
+    const effectiveLocalAnswer = localAnswer && id !== undefined && localAnswer.id === id ? localAnswer : null
+    const answer = restored ?? effectiveLocalAnswer
+    const effectivePending = current && pending
+    const effectiveRpcExpired = current && rpcExpired
+    const effectiveBusy = current && busy
+    const effectiveFailed = current && failed
+    const effectiveDetailFailed = current && detailFailed
+    const effectiveAnswerStatus = current ? answerStatus : undefined
+    const effectiveApprovalDetail = current ? approvalDetail : undefined
+    const effectiveDetailMissing = current && detailMissing
+    const effectiveNotifyPending = current && notifyPending
+    const effectiveRetryBusy = current && retryBusy
+    const effectiveRetryFailed = current && retryFailed
     // Derive expiry from either the RPC response or the live presentation metadata.
     // presentationExpired reflects the host snapshot and re-renders immediately when
     // the card transitions from valid to expired without a new RPC round-trip.
-    const expired = rpcExpired || presentationExpired
+    const expired = effectiveRpcExpired || presentationExpired
     useEffect(() => {
       let cancelled = false
+      epochRef.current += 1
+      answering.current = false
+      setBusy(false); setRetryBusy(false)
       setLoadingDetail(Boolean(valid?.interactive && id))
       setPending(false); setRpcExpired(false); setDetailFailed(false); setAnswerStatus(undefined); setFailed(false); setAnswer(null)
       setApprovalDetail(undefined); setDetailMissing(false)
       setNotifyPending(false); setRetryFailed(false)
-      if (!valid?.interactive || !id) return
+      if (!valid?.interactive || !id) {
+        setLoadedId(undefined)
+        return () => { cancelled = true; epochRef.current += 1 }
+      }
       // Restore card state from persisted record via card.detail.
       void call('card.detail', { viewId: id }).then(record => {
         if (cancelled) return
+        setLoadedId(id)
         setLoadingDetail(false)
         if (record !== null && typeof record === 'object') {
           const rec = record as { id?: unknown; expired?: unknown; approvalId?: unknown; approvalDetail?: unknown; notificationPending?: unknown; answer?: unknown }
@@ -216,53 +248,76 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
             setAnswerStatus('answered')
           } else setPending(true)
         } else setDetailFailed(true)
-      }, () => { if (!cancelled) { setDetailFailed(true); setLoadingDetail(false) } })
-      return () => { cancelled = true }
+      }, () => { if (!cancelled) { setLoadedId(id); setDetailFailed(true); setLoadingDetail(false) } })
+      return () => { cancelled = true; epochRef.current += 1 }
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [call, id, valid?.interactive])
     const submit = useCallback((action: string, values: Record<string, unknown>) => {
-      if (!id || !pending || expired || busy || answering.current) return
+      if (!id || !effectivePending || detailPending || expired || effectiveBusy || answering.current) return
+      const requestId = id
+      const requestEpoch = epochRef.current
+      const isCurrent = () => mounted.current && epochRef.current === requestEpoch && activeId.current === requestId
       answering.current = true
       setBusy(true); setFailed(false)
-      void call('card.answer', { viewId: id, action, values }).then(result => {
+      void call('card.answer', { viewId: requestId, action, values }).then(result => {
+        if (!isCurrent()) return
         const res = result !== null && typeof result === 'object' ? result as { notificationPending?: unknown } : null
         const np = res?.notificationPending === true
-        setAnswer({ id, action, values }); setPending(false)
+        setAnswer({ id: requestId, action, values }); setPending(false)
         setNotifyPending(np)
       }, async failure => {
+        if (!isCurrent()) return
         setPending(false)
         try {
-          const record = await call('card.detail', { viewId: id })
-          if (!record || typeof record !== 'object' || (record as { id?: unknown }).id !== id) {
+          const record = await call('card.detail', { viewId: requestId })
+          if (!isCurrent()) return
+          if (!record || typeof record !== 'object' || (record as { id?: unknown }).id !== requestId) {
             setDetailFailed(true)
             return
           }
           const rec = record as { expired?: unknown; answer?: unknown; notificationPending?: unknown }
           setNotifyPending(rec.notificationPending === true)
           if (rec.answer) {
-            setAnswer(valid ? checkedAnswer(rec.answer as Answer, id, valid.view) : null)
+            setAnswer(valid ? checkedAnswer(rec.answer as Answer, requestId, valid.view) : null)
             setAnswerStatus('answered')
           } else if (rec.expired === true) setRpcExpired(true)
           else if (/already being (answered|installed)/.test(String(failure))) setAnswerStatus('busy')
           else if (rec.expired === false && rec.notificationPending !== true) setPending(true)
-        } catch { setDetailFailed(true) }
+        } catch {
+          if (!isCurrent()) return
+          setDetailFailed(true)
+        }
         setFailed(true)
-      }).finally(() => { answering.current = false; setBusy(false) })
-    }, [call, id, pending, expired, busy, valid])
+      }).finally(() => {
+        if (!isCurrent()) return
+        answering.current = false
+        setBusy(false)
+      })
+    }, [call, id, effectivePending, detailPending, expired, effectiveBusy, valid])
     const retryNotification = useCallback(() => {
-      if (!id || retryBusy) return
+      if (!id || !effectiveNotifyPending || detailPending || effectiveRetryBusy) return
+      const requestId = id
+      const requestEpoch = epochRef.current
+      const isCurrent = () => mounted.current && epochRef.current === requestEpoch && activeId.current === requestId
       setRetryBusy(true); setRetryFailed(false)
-      void call('card.retryNotification', { viewId: id }).then(() => {
+      void call('card.retryNotification', { viewId: requestId }).then(() => {
+        if (!isCurrent()) return
         setNotifyPending(false)
-      }, () => setRetryFailed(true)).finally(() => setRetryBusy(false))
-    }, [call, id, retryBusy])
+      }, () => {
+        if (!isCurrent()) return
+        setRetryFailed(true)
+      }).finally(() => {
+        if (!isCurrent()) return
+        setRetryBusy(false)
+      })
+    }, [call, id, effectiveNotifyPending, detailPending, effectiveRetryBusy])
     if (!valid) return <div className="dvui-root" role="alert">{dict.invalid}</div>
     // An expired card is still shown (not settled/hidden) but its submit is disabled.
-    const canAnswer = valid.interactive && pending && !expired && answer === null && !notifyPending
+    const canAnswer = valid.interactive && effectivePending && !detailPending && !expired && answer === null && !effectiveNotifyPending
     // The approval layout requires the shape AND card.detail binding the view to an approval;
     // a model-built lookalike stack keeps the generic layout but still loses fence tags.
     const approvalShape = isApprovalView(valid.view)
-    const approval = approvalShape && (approvalDetail !== undefined || detailMissing)
+    const approval = approvalShape && (effectiveApprovalDetail !== undefined || effectiveDetailMissing)
     const dump = approval ? approvalDumpText(valid.view) : ''
     // checkedAnswer keeps validating against valid.view; only the widget loses the model dump.
     // For a bound approval card every text child is the server's model-facing fenced
@@ -278,23 +333,23 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
               : child),
           }
     const localNote = expired && !answer ? uiT(loc, 'cardsHint') : dict.local
-    const detailPanel = (approvalDetail !== undefined || detailMissing) && (
-      <ApprovalDetailPanel detail={approvalDetail} locale={loc} missing={detailMissing} />
+    const detailPanel = (effectiveApprovalDetail !== undefined || effectiveDetailMissing) && (
+      <ApprovalDetailPanel detail={effectiveApprovalDetail} locale={loc} missing={effectiveDetailMissing} />
     )
     const widget = (
       <WidgetCard title={approval ? '' : valid.title} view={shownView}
-        onSubmit={canAnswer ? submit : undefined} busy={busy || loadingDetail} answer={answer}
-        settled={answer !== null || (valid.interactive && !loadingDetail && !pending && answer === null) || notifyPending}
+        onSubmit={canAnswer ? submit : undefined} busy={effectiveBusy || detailPending} answer={answer}
+        settled={answer !== null || (valid.interactive && !detailPending && !effectivePending && answer === null) || effectiveNotifyPending}
         closed={expired && !answer}
         embedded={approval}
-        localOnly={valid.interactive && !loadingDetail && (!pending || expired) && answer === null && !notifyPending}
+        localOnly={valid.interactive && !detailPending && (!effectivePending || expired) && answer === null && !effectiveNotifyPending}
         localNote={localNote} t={t} labels={labels} Markdown={MarkdownText} ButtonComponent={CardButton} />
     )
     return (
       <div className="dvui-root">
         {approval ? (
           <div className="dsh-dot-approval-card" data-expired={expired && !answer ? '' : undefined}>
-            <ApprovalSummary detail={approvalDetail ?? null} dump={dump} locale={loc} />
+            <ApprovalSummary detail={effectiveApprovalDetail ?? null} dump={dump} locale={loc} />
             {detailPanel}
             {widget}
           </div>
@@ -304,19 +359,19 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
             {detailPanel}
           </>
         )}
-        {notifyPending && (
+        {effectiveNotifyPending && (
           <div className="dsh-dot-notify-retry" role="status">
             <span>{uiT(loc, 'notifyPending')}</span>
-            <button type="button" className="dsh-dot-retry-btn" disabled={retryBusy} onClick={retryNotification}>
+            <button type="button" className="dsh-dot-retry-btn" disabled={effectiveRetryBusy} onClick={retryNotification}>
               {uiT(loc, 'notifyRetry')}
             </button>
-            {retryFailed ? <span role="alert">{uiT(loc, 'notifyRetryFailed')}</span> : null}
+            {effectiveRetryFailed ? <span role="alert">{uiT(loc, 'notifyRetryFailed')}</span> : null}
           </div>
         )}
-        {detailFailed ? <p className="dsh-dot-card-status" data-tone="error" role="alert">{uiT(loc, 'cardDetailFailed')}</p> : null}
+        {effectiveDetailFailed ? <p className="dsh-dot-card-status" data-tone="error" role="alert">{uiT(loc, 'cardDetailFailed')}</p> : null}
         {expired && !answer && !valid.interactive ? <p className="dsh-dot-card-status" role="status">{uiT(loc, 'cardsHint')}</p> : null}
-        {answerStatus ? <p className="dsh-dot-card-status" role="status">{uiT(loc, answerStatus === 'answered' ? 'cardAnswered' : 'cardAnswerBusy')}</p> : null}
-        {failed && !notifyPending && !expired && !answerStatus ? <p className="dsh-dot-card-status" data-tone="error" role="alert">{dict.answerFailed}</p> : null}
+        {effectiveAnswerStatus ? <p className="dsh-dot-card-status" role="status">{uiT(loc, effectiveAnswerStatus === 'answered' ? 'cardAnswered' : 'cardAnswerBusy')}</p> : null}
+        {effectiveFailed && !effectiveNotifyPending && !expired && !effectiveAnswerStatus ? <p className="dsh-dot-card-status" data-tone="error" role="alert">{dict.answerFailed}</p> : null}
       </div>
     )
   }

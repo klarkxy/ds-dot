@@ -137,4 +137,49 @@ describe('wrapClientBundle multi-chunk transform', () => {
     expect(Object.keys(files)).toEqual(['client.js'])
     expect(files['client.js']).toContain('module.exports = { ok: true };')
   })
+
+  it('evicts failed chunk evaluations from cache and rejects cleanly when host lacks require.async', async () => {
+    const { files } = wrapClientBundle({
+      pkg,
+      entry: {
+        spec: './client.inner.cjs',
+        body: [
+          'var lazy = function () { return Promise.resolve().then(() => require("./client.flaky.cjs")); };',
+          'module.exports = { lazy: lazy };',
+        ].join('\n'),
+      },
+      chunks: [
+        {
+          spec: './client.flaky.cjs',
+          body: 'if (!globalThis.__flakyReady) { throw new Error("boom"); } module.exports = { ok: 42 };',
+        },
+      ],
+    })
+    type Reg = { id: string; chunk?: string; factory: (req: (spec: string) => unknown) => unknown }
+    const registered: Reg[] = []
+    const jsdomWindow = { __ModuleLoader__: { load(reg: Reg) { registered.push(reg) } } }
+    new Function('window', files['client.js'])(jsdomWindow)
+    const entryReg = registered.find(r => r.id === pkg && !r.chunk)!
+    const noAsyncRequire = () => { throw new Error('unexpected sync require') }
+    const entryExports = entryReg.factory(noAsyncRequire) as {
+      lazy(): Promise<unknown>
+      __dsDotChunks: { define(spec: string, factory: (...args: unknown[]) => void): void; require(spec: string): unknown }
+    }
+    await expect(entryExports.lazy()).rejects.toThrow(/host does not support async client chunk loading/)
+
+    new Function('window', files['client.flaky.js'])(jsdomWindow)
+    const flakyReg = registered.find(r => r.chunk === 'client.flaky.js')!
+    const ownerRequire = (spec: string) => {
+      if (spec === pkg) return entryExports
+      throw new Error('unexpected ' + spec)
+    }
+    delete (globalThis as Record<string, unknown>).__flakyReady
+    expect(() => flakyReg.factory(ownerRequire)).toThrow('boom')
+    ;(globalThis as Record<string, unknown>).__flakyReady = true
+    try {
+      expect(flakyReg.factory(ownerRequire)).toEqual({ ok: 42 })
+    } finally {
+      delete (globalThis as Record<string, unknown>).__flakyReady
+    }
+  })
 })

@@ -279,15 +279,23 @@ export function findStarterRecipe(ref: string): StarterRecipeSpec | undefined {
   return key ? BY_REF.get(key) : undefined
 }
 
+const REVIEW_STARTER_MARKER = /^Playbook: pstack interrogate \(default role=review, read-only\)\./m
+
 /**
  * Default dispatch role for a recipe without adding a persisted schema field:
- * returns `'review'` when the recipe is the official independent-review starter.
+ * returns `'review'` when the recipe is the official independent-review starter
+ * (matched by canonical name or its anchored starter playbook header).
  */
+const BY_CANONICAL_NAME = new Map<string, StarterRecipeSpec>(
+  [...STARTER_RECIPES, ...EXTRA_RECIPE_PATTERNS].map(spec => [spec.name.toLowerCase(), spec]),
+)
+
 export function starterDefaultRole(recipe: Pick<RecipeRecord, 'name' | 'notes'> | undefined): 'review' | undefined {
   if (!recipe) return undefined
-  const byName = findStarterRecipe(recipe.name)
-  if (byName?.defaultRole) return byName.defaultRole
-  if (recipe.notes?.includes('default role=review')) return 'review'
+  const key = recipe.name.trim().toLowerCase()
+  const byCanonical = BY_CANONICAL_NAME.get(key)
+  if (byCanonical?.defaultRole) return byCanonical.defaultRole
+  if (recipe.notes && REVIEW_STARTER_MARKER.test(recipe.notes)) return 'review'
   return undefined
 }
 

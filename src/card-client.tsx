@@ -165,10 +165,18 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     const restored = useMemo(() => valid ? checkedAnswer(props.answer, id, valid.view) : null, [props.answer, id, valid])
     const [localAnswer, setAnswer] = useState<Answer | null>(null)
     const [loadingDetail, setLoadingDetail] = useState(() => Boolean(valid?.interactive && id))
+    const [loadedId, setLoadedId] = useState<string | undefined>(undefined)
     const [pending, setPending] = useState(false)
     const [rpcExpired, setRpcExpired] = useState(false)
     const [busy, setBusy] = useState(false)
     const answering = useRef(false)
+    const activeId = useRef<string | undefined>(id)
+    activeId.current = id
+    const mounted = useRef(true)
+    useEffect(() => {
+      mounted.current = true
+      return () => { mounted.current = false }
+    }, [])
     const [failed, setFailed] = useState(false)
     const [detailFailed, setDetailFailed] = useState(false)
     const [answerStatus, setAnswerStatus] = useState<'answered' | 'busy'>()
@@ -179,6 +187,7 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     const [notifyPending, setNotifyPending] = useState(false)
     const [retryBusy, setRetryBusy] = useState(false)
     const [retryFailed, setRetryFailed] = useState(false)
+    const detailPending = loadingDetail || Boolean(valid?.interactive && id && loadedId !== id)
     const answer = restored ?? localAnswer
     // Derive expiry from either the RPC response or the live presentation metadata.
     // presentationExpired reflects the host snapshot and re-renders immediately when
@@ -186,14 +195,17 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     const expired = rpcExpired || presentationExpired
     useEffect(() => {
       let cancelled = false
+      answering.current = false
+      setBusy(false); setRetryBusy(false)
       setLoadingDetail(Boolean(valid?.interactive && id))
       setPending(false); setRpcExpired(false); setDetailFailed(false); setAnswerStatus(undefined); setFailed(false); setAnswer(null)
       setApprovalDetail(undefined); setDetailMissing(false)
       setNotifyPending(false); setRetryFailed(false)
-      if (!valid?.interactive || !id) return
+      if (!valid?.interactive || !id) { setLoadedId(undefined); return }
       // Restore card state from persisted record via card.detail.
       void call('card.detail', { viewId: id }).then(record => {
         if (cancelled) return
+        setLoadedId(id)
         setLoadingDetail(false)
         if (record !== null && typeof record === 'object') {
           const rec = record as { id?: unknown; expired?: unknown; approvalId?: unknown; approvalDetail?: unknown; notificationPending?: unknown; answer?: unknown }
@@ -216,45 +228,64 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
             setAnswerStatus('answered')
           } else setPending(true)
         } else setDetailFailed(true)
-      }, () => { if (!cancelled) { setDetailFailed(true); setLoadingDetail(false) } })
+      }, () => { if (!cancelled) { setLoadedId(id); setDetailFailed(true); setLoadingDetail(false) } })
       return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [call, id, valid?.interactive])
     const submit = useCallback((action: string, values: Record<string, unknown>) => {
       if (!id || !pending || expired || busy || answering.current) return
+      const requestId = id
       answering.current = true
       setBusy(true); setFailed(false)
-      void call('card.answer', { viewId: id, action, values }).then(result => {
+      void call('card.answer', { viewId: requestId, action, values }).then(result => {
+        if (!mounted.current || activeId.current !== requestId) return
         const res = result !== null && typeof result === 'object' ? result as { notificationPending?: unknown } : null
         const np = res?.notificationPending === true
-        setAnswer({ id, action, values }); setPending(false)
+        setAnswer({ id: requestId, action, values }); setPending(false)
         setNotifyPending(np)
       }, async failure => {
+        if (!mounted.current || activeId.current !== requestId) return
         setPending(false)
         try {
-          const record = await call('card.detail', { viewId: id })
-          if (!record || typeof record !== 'object' || (record as { id?: unknown }).id !== id) {
+          const record = await call('card.detail', { viewId: requestId })
+          if (!mounted.current || activeId.current !== requestId) return
+          if (!record || typeof record !== 'object' || (record as { id?: unknown }).id !== requestId) {
             setDetailFailed(true)
             return
           }
           const rec = record as { expired?: unknown; answer?: unknown; notificationPending?: unknown }
           setNotifyPending(rec.notificationPending === true)
           if (rec.answer) {
-            setAnswer(valid ? checkedAnswer(rec.answer as Answer, id, valid.view) : null)
+            setAnswer(valid ? checkedAnswer(rec.answer as Answer, requestId, valid.view) : null)
             setAnswerStatus('answered')
           } else if (rec.expired === true) setRpcExpired(true)
           else if (/already being (answered|installed)/.test(String(failure))) setAnswerStatus('busy')
           else if (rec.expired === false && rec.notificationPending !== true) setPending(true)
-        } catch { setDetailFailed(true) }
+        } catch {
+          if (!mounted.current || activeId.current !== requestId) return
+          setDetailFailed(true)
+        }
         setFailed(true)
-      }).finally(() => { answering.current = false; setBusy(false) })
+      }).finally(() => {
+        if (!mounted.current || activeId.current !== requestId) return
+        answering.current = false
+        setBusy(false)
+      })
     }, [call, id, pending, expired, busy, valid])
     const retryNotification = useCallback(() => {
       if (!id || retryBusy) return
+      const requestId = id
       setRetryBusy(true); setRetryFailed(false)
-      void call('card.retryNotification', { viewId: id }).then(() => {
+      void call('card.retryNotification', { viewId: requestId }).then(() => {
+        if (!mounted.current || activeId.current !== requestId) return
         setNotifyPending(false)
-      }, () => setRetryFailed(true)).finally(() => setRetryBusy(false))
+      }, () => {
+        if (!mounted.current || activeId.current !== requestId) return
+        setRetryFailed(true)
+      }).finally(() => {
+        if (!mounted.current || activeId.current !== requestId) return
+        setRetryBusy(false)
+      })
     }, [call, id, retryBusy])
     if (!valid) return <div className="dvui-root" role="alert">{dict.invalid}</div>
     // An expired card is still shown (not settled/hidden) but its submit is disabled.
@@ -283,11 +314,11 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     )
     const widget = (
       <WidgetCard title={approval ? '' : valid.title} view={shownView}
-        onSubmit={canAnswer ? submit : undefined} busy={busy || loadingDetail} answer={answer}
-        settled={answer !== null || (valid.interactive && !loadingDetail && !pending && answer === null) || notifyPending}
+        onSubmit={canAnswer ? submit : undefined} busy={busy || detailPending} answer={answer}
+        settled={answer !== null || (valid.interactive && !detailPending && !pending && answer === null) || notifyPending}
         closed={expired && !answer}
         embedded={approval}
-        localOnly={valid.interactive && !loadingDetail && (!pending || expired) && answer === null && !notifyPending}
+        localOnly={valid.interactive && !detailPending && (!pending || expired) && answer === null && !notifyPending}
         localNote={localNote} t={t} labels={labels} Markdown={MarkdownText} ButtonComponent={CardButton} />
     )
     return (

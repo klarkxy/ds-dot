@@ -43,6 +43,8 @@ describe('official starter recipes (#144)', () => {
     expect(rev.defaultRole).toBe('review')
     expect(starterDefaultRole({ name: rev.name, notes: rev.body.notes })).toBe('review')
     expect(starterDefaultRole({ name: 'custom-review-copy', notes: rev.body.notes })).toBe('review')
+    expect(starterDefaultRole({ name: 'Review', notes: 'Fix review comments' })).toBeUndefined()
+    expect(starterDefaultRole({ name: 'custom-fix', notes: 'Do not use default role=review here.' })).toBeUndefined()
     expect(starterDefaultRole({ name: inv.name, notes: inv.body.notes })).toBeUndefined()
     expect(starterDefaultRole({ name: bug.name, notes: bug.body.notes })).toBeUndefined()
     expect(starterDefaultRole({ name: feat.name, notes: feat.body.notes })).toBeUndefined()

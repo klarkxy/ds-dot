@@ -24,8 +24,16 @@ export class RunUsageModule {
     if (this.usageHandle !== undefined) { this.deps.timer.clear(this.usageHandle); this.usageHandle = undefined }
   }
 
-  /** The factory-reset gate: a stopped usage book neither schedules nor captures. */
-  setStopped(stopped: boolean): void { this.usageStopped = stopped }
+  /** The factory-reset gate: a stopped usage book neither schedules nor captures and resets prior revision/failure state. */
+  setStopped(stopped: boolean): void {
+    this.usageStopped = stopped
+    if (stopped) {
+      this.cancelTimer()
+      this.usageWanted = false
+      this.usageSeenRevision = -1
+      this.usageFailed.clear()
+    }
+  }
 
   // ---- run usage: cost recorded after a run settles ---------------------
 

@@ -179,10 +179,10 @@ Dorothy never writes her own *running* copy.
 
 Recipes saved from an isolated self-maintenance task store the original checkout plus `isolation: "worktree"`, so they still run after the temporary worktree is removed.
 
-Dorothy can save a successful, recurring delivery as a recipe and revise or restore it based on recorded outcomes. She tells you what changed. Reflection can propose revisions or restores, but only the main Dorothy session decides whether to apply them. Decisions remain in Proposed changes; ask Dorothy to restore an earlier revision if needed. Neither a saved recipe nor inbox content starts a new recipe run without an existing instruction to do so.
+Dorothy can also import the four official starter recipes (`investigation`, `bug-fix`, `feature`, `review`, plus the opt-in `debt-collector` pattern) via `dot_recipe` `action=import_starters` (`starter:review` defaults to `role=review`). Dorothy can save a successful, recurring delivery as a recipe and revise or restore it based on recorded outcomes. She tells you what changed. Reflection can propose revisions or restores, but only the main Dorothy session decides whether to apply them. Decisions remain in Proposed changes; ask Dorothy to restore an earlier revision if needed. Neither a saved recipe nor inbox content starts a new recipe run without an existing instruction to do so.
 
 ---
 
 ## Upgrading from earlier versions
 
-Reminders, agreements, cognition, settings, and current task records carry over (storage domain v12 still opens v1–v11 rows; back up your profile before upgrading if you might roll back). The `memory` settings lock is now `agreements` (re-lock agreements once if previously locked). Legacy tickets, `memory.md`, old custom-policy text, and retired settings field names are no longer read or migrated.
+Reminders, agreements, cognition, settings, and current task records carry over (storage domain v14 still opens v1–v13 rows; back up your profile before upgrading if you might roll back). The `memory` settings lock is now `agreements` (re-lock agreements once if previously locked). Legacy tickets, `memory.md`, old custom-policy text, and retired settings field names are no longer read or migrated.

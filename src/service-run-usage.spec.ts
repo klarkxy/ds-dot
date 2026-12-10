@@ -91,4 +91,18 @@ describe('RunUsageModule', () => {
     await module.captureRunUsage()
     expect(usageWrites).toHaveLength(0)
   })
+
+  it('clears seen revision and pending timer on stop so post-reset work at the same revision still schedules', () => {
+    const run = terminalRun('run-1', 'sess-1')
+    const { deps, timer } = makeDeps({ runs: [run], events: usageEvents })
+    const module = new RunUsageModule(deps)
+    module.scheduleRunUsage()
+    expect(timer.pending).toHaveLength(1)
+    module.setStopped(true)
+    expect(timer.pending).toHaveLength(0)
+    module.setStopped(false)
+    // After factory reset work.revision restarts and can match the pre-reset value (1).
+    module.scheduleRunUsage()
+    expect(timer.pending).toHaveLength(1)
+  })
 })

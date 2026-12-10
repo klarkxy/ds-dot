@@ -22,6 +22,7 @@ function terminalRun(id: string, sessionId: string): RunRecord {
 function makeDeps(overrides: Partial<{
   runs: RunRecord[]
   events: RawEvent[]
+  readEvents: (sessionId: string) => Promise<RawEvent[]>
   closing: boolean
 }>) {
   const usageWrites: unknown[] = []
@@ -43,7 +44,7 @@ function makeDeps(overrides: Partial<{
   }
   const deps: RunUsageModuleDeps = {
     store: store as never,
-    host: { readEvents: async () => overrides.events ?? [] } as never,
+    host: { readEvents: overrides.readEvents ?? (async () => overrides.events ?? []) } as never,
     timer,
     isClosing: () => overrides.closing ?? false,
   }
@@ -104,5 +105,38 @@ describe('RunUsageModule', () => {
     // After factory reset work.revision restarts and can match the pre-reset value (1).
     module.scheduleRunUsage()
     expect(timer.pending).toHaveLength(1)
+  })
+
+  it('aborts an in-flight capture cleanly when setStopped(true) runs mid-readEvents', async () => {
+    const run = terminalRun('run-1', 'sess-1')
+    let releaseRead: ((events: RawEvent[]) => void) | undefined
+    let readCount = 0
+    const { deps, usageWrites, changed } = makeDeps({
+      runs: [run],
+      readEvents: () => {
+        readCount += 1
+        if (readCount === 1) {
+          return new Promise<RawEvent[]>(resolve => { releaseRead = resolve })
+        }
+        return Promise.resolve(usageEvents)
+      },
+    })
+    const module = new RunUsageModule(deps)
+    const inFlight = module.captureRunUsage()
+    // Queue a follow-up while the first pass is in flight, then trigger factory-reset stop.
+    void module.captureRunUsage()
+    module.setStopped(true)
+    releaseRead!(usageEvents)
+    await inFlight
+
+    expect(usageWrites).toHaveLength(0)
+    expect(changed()).toBe(0)
+    expect(readCount).toBe(1)
+
+    // Re-enabling after reset must still capture run-1 (not poisoned in usageFailed).
+    module.setStopped(false)
+    await module.captureRunUsage()
+    expect(usageWrites).toHaveLength(1)
+    expect(changed()).toBe(1)
   })
 })

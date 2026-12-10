@@ -88,6 +88,7 @@ function load(settings: { current: DotSettings; segment?: Seg; notes?: string; c
       currentAgreementsBlock: () => settings.notes ?? '',
       currentCognitionBlock: () => settings.cognition ?? '',
       readGithub: async (args: string, signal?: AbortSignal) => JSON.stringify({ args, hasSignal: signal instanceof AbortSignal }),
+      manageRecipe: async (args: Record<string, unknown>) => JSON.stringify(args),
       homeDir: guardHome,
       readRoots: () => guardRoots,
       capabilityGate: async () => undefined,
@@ -290,6 +291,20 @@ describe('dot tools', () => {
     expect(workspace.description).toContain('read')
     const view = load().find(row => row.name === 'show_view') as { description: string }
     for (const node of ['steps', 'math', 'flow', 'explore', 'map']) expect(view.description).toContain(node)
+  })
+
+  it('exposes import_starters and the starter parameter on dot_recipe and forwards them verbatim', async () => {
+    const tool = load().find(row => row.name === TOOL.recipe) as {
+      parameters: { properties: { action: { enum: string[] }; starter: Record<string, unknown> } }
+      execute(args: unknown): Promise<string>
+    }
+    expect(tool.parameters.properties.action.enum).toEqual(['list', 'read', 'save', 'revise', 'restore', 'remove', 'decide', 'import_starters'])
+    expect(tool.parameters.properties.starter).toMatchObject({ type: 'string' })
+    expect(tool.parameters.properties.starter).not.toHaveProperty('enum')
+    expect(JSON.parse(await tool.execute({ action: 'import_starters', dir: '/abs', starter: 'review' }))).toEqual({ action: 'import_starters', dir: '/abs', starter: 'review' })
+    const withoutStarter = JSON.parse(await tool.execute({ action: 'import_starters', dir: '/abs' })) as Record<string, unknown>
+    expect(withoutStarter).toEqual({ action: 'import_starters', dir: '/abs' })
+    expect(withoutStarter).not.toHaveProperty('starter')
   })
 
   it('does not tell the model a review is read-only or that closeout takes a settled review', () => {

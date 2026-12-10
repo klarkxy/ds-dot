@@ -5184,6 +5184,30 @@ describe('task recipes', () => {
     await h.service.dispose()
   })
 
+  it('inherits starter recipe default roles only when dispatch omits role', async () => {
+    const h = setup()
+    const cwd = dir()
+    await h.service.manageRecipe({ action: 'import_starters', dir: cwd, starter: 'review' })
+    await h.service.manageRecipe({ action: 'import_starters', dir: cwd, starter: 'bug-fix' })
+
+    const reviewTask = JSON.parse(await h.service.manageTask({ action: 'create', recipe: 'starter:review' })) as { id: string }
+    const explicitStart = await h.service.manageTask({ action: 'dispatch', task_id: reviewTask.id, role: 'work', instruction: 'prepare the delivery' })
+    const explicitRunId = /started (run-\d+)/.exec(explicitStart)![1]!
+    expect(h.store.work.run(explicitRunId)).toMatchObject({ kind: 'work' })
+    await h.service.manageTask({ action: 'finish', task_id: reviewTask.id, run_id: explicitRunId })
+
+    await h.service.manageTask({ action: 'dispatch', task_id: reviewTask.id, instruction: 'review the delivery' })
+    const inheritedReview = h.store.work.listRuns().find(row => row.changeId === reviewTask.id && row.kind === 'review')!
+    expect(inheritedReview).toMatchObject({ kind: 'review', access: 'read' })
+    await h.service.manageTask({ action: 'cancel', task_id: reviewTask.id })
+
+    const bugTask = JSON.parse(await h.service.manageTask({ action: 'create', recipe: 'starter:bug-fix' })) as { id: string }
+    await h.service.manageTask({ action: 'dispatch', task_id: bugTask.id, instruction: 'fix the defect' })
+    const bugRun = h.store.work.listRuns().find(row => row.changeId === bugTask.id)!
+    expect(bugRun.kind).toBe('work')
+    await h.service.dispose()
+  })
+
   it('regenerates only goal-derived requirements on goal overrides and revisions', async () => {
     const h = setup()
     const cwd = dir()

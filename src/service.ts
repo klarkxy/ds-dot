@@ -2385,7 +2385,7 @@ export class DotService {
     if (action === 'dispatch' || action === 'check') {
       // Resolve task_id or run_id before applying pinned defaults so a continued
       // reservation and a preflight see the same recipe access, preset and model.
-      const role = typeof args.role === 'string' ? args.role as RunKind : undefined
+      const explicitRole = typeof args.role === 'string' ? args.role as RunKind : undefined
       const requestedRunId = typeof args.run_id === 'string' ? args.run_id : ''
       const namedRun = requestedRunId ? this.store.work.run(requestedRunId) : undefined
       const dispatchChange = changeId
@@ -2393,6 +2393,8 @@ export class DotService {
         : namedRun ? this.store.work.change(namedRun.changeId) : undefined
       const pinnedRecipe = dispatchChange ? this.recipes.taggedRecipe(dispatchChange) : undefined
       const pinnedBody = pinnedRecipe && dispatchChange?.recipe ? recipeBodyAt(pinnedRecipe, dispatchChange.recipe.revision) : undefined
+      // A named reservation keeps its own resolution; only fresh dispatches inherit the recipe's default role.
+      const role = explicitRole ?? (namedRun ? undefined : this.recipes.defaultRoleFor(pinnedRecipe))
       const message = typeof args.instruction === 'string' ? args.instruction : typeof args.message === 'string' ? args.message : ''
       const instruction = pinnedBody?.notes ? `Recipe notes:\n${pinnedBody.notes}${message ? `\n\n${message}` : ''}` : message
       return this.startWorkSession({

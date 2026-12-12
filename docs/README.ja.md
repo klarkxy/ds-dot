@@ -10,7 +10,7 @@
 
 ## インストール
 
-**DSH `0.2.2-rc.5` 以降** が必要です（プレリリースは `ds-dot@next`）：
+**DSH 0.2.2 系（`0.2.2-rc.5` 以降）**と **`0.3.0-rc.1`** に対応します。DSH のバージョンに対応した Node.js を使用してください：
 
 ```sh
 dsh plugin --profile web add ds-dot

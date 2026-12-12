@@ -4,6 +4,7 @@
  * panel talks to the host through one RPC channel and long-polls its feed.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { modelCatalogReader } from './dsh-compat.ts'
 import { officialUiCss } from '@klarkxy/dsh-plugin-kit/official-ui'
 import { installClientPluginLogger } from '@klarkxy/dsh-plugin-kit/client-logger'
 import type { RenderFactorySlot } from '@klarkxy/dsh-plugin-kit/model-picker'
@@ -25,7 +26,7 @@ import type { ChatFileReceipt } from './chat-files.ts'
 import { DotIcon } from './whale.tsx'
 
 export const name = 'dsh-dot-client'
-export const inject = ['slots', 'locale', 'uiWorkspace', 'connection', 'remote', 'remote.session'] as const
+export const inject = ['slots', 'locale', 'uiWorkspace', 'connection', 'remote'] as const
 
 const PANEL_ID = 'dsh-dot'
 
@@ -44,7 +45,7 @@ type Client = Context & {
   locale?: LocaleService
   uiWorkspace?: { openSession?(sessionId: string): unknown }
   connection?: { rpc?: { call(channel: string, endpoint: string, payload: unknown, signal?: AbortSignal): Promise<unknown> } }
-  remote?: { session?: { modelCatalog?: () => Promise<unknown> } }
+  remote?: { models?: { catalog?: () => Promise<unknown> }; session?: { modelCatalog?: () => Promise<unknown> } }
 }
 
 type RpcReply<T> = { ok: true; value: T } | { ok: false; error: { message: string; code?: string } }
@@ -121,9 +122,10 @@ export function apply(ctx: Context): void {
     reflectionRuns: signal => call<readonly ReflectionRun[]>('reflection.runs', {}, signal),
     reflectionTrajectory: (sessionId, signal) => call<TrajectoryView>('reflection.trajectory', { sessionId }, signal),
     models: async () => {
-      const catalog = client.remote?.session?.modelCatalog
-      if (typeof catalog !== 'function') throw new Error('model catalog unavailable')
-      return catalog.call(client.remote!.session)
+      const remote = client.remote
+      const catalog = modelCatalogReader(remote?.models, remote?.session)
+      if (!catalog) throw new Error('model catalog unavailable')
+      return catalog()
     },
     previewFactoryReset: () => call<FactoryResetPreview>('factory.preview'),
     confirmFactoryReset: token => call<FactoryResetResult>('factory.reset', { token }),

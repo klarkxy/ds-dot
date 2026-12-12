@@ -150,7 +150,7 @@ function WorkDrawer({ locale, api, tab, wide, settings, trajectoryRev, running, 
   const requestClose = useCallback(() => { onRequest({ kind: 'close' }) }, [onRequest])
   const requestTab = useCallback((next: DrawerTab) => { onRequest({ kind: 'tab', tab: next }) }, [onRequest])
   const asideRef = useRef<HTMLElement>(null)
-  const dragRef = useRef<{ right: number }>()
+  const dragRef = useRef<{ right: number } | undefined>(undefined)
   const [dragging, setDragging] = useState(false)
   const [sliderMax, setSliderMax] = useState(1200)
   const [sliderNow, setSliderNow] = useState(DRAWER_MIN_PX)

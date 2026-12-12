@@ -8,6 +8,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { scopeContainsPath } from './acceptance.ts'
 import { mcpToolMayWrite } from './approval-risk.ts'
+import { usesToolRegistry } from './dsh-compat.ts'
 import type { PeerDelivery } from './storage.ts'
 import { onDiskPath, scopeWithinRoot, scopeWrites, type WriteScope } from './work.ts'
 
@@ -384,11 +385,20 @@ export function sealChildSession(agent: unknown, send: (input: PeerSendInput) =>
   const live = agent as Agent & { [SEALED]?: boolean }
   if (live[SEALED]) return { applied: false, release() {} }
   const ctx = live.ctx
+  const tools = ctx.tools as typeof ctx.tools & { guard?(guard: (exec: PreExecuteToolCall) => string | undefined): () => void }
+  const registry = usesToolRegistry(tools)
   const denied = new Set<string>()
   const disposers: (() => void)[] = []
+  const reason = (exec: PreExecuteToolCall) => {
+    if (isChildSessionTool(exec.name)) return DENY_REASON
+    const verdict = guardTool?.(exec)
+    return verdict && !verdict.allow ? verdict.reason : undefined
+  }
   const refresh = () => {
-    // An unscoped view names globals only: restrict deliberately rejects scoped tools.
-    const fresh = ctx.tools.schemas().map(tool => tool.name).filter(name => isChildSessionTool(name) && !denied.has(name))
+    // rc.1 can proactively deny known names, including PTC-bound names not
+    // present in the root's direct declarations. rc.5 rejected absent names.
+    const names = registry ? CHILD_SESSION_TOOLS : tools.schemas().map(tool => tool.name)
+    const fresh = names.filter(name => isChildSessionTool(name) && !denied.has(name))
     if (fresh.length === 0) return
     // restrict emits tools/change synchronously; claim before listeners refresh us.
     for (const name of fresh) denied.add(name)
@@ -398,12 +408,11 @@ export function sealChildSession(agent: unknown, send: (input: PeerSendInput) =>
     }
   }
   try {
+    if (registry && typeof tools.guard === 'function') disposers.push(tools.guard(reason))
     refresh()
     disposers.push(ctx.on('tools/pre-execute', (exec, next) => {
-      if (isChildSessionTool(exec.name)) return Promise.resolve({ kind: 'deny', reason: DENY_REASON })
-      const verdict = guardTool?.(exec as PreExecuteToolCall)
-      if (verdict && !verdict.allow) return Promise.resolve({ kind: 'deny', reason: verdict.reason })
-      return next()
+      const denial = reason(exec as PreExecuteToolCall)
+      return denial === undefined ? next() : Promise.resolve({ kind: 'deny', reason: denial })
     }))
     disposers.push(ctx.systemPrompt.section({
       name: 'dot:peer-session',

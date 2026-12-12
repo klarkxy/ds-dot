@@ -10,7 +10,7 @@
 
 ## 安装
 
-需要 **DSH `0.2.2-rc.5` 及以上版本**（尝鲜预发布版可用 `ds-dot@next`）：
+支持 **从 `0.2.2-rc.5` 起的 DSH 0.2.2 系列**和 **`0.3.0-rc.1`**。请使用对应 DSH 版本支持的 Node.js：
 
 ```sh
 dsh plugin --profile web add ds-dot

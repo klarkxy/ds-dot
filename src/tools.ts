@@ -26,12 +26,13 @@ import { localReadShell, READ_SHELL_TOOL } from './read-shell.ts'
 import { boolField as bool, messageOf, numField as num, strField as str } from './narrow.ts'
 import { gateToolExecution, registerDefinedTool, type ToolInput } from './tool-scope.ts'
 import { installDotWeb } from './web-scope.ts'
+import { DOCUMENT_GUARDED_TOOLS, DOCUMENT_READ_TOOLS, usesToolRegistry } from './dsh-compat.ts'
 import { toolDisplay } from './chat-format.ts'
 
 /** Host tool names from `@deepseek-ai/dsh-tool-web` (0.2.2-rc.1). Absent names are not an error. */
 export const HOST_WEB_TOOLS = ['web_search', 'web_fetch'] as const
 export { DEV_INDEX_TOOLS }
-export const DOT_INHERITED_ALLOW = [...Object.values(TOOL), 'show_view', 'read', 'read_image', 'office_render', 'office_convert', ...READ_SEARCH_TOOLS, ...(localReadShell.availability().available ? [READ_SHELL_TOOL] : []), ...HOST_WEB_TOOLS, ...DEV_INDEX_TOOLS]
+export const DOT_INHERITED_ALLOW = [...Object.values(TOOL), 'show_view', 'read', 'read_image', ...DOCUMENT_READ_TOOLS, ...READ_SEARCH_TOOLS, ...(localReadShell.availability().available ? [READ_SHELL_TOOL] : []), ...HOST_WEB_TOOLS, ...DEV_INDEX_TOOLS]
 
 export const name = 'dsh-dot-tools'
 export const inject = ['tools', 'systemPrompt', SERVICE_NAME] as const
@@ -76,7 +77,7 @@ const TEXT_OUTPUT = {
 
 export const TASK_ACTIONS = ['create', 'revise', 'dispatch', 'check', 'read', 'evidence', 'list', 'supplement', 'finish', 'step', 'closeout', 'pause', 'resume', 'cancel', 'decide', 'reject', 'link', 'unlink', 'merge', 'presets'] as const
 
-const CREDENTIAL_GUARD_TOOLS: ReadonlySet<string> = new Set(['read', 'read_image', 'office_render', 'office_convert', 'office_recalculate'])
+const CREDENTIAL_GUARD_TOOLS: ReadonlySet<string> = new Set(['read', 'read_image', ...DOCUMENT_GUARDED_TOOLS])
 const CREDENTIAL_GUARD_KEYS = ['file_path', 'path', 'input', 'output_dir', 'output'] as const
 const CREDENTIAL_GUARD_REASON = CREDENTIAL_READ_REFUSAL
 
@@ -136,7 +137,18 @@ export function apply(ctx: Context): void {
   const dot = () => host[SERVICE_NAME]
   // Names outside the locked set go to the capability layer: granted extras pass
   // while still granted and applied to the live segment; everything else denies.
-  gateToolExecution(ctx, DOT_INHERITED_ALLOW, exec => dot().capabilityGate(exec), exec => credentialToolGuard(exec, (dot() as { readonly homeDir?: string } | undefined)?.homeDir, () => dot().readRoots()))
+  const guard = (exec: { readonly name: string; readonly arguments?: unknown }) =>
+    credentialToolGuard(exec, (dot() as { readonly homeDir?: string } | undefined)?.homeDir, () => dot().readRoots())
+  gateToolExecution(ctx, DOT_INHERITED_ALLOW, exec => dot().capabilityGate(exec), guard)
+  const toolRegistry = host.tools as typeof host.tools & {
+    guard?(check: typeof guard): () => void
+    setRoot?: unknown
+  }
+  // rc.1 also supports a monotonic scope guard, checked after extensible
+  // approval policy. Credential refusals must remain terminal.
+  if (usesToolRegistry(toolRegistry) && typeof toolRegistry.guard === 'function') {
+    ctx.effect(() => toolRegistry.guard!(guard), 'dot.credential-tool-guard')
+  }
   devIndexLoad = installDotDevIndex(ctx)
   // Both sections read what the segment froze when it started, so every request of a segment
   // shares one prompt prefix; a settings edit reaches dot with her next segment. A session

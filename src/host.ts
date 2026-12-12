@@ -38,6 +38,7 @@ import { foldTrajectory } from './trajectory.ts'
 import { restrictInheritedTools } from './tool-scope.ts'
 import { DOT_INHERITED_ALLOW, dotDevIndexReady } from './tools.ts'
 import type { DotCapabilities } from './capabilities.ts'
+import { modelCatalogReader } from './dsh-compat.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -197,10 +198,12 @@ interface Controller {
   resolveAgent(sessionId: string): Promise<{ agent: Agent } | { error: { message: string } }>
   state(request: { sessionId: string }, signal: AbortSignal): Promise<{ active: boolean; running: boolean; queue: readonly unknown[] | null; cursor: number }>
   selectModel(request: { sessionId: string; provider: string; model: string }): Promise<unknown>
-  modelCatalog(): Promise<{
-    readonly default?: { readonly provider?: unknown; readonly model?: unknown }
-    readonly groups?: readonly { readonly id?: unknown; readonly models?: readonly { readonly id?: unknown; readonly name?: unknown }[] }[]
-  }>
+  modelCatalog?(): Promise<HostModelCatalog>
+}
+
+interface HostModelCatalog {
+  readonly default?: { readonly provider?: unknown; readonly model?: unknown }
+  readonly groups?: readonly { readonly id?: unknown; readonly models?: readonly { readonly id?: unknown; readonly name?: unknown }[] }[]
 }
 
 interface PresetRegistry {
@@ -577,7 +580,10 @@ export function bindHost(get: Get, log?: (message: string) => void, modelOf?: ()
       return { presets, ...typeof fallback === 'string' && fallback ? { fallback } : {} }
     },
     async listModels() {
-      const catalog = await controller().modelCatalog()
+      const modern = get('modelController') as { catalog?: () => Promise<HostModelCatalog> } | undefined
+      const read = modelCatalogReader(modern, get('sessionController') as Controller | undefined)
+      if (!read) throw new HostUnavailable('model catalog')
+      const catalog = await read()
       const models: CatalogModel[] = []
       for (const group of catalog.groups ?? []) {
         if (typeof group.id !== 'string' || !group.id) continue

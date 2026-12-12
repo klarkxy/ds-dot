@@ -40,6 +40,7 @@ import { DOT_INSTRUCTIONS } from './prompt.ts'
 import { installInternalPresetCreateGuard, installPresetVisibility, publicTaskPreset } from './preset-visibility.ts'
 import { shouldDeferApprovalToSafeAuto } from './approval-safe-auto.ts'
 import { REFLECTION_INSTRUCTIONS, REFLECTION_PRESET_ID } from './reflection.ts'
+import { dotDocumentTool, dotNativeToolRoot, hostToolEntries } from './dsh-compat.ts'
 import { dispatchRpc, type RpcRoute } from './rpc-routes.ts'
 import { KnowledgeError, parseKnowledgeEdit } from './memory.ts'
 import { APPROVAL_GRACE_MS, DotService, messageOf } from './service.ts'
@@ -53,7 +54,7 @@ import { DOT_INHERITED_ALLOW } from './tools.ts'
 import { copyLocale, fillText, t } from './ui-copy.ts'
 
 export const name = PLUGIN_NAME
-export const inject = ['storageDomain', 'sessions', 'sessionController', 'workspaceRegistry', 'sessionQuery', 'agentPresets', 'agents', 'agentDefaultModel', 'webServer', 'connection'] as const
+export const inject = ['storageDomain', 'sessions', 'sessionController', 'workspaceRegistry', 'sessionQuery', 'agentPresets', 'agents', 'agentDefaultModel', 'webServer', 'connection', 'tools'] as const
 export { DotService } from './service.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -144,22 +145,19 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   const safeWarn = (template: string, error: unknown) => {
     try { ctx.logger?.warn?.(template, messageOf(error)) } catch { /* host logger is optional */ }
   }
+  const hostTools = (): CapabilityTools | undefined => ctx.get('tools' as never) as CapabilityTools | undefined
   /** Tool definitions published on dot's preset scope (the ds-dot/mcp mounts). */
   const presetScopeDefs = async (): Promise<readonly { readonly name: string; readonly description?: string }[]> => {
     try {
       const presets = safeAgentPresets() as {
         acquireScope?(id: string): Promise<{ key: unknown } & { [Symbol.asyncDispose](): Promise<void> }>
       } | undefined
-      const toolsService = ctx.get('tools' as never) as
-        | (CapabilityTools & { definitions?(key?: unknown): readonly { readonly name: string; readonly description?: string }[] })
-        | undefined
       const acquireScope = presets?.acquireScope
       if (typeof acquireScope !== 'function') return []
       const handle = await acquireScope.call(presets, PRESET_ID)
       if (handle === undefined) return []
       try {
-        const definitions = toolsService?.definitions
-        return typeof definitions === 'function' ? definitions.call(toolsService, handle.key) : []
+        return hostToolEntries(hostTools(), handle.key)
       } finally {
         await handle[Symbol.asyncDispose]?.()
       }
@@ -175,8 +173,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       for (const row of manager?.list() ?? []) names.add(row.name)
     } catch { /* optional host service */ }
     try {
-      const tools = ctx.get('tools' as never) as { definitions?(): readonly { readonly name: string }[] } | undefined
-      for (const def of tools?.definitions?.() ?? []) {
+      for (const def of hostToolEntries(hostTools())) {
         const guess = mcpGuess(def.name)
         if (guess !== undefined) names.add(guess)
       }
@@ -184,7 +181,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     return names
   }
   const capabilities = new DotCapabilities({
-    tools: () => ctx.get('tools' as never) as CapabilityTools | undefined,
+    tools: hostTools,
     mcpManager: () => ctx.get('mcpManager' as never) as { list(): readonly { readonly name: string }[] } | undefined,
     pluginManager: () => ctx.get('pluginManager' as never) as CapabilityPluginManager | undefined,
     settings: () => store.settings,
@@ -368,6 +365,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         description: 'Dorothy (dot): coordinates workspaces and task sessions, settles routine requests, and reports back; carries read-only file and Office tools, with quick offline checks on supported hosts.',
         order: 90,
         plugins: [
+          ...dotNativeToolRoot(hostTools()),
           { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: DOT_INSTRUCTIONS } },
           { id: 'time-context', name: '@deepseek-ai/dsh-time-context' },
           {
@@ -379,7 +377,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
             ],
           },
           { id: 'tool-fs', name: '@deepseek-ai/dsh-tool-fs', config: { write: false, edit: false, applyPatch: false } },
-          { id: 'tool-office', name: '@deepseek-ai/dsh-tool-office' },
+          dotDocumentTool(hostTools()),
           { id: 'dot-tools', name: 'ds-dot/tools' },
           // Dot-local MCP servers, mounted on the preset scope from settings.
           { id: 'dot-mcp', name: 'ds-dot/mcp' },
@@ -427,6 +425,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         description: 'Internal background reflection pass that updates Dorothy’s cognition; never used for tasks.',
         order: 91,
         plugins: [
+          ...dotNativeToolRoot(hostTools()),
           { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: REFLECTION_INSTRUCTIONS } },
           { id: 'time-context', name: '@deepseek-ai/dsh-time-context' },
           { id: 'dot-reflection-tools', name: 'ds-dot/reflection' },

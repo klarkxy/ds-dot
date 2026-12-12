@@ -10,6 +10,7 @@ import { installToolAttribution, SCOPED_COPY, sharedAttribution, type ToolOwner 
 export { mcpServerOf } from './contracts.ts'
 import { sharedDotMcp } from './mcp-shared.ts'
 import { restrictInheritedTools } from './tool-scope.ts'
+import { hostToolEntries, usesToolRegistry, type HostToolCatalog } from './dsh-compat.ts'
 
 export { installToolAttribution, SCOPED_COPY } from './attribution.ts'
 
@@ -128,10 +129,9 @@ export interface CapabilityToolDef {
   readonly description?: string
 }
 
-export interface CapabilityTools {
-  definitions(): readonly CapabilityToolDef[]
-  get(name: string): CapabilityToolDef | undefined
-  executable(name: string): CapabilityToolDef | undefined
+export interface CapabilityTools extends HostToolCatalog {
+  get(name: string, scope?: unknown): CapabilityToolDef | undefined
+  executable?(name: string): CapabilityToolDef | undefined
 }
 
 /** The part of BundleInfo the catalog and install checks read. */
@@ -488,7 +488,6 @@ const BUNDLE_CACHE_MS = 30_000
 interface ScopedTools extends CapabilityTools {
   register(definition: CapabilityToolDef & Record<string, unknown>): () => void
   restrict(filter: { allow: readonly string[] }): () => void
-  schemas(scope: unknown): readonly { readonly name: string; readonly description?: string }[]
 }
 
 interface AgentCtxLike {
@@ -607,7 +606,7 @@ export class DotCapabilities {
       const owner = mcpServerOf(name, allNames)
       return owner !== undefined && enabledDotNames.includes(owner)
     }
-    const defs = (tools?.definitions() ?? []).filter(def => !shadowed(def.name))
+    const defs = hostToolEntries(tools).filter(def => !shadowed(def.name))
     const servers = globalNames.filter(name => !enabledDotNames.includes(name))
     let dotDefs: readonly CapabilityToolDef[] = []
     if (dotNames.length > 0 && this.deps.presetDefs !== undefined) {
@@ -620,7 +619,7 @@ export class DotCapabilities {
       bundles: [...await this.bundleRows(options)],
       grants: options?.grants ?? this.deps.settings().capabilities?.grants ?? {},
       locked: new Set(this.deps.locked),
-      conditional: name => tools !== undefined && tools.get(name) !== undefined && tools.executable(name) === undefined,
+      conditional: name => typeof tools?.executable === 'function' && tools.get(name) !== undefined && tools.executable(name) === undefined,
       builtinDescriptions: this.schemaDescriptions,
       builtinVisible: this.lastSchemaNames,
       dotMcp: dotNames.length === 0 ? undefined : {
@@ -716,7 +715,7 @@ export class DotCapabilities {
       // restrict filters them out, and the gate must not report them applied.
       let visible: ReadonlySet<string> | undefined
       try {
-        const schemas = ctx.tools.schemas(agent)
+        const schemas = hostToolEntries(ctx.tools, agent, 'schemas')
         visible = new Set(schemas.map(row => row.name))
         this.lastSchemaNames = visible
         for (const row of schemas) {
@@ -727,6 +726,13 @@ export class DotCapabilities {
       const copies: Array<{ name: string; def: CapabilityToolDef; dispose: () => void }> = []
       const allow = [...this.deps.locked]
       for (const [name, resolved] of grants) {
+        if (usesToolRegistry(ctx.tools)) {
+          // The Dot preset selects a native registry. Require a positive
+          // sighting in its scope, never clone an unrelated root's definition
+          // or infer PTC binding exposure from a run_code declaration.
+          if (visible.has(name)) { allow.push(name); applied.set(name, resolved) }
+          continue
+        }
         const def = tools.get(name)
         if (def === undefined) {
           // Preset-scope tools (host built-ins) are not in the root registry;
@@ -734,7 +740,7 @@ export class DotCapabilities {
           if (visible.has(name)) { allow.push(name); applied.set(name, resolved) }
           continue
         }
-        if (tools.executable(name) !== undefined) {
+        if (tools.executable?.(name) !== undefined) {
           allow.push(name)
           if (visible.has(name)) applied.set(name, resolved)
         } else {

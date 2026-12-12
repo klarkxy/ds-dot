@@ -16,7 +16,7 @@
 
 ## Install
 
-Requires **DSH `0.2.2-rc.5` or later** (use `ds-dot@next` for prereleases):
+Supports the **DSH 0.2.2 line from `0.2.2-rc.5`** and **`0.3.0-rc.1`**. Use a Node.js version supported by your DSH version:
 
 ```sh
 dsh plugin --profile web add ds-dot

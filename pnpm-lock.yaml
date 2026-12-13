@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@klarkxy/dsh-plugin-kit': ^0.8.1
+  '@klarkxy/dsh-plugin-kit': ^0.8.7
 
 importers:
 
@@ -21,8 +21,8 @@ importers:
         specifier: '>=0.1.0'
         version: 0.1.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-typert-protocol@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/schemastery@3.19.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(zod@4.6.6)
       '@klarkxy/dsh-plugin-kit':
-        specifier: ^0.8.1
-        version: 0.8.1(32bc7bdae658a2d5472b2d7071c8ad24)
+        specifier: ^0.8.7
+        version: 0.8.7(32bc7bdae658a2d5472b2d7071c8ad24)
       diff:
         specifier: ^8.0.4
         version: 8.0.4
@@ -916,8 +916,29 @@ packages:
       zod:
         optional: true
 
-  '@klarkxy/dsh-plugin-kit@0.8.1':
-    resolution: {integrity: sha512-oLCVNSDZQaoO9FZM39mYm0JsV3++sPtcMbgH62v85LTsOUbUSvu6MPprON8CnFyh246hsLsro4vutkFVGDIMOA==}
+  '@klarkxy/dsh-model-route@0.3.5':
+    resolution: {integrity: sha512-RRT/iR36LEnZ4TEIIjKGZS6Ef7J5eS3E9uU24LMiPi+gnxzQvtGsBYqVAZPm7rvjZ5LV6QsT3qa9etOEvPKMOg==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@deepseek-ai/dsh-client-ui-slots': '>=0.2.2-rc.1'
+      '@deepseek-ai/schemastery': '>=3.18.4'
+      react: ^18.2.0
+      react-dom: ^18.2.0
+      zod: ^4.1.5
+    peerDependenciesMeta:
+      '@deepseek-ai/dsh-client-ui-slots':
+        optional: true
+      '@deepseek-ai/schemastery':
+        optional: true
+      react:
+        optional: true
+      react-dom:
+        optional: true
+      zod:
+        optional: true
+
+  '@klarkxy/dsh-plugin-kit@0.8.7':
+    resolution: {integrity: sha512-UMWsZ8oCvWTDY9TsQhgzYYQPisekk5Rtfh4O8//MvOoP+/2ePXIUuVmWd5dMEBZGD05BqtgfgGRzcotLzs18SQ==}
     engines: {node: '>=22'}
     peerDependencies:
       '@deepseek-ai/dsh-attachment': '>=0.2.0-rc.2'
@@ -3163,7 +3184,7 @@ snapshots:
 
   '@klarkxy/dsh-deep-view@0.3.5(f2add3747669d5c8985099c19b494259)':
     dependencies:
-      '@klarkxy/dsh-plugin-kit': 0.8.1(32bc7bdae658a2d5472b2d7071c8ad24)
+      '@klarkxy/dsh-plugin-kit': 0.8.7(32bc7bdae658a2d5472b2d7071c8ad24)
       '@xyflow/react': 12.12.1(@types/react-dom@18.3.7(@types/react@18.3.31))(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       jsonrepair: 3.15.0
       mafs: 0.21.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -3193,7 +3214,7 @@ snapshots:
 
   '@klarkxy/dsh-dev-index@0.3.2(531ee26397a68bf0bac33295f78c3b4d)':
     dependencies:
-      '@klarkxy/dsh-plugin-kit': 0.8.1(32bc7bdae658a2d5472b2d7071c8ad24)
+      '@klarkxy/dsh-plugin-kit': 0.8.7(32bc7bdae658a2d5472b2d7071c8ad24)
     optionalDependencies:
       '@deepseek-ai/cordis': 4.1.0(@deepseek-ai/cordis-plugin-include@1.1.0)(@deepseek-ai/cordis-plugin-loader@1.1.0)
       '@deepseek-ai/dsh-agent-preset-registry': 0.2.2-rc.5(890845a6a63d204aa1c05421cb17da31)
@@ -3231,9 +3252,17 @@ snapshots:
       react-dom: 18.3.1(react@18.3.1)
       zod: 4.6.6
 
-  '@klarkxy/dsh-plugin-kit@0.8.1(32bc7bdae658a2d5472b2d7071c8ad24)':
+  '@klarkxy/dsh-model-route@0.3.5(@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/schemastery@3.19.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(zod@4.6.6)':
+    optionalDependencies:
+      '@deepseek-ai/dsh-client-ui-slots': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)
+      '@deepseek-ai/schemastery': 3.19.0
+      react: 18.3.1
+      react-dom: 18.3.1(react@18.3.1)
+      zod: 4.6.6
+
+  '@klarkxy/dsh-plugin-kit@0.8.7(32bc7bdae658a2d5472b2d7071c8ad24)':
     dependencies:
-      '@klarkxy/dsh-model-route': 0.3.0(@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/schemastery@3.19.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(zod@4.6.6)
+      '@klarkxy/dsh-model-route': 0.3.5(@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/schemastery@3.19.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(zod@4.6.6)
     optionalDependencies:
       '@deepseek-ai/dsh-attachment': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-brand@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-error@0.2.2-rc.3(@deepseek-ai/cordis@4.1.0))
       '@deepseek-ai/dsh-llm': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.3(@deepseek-ai/cordis@4.1.0))
@@ -3249,7 +3278,7 @@ snapshots:
 
   '@klarkxy/dsh-safe-auto@0.5.12(9385b12f78214045f4864e74c68af291)':
     dependencies:
-      '@klarkxy/dsh-plugin-kit': 0.8.1(32bc7bdae658a2d5472b2d7071c8ad24)
+      '@klarkxy/dsh-plugin-kit': 0.8.7(32bc7bdae658a2d5472b2d7071c8ad24)
       zod: 4.6.6
     optionalDependencies:
       '@deepseek-ai/cordis': 4.1.0(@deepseek-ai/cordis-plugin-include@1.1.0)(@deepseek-ai/cordis-plugin-loader@1.1.0)

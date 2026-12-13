@@ -8,12 +8,12 @@
  * list at all (and falling back to raw text-call syntax).
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { usesToolRegistry, type HostToolCatalog } from './dsh-compat.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 interface ToolScope {
-  tools: {
+  tools: HostToolCatalog & {
     restrict(filter: { allow: readonly string[] }): () => void
-    schemas(scope: unknown): { readonly name: string }[]
   }
   on(event: 'tools/pre-execute', listener: (exec: GateExec, next: () => Promise<{ kind: string }>) => Promise<{ kind: string }>): () => void
 }
@@ -40,11 +40,9 @@ export function gateToolExecution(ctx: Context, allowedNames: readonly string[],
   const host = ctx as unknown as ToolScope
   const allowed = new Set(allowedNames)
   ctx.effect(() => host.on('tools/pre-execute', async (exec, next) => {
-    if (allowed.has(exec.name)) {
-      const denied = await guard?.(exec)
-      if (denied !== undefined) return { kind: 'deny', reason: denied }
-      return next()
-    }
+    const denied = await guard?.(exec)
+    if (denied !== undefined) return { kind: 'deny', reason: denied }
+    if (allowed.has(exec.name)) return next()
     if (decideExtra !== undefined) {
       try {
         const verdict = await decideExtra({ name: exec.name, callId: exec.callId, arguments: exec.arguments, signal: exec.signal })
@@ -79,9 +77,33 @@ export function restrictInheritedTools(agentCtx: unknown, allowedNames: readonly
   if (!scopeKey) {
     throw new TypeError('restrictInheritedTools needs the agent scope key: pass the Agent handed to the setup callback')
   }
+  if (usesToolRegistry(tools)) {
+    // In rc.1 getAll(agent) is only the selected root's directly callable
+    // entries. Under PTC it says nothing about inherited program bindings.
+    // Use the registry's own inherited-name validation. Keep an empty mask
+    // installed while testing candidates; neither a probe nor a failure may
+    // widen access, and the final restriction is applied before it is lifted.
+    const closed = tools.restrict({ allow: [] })
+    const allow: string[] = []
+    try {
+      for (const name of new Set(allowedNames)) {
+        if (name === 'run_code') continue
+        try {
+          const release = tools.restrict({ allow: [name] })
+          release()
+          allow.push(name)
+        } catch { /* absent or non-inherited names stay off */ }
+      }
+      const applied = tools.restrict({ allow })
+      closed()
+      return applied
+    } catch {
+      return closed
+    }
+  }
   let visible: ReadonlySet<string> | undefined
   try {
-    visible = new Set(tools.schemas(scopeKey).map(tool => tool.name))
+    visible = new Set(tools.schemas?.(scopeKey).map(tool => tool.name) ?? [])
   } catch { /* the empty allow below hides inherited tools */ }
   const allow = visible === undefined ? [] : allowedNames.filter(name => visible.has(name))
   return tools.restrict({ allow })

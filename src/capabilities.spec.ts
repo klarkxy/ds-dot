@@ -54,6 +54,7 @@ describe('capabilities setting', () => {
 })
 
 interface FakeTools extends CapabilityTools {
+  definitions(): readonly CapabilityToolDef[]
   defs: CapabilityToolDef[]
   conditional: Set<string>
 }
@@ -380,7 +381,7 @@ describe('tool attribution wrapper', () => {
 })
 
 describe('capability application', () => {
-  function agentCtx(defs: CapabilityTools) {
+  function agentCtx(defs: Pick<FakeTools, 'definitions'>) {
     const listeners = new Set<() => void>()
     const registered: CapabilityToolDef[] = []
     const released: string[] = []

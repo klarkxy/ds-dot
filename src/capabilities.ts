@@ -10,6 +10,7 @@ import { installToolAttribution, SCOPED_COPY, sharedAttribution, type ToolOwner 
 export { mcpServerOf } from './contracts.ts'
 import { sharedDotMcp } from './mcp-shared.ts'
 import { restrictInheritedTools } from './tool-scope.ts'
+import { hostToolEntries, usesToolRegistry, type HostToolCatalog } from './dsh-compat.ts'
 
 export { installToolAttribution, SCOPED_COPY } from './attribution.ts'
 
@@ -44,6 +45,7 @@ const BUILTIN_GROUPS: readonly { readonly id: string; readonly label: string; re
   { id: 'schedule', label: 'schedule', tools: ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'] },
   { id: 'plugin-manager', label: 'plugin-manager', tools: ['plugin_manager'] },
 ]
+const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set(BUILTIN_GROUPS.flatMap(entry => entry.tools))
 
 /** Host schedule tools that can name a delivery session. */
 export const HOST_SCHEDULE_MUTATORS: ReadonlySet<string> = new Set(['schedule_create', 'schedule_edit'])
@@ -128,10 +130,9 @@ export interface CapabilityToolDef {
   readonly description?: string
 }
 
-export interface CapabilityTools {
-  definitions(): readonly CapabilityToolDef[]
-  get(name: string): CapabilityToolDef | undefined
-  executable(name: string): CapabilityToolDef | undefined
+export interface CapabilityTools extends HostToolCatalog {
+  get(name: string, scope?: unknown): CapabilityToolDef | undefined
+  executable?(name: string): CapabilityToolDef | undefined
 }
 
 /** The part of BundleInfo the catalog and install checks read. */
@@ -488,7 +489,6 @@ const BUNDLE_CACHE_MS = 30_000
 interface ScopedTools extends CapabilityTools {
   register(definition: CapabilityToolDef & Record<string, unknown>): () => void
   restrict(filter: { allow: readonly string[] }): () => void
-  schemas(scope: unknown): readonly { readonly name: string; readonly description?: string }[]
 }
 
 interface AgentCtxLike {
@@ -607,11 +607,25 @@ export class DotCapabilities {
       const owner = mcpServerOf(name, allNames)
       return owner !== undefined && enabledDotNames.includes(owner)
     }
-    const defs = (tools?.definitions() ?? []).filter(def => !shadowed(def.name))
+    let defs: readonly CapabilityToolDef[]
     const servers = globalNames.filter(name => !enabledDotNames.includes(name))
     let dotDefs: readonly CapabilityToolDef[] = []
-    if (dotNames.length > 0 && this.deps.presetDefs !== undefined) {
-      try { dotDefs = (await this.deps.presetDefs()).filter(def => shadowed(def.name)) } catch { dotDefs = [] }
+    if (usesToolRegistry(tools) && this.deps.presetDefs !== undefined) {
+      let scoped: readonly CapabilityToolDef[] = []
+      try { scoped = await this.deps.presetDefs() } catch { scoped = [] }
+      const entries = scoped.length > 0 ? scoped : hostToolEntries(tools)
+      for (const entry of entries) {
+        if (!BUILTIN_TOOL_NAMES.has(entry.name)) continue
+        const description = firstLine(entry.description)
+        if (description !== undefined && !this.schemaDescriptions.has(entry.name)) this.schemaDescriptions.set(entry.name, description)
+      }
+      defs = entries.filter(def => !shadowed(def.name) && !BUILTIN_TOOL_NAMES.has(def.name))
+      dotDefs = dotNames.length > 0 ? entries.filter(def => shadowed(def.name)) : []
+    } else {
+      defs = hostToolEntries(tools).filter(def => !shadowed(def.name))
+      if (dotNames.length > 0 && this.deps.presetDefs !== undefined) {
+        try { dotDefs = (await this.deps.presetDefs()).filter(def => shadowed(def.name)) } catch { dotDefs = [] }
+      }
     }
     return buildCatalog({
       defs,
@@ -620,7 +634,7 @@ export class DotCapabilities {
       bundles: [...await this.bundleRows(options)],
       grants: options?.grants ?? this.deps.settings().capabilities?.grants ?? {},
       locked: new Set(this.deps.locked),
-      conditional: name => tools !== undefined && tools.get(name) !== undefined && tools.executable(name) === undefined,
+      conditional: name => typeof tools?.executable === 'function' && tools.get(name) !== undefined && tools.executable(name) === undefined,
       builtinDescriptions: this.schemaDescriptions,
       builtinVisible: this.lastSchemaNames,
       dotMcp: dotNames.length === 0 ? undefined : {
@@ -716,7 +730,7 @@ export class DotCapabilities {
       // restrict filters them out, and the gate must not report them applied.
       let visible: ReadonlySet<string> | undefined
       try {
-        const schemas = ctx.tools.schemas(agent)
+        const schemas = hostToolEntries(ctx.tools, agent, 'schemas')
         visible = new Set(schemas.map(row => row.name))
         this.lastSchemaNames = visible
         for (const row of schemas) {
@@ -727,6 +741,13 @@ export class DotCapabilities {
       const copies: Array<{ name: string; def: CapabilityToolDef; dispose: () => void }> = []
       const allow = [...this.deps.locked]
       for (const [name, resolved] of grants) {
+        if (usesToolRegistry(ctx.tools)) {
+          // The Dot preset selects a native registry. Require a positive
+          // sighting in its scope, never clone an unrelated root's definition
+          // or infer PTC binding exposure from a run_code declaration.
+          if (visible.has(name)) { allow.push(name); applied.set(name, resolved) }
+          continue
+        }
         const def = tools.get(name)
         if (def === undefined) {
           // Preset-scope tools (host built-ins) are not in the root registry;
@@ -734,7 +755,7 @@ export class DotCapabilities {
           if (visible.has(name)) { allow.push(name); applied.set(name, resolved) }
           continue
         }
-        if (tools.executable(name) !== undefined) {
+        if (tools.executable?.(name) !== undefined) {
           allow.push(name)
           if (visible.has(name)) applied.set(name, resolved)
         } else {

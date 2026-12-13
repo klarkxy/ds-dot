@@ -138,6 +138,9 @@ describe('DSH release-candidate compatibility', () => {
         ? [{ name: 'run_code' }]
         : [
           { name: 'read', description: 'Read a file' },
+          { name: 'schedule_list', description: 'List schedules' },
+          { name: 'schedule_create', description: 'Create schedule' },
+          { name: 'skill', description: 'Run skill' },
           { name: 'mcp__exa__search', description: 'Search via Exa' },
           { name: 'custom_plugin_tool', description: 'Third-party plugin tool' },
           { name: 'mcp__github__repo_info', description: 'Dot-local GitHub' },
@@ -165,6 +168,11 @@ describe('DSH release-candidate compatibility', () => {
     const github = groups.find(g => g.id === 'mcp:github')
     expect(github?.scope).toBe('dot')
     expect(github?.tools.map(t => t.name)).toEqual(['mcp__github__repo_info'])
+    // Preset built-ins (schedule_*, skill) stay exclusively in builtin:* groups, never duplicated as extras.
+    const flatGroups = (list: typeof groups): typeof groups => list.flatMap(g => [g, ...flatGroups(g.children ?? [])])
+    const scheduleOccurrences = flatGroups(groups).filter(g => g.tools.some(t => t.name === 'schedule_list'))
+    expect(scheduleOccurrences.map(g => g.id)).toEqual(['builtin:schedule'])
+    expect(scheduleOccurrences[0]?.tools.find(t => t.name === 'schedule_list')?.description).toBe('List schedules')
     const resolved = await caps.resolve()
     expect(resolved.has('mcp__exa__search')).toBe(true)
     expect(resolved.has('custom_plugin_tool')).toBe(true)

@@ -45,6 +45,7 @@ const BUILTIN_GROUPS: readonly { readonly id: string; readonly label: string; re
   { id: 'schedule', label: 'schedule', tools: ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'] },
   { id: 'plugin-manager', label: 'plugin-manager', tools: ['plugin_manager'] },
 ]
+const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set(BUILTIN_GROUPS.flatMap(entry => entry.tools))
 
 /** Host schedule tools that can name a delivery session. */
 export const HOST_SCHEDULE_MUTATORS: ReadonlySet<string> = new Set(['schedule_create', 'schedule_edit'])
@@ -613,7 +614,12 @@ export class DotCapabilities {
       let scoped: readonly CapabilityToolDef[] = []
       try { scoped = await this.deps.presetDefs() } catch { scoped = [] }
       const entries = scoped.length > 0 ? scoped : hostToolEntries(tools)
-      defs = entries.filter(def => !shadowed(def.name))
+      for (const entry of entries) {
+        if (!BUILTIN_TOOL_NAMES.has(entry.name)) continue
+        const description = firstLine(entry.description)
+        if (description !== undefined && !this.schemaDescriptions.has(entry.name)) this.schemaDescriptions.set(entry.name, description)
+      }
+      defs = entries.filter(def => !shadowed(def.name) && !BUILTIN_TOOL_NAMES.has(def.name))
       dotDefs = dotNames.length > 0 ? entries.filter(def => shadowed(def.name)) : []
     } else {
       defs = hostToolEntries(tools).filter(def => !shadowed(def.name))

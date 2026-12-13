@@ -606,11 +606,20 @@ export class DotCapabilities {
       const owner = mcpServerOf(name, allNames)
       return owner !== undefined && enabledDotNames.includes(owner)
     }
-    const defs = hostToolEntries(tools).filter(def => !shadowed(def.name))
+    let defs: readonly CapabilityToolDef[]
     const servers = globalNames.filter(name => !enabledDotNames.includes(name))
     let dotDefs: readonly CapabilityToolDef[] = []
-    if (dotNames.length > 0 && this.deps.presetDefs !== undefined) {
-      try { dotDefs = (await this.deps.presetDefs()).filter(def => shadowed(def.name)) } catch { dotDefs = [] }
+    if (usesToolRegistry(tools) && this.deps.presetDefs !== undefined) {
+      let scoped: readonly CapabilityToolDef[] = []
+      try { scoped = await this.deps.presetDefs() } catch { scoped = [] }
+      const entries = scoped.length > 0 ? scoped : hostToolEntries(tools)
+      defs = entries.filter(def => !shadowed(def.name))
+      dotDefs = dotNames.length > 0 ? entries.filter(def => shadowed(def.name)) : []
+    } else {
+      defs = hostToolEntries(tools).filter(def => !shadowed(def.name))
+      if (dotNames.length > 0 && this.deps.presetDefs !== undefined) {
+        try { dotDefs = (await this.deps.presetDefs()).filter(def => shadowed(def.name)) } catch { dotDefs = [] }
+      }
     }
     return buildCatalog({
       defs,

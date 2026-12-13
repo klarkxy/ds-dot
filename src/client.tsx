@@ -122,8 +122,18 @@ export function apply(ctx: Context): void {
     reflectionRuns: signal => call<readonly ReflectionRun[]>('reflection.runs', {}, signal),
     reflectionTrajectory: (sessionId, signal) => call<TrajectoryView>('reflection.trajectory', { sessionId }, signal),
     models: async () => {
-      const remote = client.remote
-      const catalog = modelCatalogReader(remote?.models, remote?.session)
+      const readSub = <T,>(key: 'remote.models' | 'remote.session', prop: 'models' | 'session'): T | undefined => (
+        typeof client.get === 'function'
+          ? client.get(key as never) as T | undefined
+          : client.remote?.[prop] as T | undefined
+      )
+      const catalog = modelCatalogReader(
+        readSub<{ catalog?: () => Promise<unknown> }>('remote.models', 'models'),
+        undefined,
+      ) ?? modelCatalogReader(
+        undefined,
+        readSub<{ modelCatalog?: () => Promise<unknown> }>('remote.session', 'session'),
+      )
       if (!catalog) throw new Error('model catalog unavailable')
       return catalog()
     },

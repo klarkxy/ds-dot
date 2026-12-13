@@ -146,6 +146,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     try { ctx.logger?.warn?.(template, messageOf(error)) } catch { /* host logger is optional */ }
   }
   const hostTools = (): CapabilityTools | undefined => ctx.get('tools' as never) as CapabilityTools | undefined
+  let lastPresetDefs: readonly { readonly name: string; readonly description?: string }[] = []
   /** Tool definitions published on dot's preset scope (the ds-dot/mcp mounts). */
   const presetScopeDefs = async (): Promise<readonly { readonly name: string; readonly description?: string }[]> => {
     try {
@@ -157,7 +158,9 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       const handle = await acquireScope.call(presets, PRESET_ID)
       if (handle === undefined) return []
       try {
-        return hostToolEntries(hostTools(), handle.key)
+        const defs = hostToolEntries(hostTools(), handle.key)
+        lastPresetDefs = defs
+        return defs
       } finally {
         await handle[Symbol.asyncDispose]?.()
       }
@@ -172,8 +175,13 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       const manager = ctx.get('mcpManager' as never) as { list(): readonly { readonly name: string }[] } | undefined
       for (const row of manager?.list() ?? []) names.add(row.name)
     } catch { /* optional host service */ }
+    const dotServers = store.settings.mcpServers ?? {}
+    const enabledDot = Object.keys(dotServers).filter(name => dotServers[name]?.enabled !== false)
     try {
-      for (const def of hostToolEntries(hostTools())) {
+      const rootDefs = hostToolEntries(hostTools())
+      const entries = rootDefs.length > 0 ? rootDefs : lastPresetDefs
+      for (const def of entries) {
+        if (rootDefs.length === 0 && mcpServerOf(def.name, enabledDot) !== undefined) continue
         const guess = mcpGuess(def.name)
         if (guess !== undefined) names.add(guess)
       }

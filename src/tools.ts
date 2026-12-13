@@ -25,6 +25,7 @@ import { readSearch, READ_SEARCH_TOOLS } from './read-search.ts'
 import { localReadShell, READ_SHELL_TOOL } from './read-shell.ts'
 import { boolField as bool, messageOf, numField as num, strField as str } from './narrow.ts'
 import { gateToolExecution, registerDefinedTool, type ToolInput } from './tool-scope.ts'
+import { inject as toolWebServices } from '@deepseek-ai/dsh-tool-web'
 import { installDotWeb } from './web-scope.ts'
 import { DOCUMENT_GUARDED_TOOLS, DOCUMENT_READ_TOOLS, usesToolRegistry } from './dsh-compat.ts'
 import { toolDisplay } from './chat-format.ts'
@@ -35,7 +36,12 @@ export { DEV_INDEX_TOOLS }
 export const DOT_INHERITED_ALLOW = [...Object.values(TOOL), 'show_view', 'read', 'read_image', ...DOCUMENT_READ_TOOLS, ...READ_SEARCH_TOOLS, ...(localReadShell.availability().available ? [READ_SHELL_TOOL] : []), ...HOST_WEB_TOOLS, ...DEV_INDEX_TOOLS]
 
 export const name = 'dsh-dot-tools'
-export const inject = ['tools', 'systemPrompt', SERVICE_NAME] as const
+export const inject = [...new Set([
+  'tools',
+  'systemPrompt',
+  SERVICE_NAME,
+  ...(Array.isArray(toolWebServices) ? toolWebServices.filter((svc): svc is string => typeof svc === 'string' && svc !== 'web') : []),
+])] as readonly string[]
 
 /** Resolves once the optional dsh-dev-index row has loaded, failed, or been disposed.
  * The agent-scope restriction in host.ts awaits this, because `tools.restrict`

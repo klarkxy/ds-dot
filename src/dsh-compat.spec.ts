@@ -1,10 +1,16 @@
 import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import { inject as toolWebInject } from '@deepseek-ai/dsh-tool-web'
 import { describe, expect, it, vi } from 'vitest'
+import { DotCapabilities } from './capabilities.ts'
+import * as clientPlugin from './client.tsx'
+import { DEFAULT_SETTINGS } from './contracts.ts'
 import { dotDocumentTool, dotNativeToolRoot, hostToolEntries, modelCatalogReader } from './dsh-compat.ts'
 import { bindHost } from './host.ts'
 import { sealChildSession } from './peer.ts'
 import { restrictInheritedTools } from './tool-scope.ts'
-import { credentialToolGuard, DOT_INHERITED_ALLOW } from './tools.ts'
+import { credentialToolGuard, DOT_INHERITED_ALLOW, inject as toolsInject } from './tools.ts'
+import { installDotWeb } from './web-scope.ts'
 
 describe('DSH release-candidate compatibility', () => {
   it('reads the rc.1 model controller and keeps the rc.5 catalog path', async () => {
@@ -79,6 +85,137 @@ describe('DSH release-candidate compatibility', () => {
     for (const name of ['office_render', 'office_convert', 'document_render', 'document_convert', 'document_recalculate']) {
       expect(credentialToolGuard({ name, arguments: { input: join(root, 'README.md') } }, root, [root])).toBeUndefined()
       expect(credentialToolGuard({ name, arguments: { input: join(root, '.env') } }, root, [root])).toBeDefined()
+    }
+  })
+
+  it.each(['rc1', 'rc5'] as const)('reads %s client model catalog through Cordis without uninjected remote sub-service throws', async mode => {
+    const ctx = new Context()
+    let renderMain: ((props: Record<string, unknown>) => { props: { api: { models(): Promise<unknown> } } }) | undefined
+    const slots = {
+      inject: (_key: string, cb: () => (() => void) | void) => cb() ?? (() => {}),
+      register: (spec: Record<string, unknown>, render: unknown) => {
+        if (spec.name === 'main') renderMain = render as typeof renderMain
+        return () => {}
+      },
+    }
+    const fibers = [
+      ctx.plugin({
+        name: 'host-services',
+        apply(host) {
+          host.provide('slots' as never, slots as never)
+          host.provide('locale' as never, { getSnapshot: () => ({ active: 'en' }), subscribe: () => () => {} } as never)
+          host.provide('uiWorkspace' as never, { openSession: () => {} } as never)
+          host.provide('connection' as never, { rpc: { call: async () => ({ ok: true, value: undefined }) } } as never)
+          host.provide('remote' as never, {} as never)
+        },
+      }, undefined),
+      ctx.plugin({
+        name: 'remote-subservice',
+        apply(host) {
+          if (mode === 'rc1') {
+            host.provide('remote.models' as never, { catalog: async () => ({ source: 'remote.models' }) } as never)
+          } else {
+            host.provide('remote.session' as never, { modelCatalog: async () => ({ source: 'remote.session' }) } as never)
+          }
+        },
+      }, undefined),
+      ctx.plugin(clientPlugin as never, undefined as never),
+    ]
+    await Promise.all(fibers)
+    try {
+      expect(renderMain).toBeTypeOf('function')
+      const api = renderMain!({}).props.api
+      await expect(api.models()).resolves.toEqual({ source: mode === 'rc1' ? 'remote.models' : 'remote.session' })
+    } finally {
+      await Promise.all(fibers.reverse().map(fiber => fiber.dispose()))
+    }
+  })
+
+  it('keeps global MCP and plugin capabilities visible and grantable on a PTC-default rc.1 host', async () => {
+    const tools = {
+      setRoot() {},
+      getAll: (scope?: unknown) => scope === undefined
+        ? [{ name: 'run_code' }]
+        : [
+          { name: 'read', description: 'Read a file' },
+          { name: 'mcp__exa__search', description: 'Search via Exa' },
+          { name: 'custom_plugin_tool', description: 'Third-party plugin tool' },
+          { name: 'mcp__github__repo_info', description: 'Dot-local GitHub' },
+        ],
+      get: () => undefined,
+      register: () => () => {},
+      restrict: vi.fn(() => () => {}),
+    }
+    const caps = new DotCapabilities({
+      tools: () => tools as never,
+      mcpManager: () => ({ list: () => [{ name: 'exa' }] }),
+      pluginManager: () => undefined,
+      settings: () => ({
+        ...DEFAULT_SETTINGS,
+        mcpServers: { github: { url: 'https://mcp.example/github', enabled: true } },
+        capabilities: { grants: { 'mcp:exa': 'auto', 'tool:custom_plugin_tool': 'auto' } },
+      }),
+      locked: ['read'],
+      presetDefs: async () => hostToolEntries(tools, { preset: 'dot' }),
+    })
+    const { groups } = await caps.catalog()
+    const exa = groups.find(g => g.id === 'mcp:exa')
+    expect(exa?.missing).toBeUndefined()
+    expect(exa?.tools.map(t => t.name)).toEqual(['mcp__exa__search'])
+    const github = groups.find(g => g.id === 'mcp:github')
+    expect(github?.scope).toBe('dot')
+    expect(github?.tools.map(t => t.name)).toEqual(['mcp__github__repo_info'])
+    const resolved = await caps.resolve()
+    expect(resolved.has('mcp__exa__search')).toBe(true)
+    expect(resolved.has('custom_plugin_tool')).toBe(true)
+    const applied = await caps.applyToAgent({ tools, on: () => () => {} }, { session: { id: 'dot-seg-1' } })
+    expect(applied.has('mcp__exa__search')).toBe(true)
+    expect(applied.has('custom_plugin_tool')).toBe(true)
+  })
+
+  it('propagates non-web dsh-tool-web inject services and reads parent web via ctx.get in Cordis', async () => {
+    const expected = (Array.isArray(toolWebInject) ? toolWebInject : []).filter(svc => svc !== 'web')
+    for (const svc of expected) expect(toolsInject).toContain(svc)
+    expect(toolsInject).not.toContain('web')
+
+    const ctx = new Context()
+    const parentSearch = vi.fn(async () => ({ sources: [], truncated: false }))
+    const parentWeb = {
+      selectSearchProvider: () => ({ id: 'parent', available: () => true, search: parentSearch }),
+      searchReady: async () => true,
+      search: parentSearch,
+    }
+    let runWebSearch: ((args: { queries: string[] }, exec: { signal: AbortSignal }) => Promise<unknown>) | undefined
+    const fibers = [
+      ctx.plugin({
+        name: 'parent-web-host',
+        apply(host) {
+          host.provide('web' as never, parentWeb as never)
+          host.provide('tools' as never, {
+            get: () => undefined,
+            register: (def: { name: string; execute?: typeof runWebSearch }) => {
+              if (def.name === 'web_search') runWebSearch = def.execute
+              return () => {}
+            },
+          } as never)
+          host.provide('systemPrompt' as never, { getSectionOrder: () => 50, section: () => () => {} } as never)
+        },
+      }, undefined),
+      ctx.plugin({
+        name: 'dot-tools-probe',
+        inject: ['tools', 'systemPrompt'],
+        apply(host) {
+          installDotWeb(host)
+        },
+      }, undefined),
+    ]
+    await Promise.all(fibers)
+    try {
+      expect(runWebSearch).toBeTypeOf('function')
+      await runWebSearch!({ queries: ['cordis'] }, { signal: new AbortController().signal })
+      expect(parentSearch).toHaveBeenCalledOnce()
+    } finally {
+      await Promise.all(fibers.reverse().map(fiber => fiber.dispose()))
     }
   })
 })

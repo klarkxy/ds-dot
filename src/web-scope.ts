@@ -5,8 +5,9 @@
  * never on the deployment web service.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { applyWebFetchTool, applyWebSearchTool } from '@deepseek-ai/dsh-tool-web'
+import { applyWebFetchTool, applyWebSearchTool, inject as toolWebServices } from '@deepseek-ai/dsh-tool-web'
 import { WebError, WebRuntime, type WebFetchProvider, type WebSearchProvider } from '@deepseek-ai/dsh-web'
+import { usesToolRegistry } from './dsh-compat.ts'
 import {
   duckDuckGoSearch, fetchReady, fetchWithFallback, gitHubApiFetch, isolatedProviderId, isGitHubApiUrl, jinaFetch, searchReady, searchWithFallback,
   type LookupFetch, type ParentWeb,
@@ -22,7 +23,9 @@ const GITHUB_COOLDOWN_MS = 10 * 60_000
 
 function parentWeb(ctx: Context): ParentWeb | undefined {
   try {
-    const web = (ctx as Context & { web?: ParentWeb }).web
+    const web = typeof ctx.get === 'function'
+      ? ctx.get('web' as never) as ParentWeb | undefined
+      : (ctx as Context & { web?: ParentWeb }).web
     return web && typeof web === 'object' ? web : undefined
   } catch {
     return undefined
@@ -93,6 +96,10 @@ export function installDotWeb(ctx: Context): void {
   const fetchProvider = dotFetchProvider(parent)
   if (search) scoped.web.registerSearchProvider(search)
   if (fetchProvider) scoped.web.registerFetchProvider(fetchProvider)
-  applyWebSearchTool(scoped, SEARCH_MAX_RESULTS, SEARCH_MAX_QUERIES, SEARCH_SUMMARY_MAX, SEARCH_TIMEOUT_MS, true)
-  applyWebFetchTool(scoped, FETCH_TIMEOUT_MS, FETCH_MAX_CHARS)
+  let fetchTools: { get?(name: string, scope?: unknown): unknown } | undefined
+  const fetchOffered = usesToolRegistry((scoped as Context & { tools?: unknown }).tools as never) || (Array.isArray(toolWebServices) && toolWebServices.includes('agents'))
+    ? ((scope: unknown) => fetchTools?.get?.('web_fetch', scope) !== undefined)
+    : true
+  applyWebSearchTool(scoped, SEARCH_MAX_RESULTS, SEARCH_MAX_QUERIES, SEARCH_SUMMARY_MAX, SEARCH_TIMEOUT_MS, fetchOffered as never)
+  fetchTools = applyWebFetchTool(scoped, FETCH_TIMEOUT_MS, FETCH_MAX_CHARS) as typeof fetchTools
 }

@@ -171,4 +171,17 @@ describe('coordinator prompt contract', () => {
     expect(DOT_INSTRUCTIONS).toMatch(/intermediate steps, automatic retries, and internal sync silent/i)
     expect(DOT_INSTRUCTIONS).toMatch(/no fixed word limit/i)
   })
+  it('interprets informal human intent from context while respecting settled trade-offs', () => {
+    const intentRule = DOT_INSTRUCTIONS.split('\n').find((entry) => entry.startsWith('- Interpret intent before locking requirements:'))
+    expect(intentRule).toBeDefined()
+    for (const phrase of [
+      'desired outcome',
+      'should not need your level of technical precision',
+      'workspace context, history, and [agreements]',
+      'flag the trade-off once before locking the work order',
+      'respect deliberate trade-offs the human has already settled',
+    ]) {
+      expect(intentRule).toContain(phrase)
+    }
+  })
 })

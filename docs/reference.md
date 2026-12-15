@@ -191,7 +191,7 @@ Reminders, agreements, cognition, settings, and current task records carry over 
 
 Dorothy retains the 0.2.2-rc.5 Office tools on the 0.2.2 line. On
 the 0.3.0 line, her read-only document tools use the renamed `document_*`
-provider and the Models remote for the catalog. The DSH 0.3.0-rc.1 CLI
+provider and the Models remote for the catalog. The DSH 0.3.0 CLI (rc.1 and rc.2)
 requires Node.js 24.22.3 or later in 24.x, or 26.13.1 or later.
 
 Dorothy's own and reflection presets use a native tool registry on the new

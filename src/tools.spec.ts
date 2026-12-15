@@ -290,7 +290,8 @@ describe('dot tools', () => {
     expect(workspace.description).toContain('files')
     expect(workspace.description).toContain('read')
     const view = load().find(row => row.name === 'show_view') as { description: string }
-    for (const node of ['steps', 'math', 'flow', 'explore', 'map']) expect(view.description).toContain(node)
+    for (const node of ['steps', 'math', 'flow', 'map', 'tabs', 'image', 'input', 'submit']) expect(view.description).toContain(node)
+    expect(view.description).not.toContain('explore')
   })
 
   it('exposes import_starters and the starter parameter on dot_recipe and forwards them verbatim', async () => {

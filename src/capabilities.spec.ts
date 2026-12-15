@@ -849,14 +849,14 @@ describe('service-level capability gate', () => {
     expect(() => service.answer(request!.id, { kind: 'approval', allow: true })).toThrow(/human/)
     const card = store.cards.find(row => row.approvalId === request!.id)
     expect(card?.callId).toBe(`capability:${request!.id}`)
-    await service.answerCard(card!.id, 'approval', { confirmed: true })
+    await service.answerCard(card!.id, 'approve', {})
     await expect(pending).resolves.toBe('next')
 
     const rejected = service.capabilityGate({ name: 'extra_tool' })
     await new Promise(resolve => setImmediate(resolve))
     const next = service.pending.list().find(row => row.kind === 'approval')
     const rejectedCard = store.cards.find(row => row.approvalId === next!.id)
-    await service.answerCard(rejectedCard!.id, 'approval', { confirmed: false })
+    await service.answerCard(rejectedCard!.id, 'deny', {})
     await expect(rejected).resolves.toMatchObject({ kind: 'deny' })
 
     const aborted = service.capabilityGate({ name: 'extra_tool', signal: controller.signal })
@@ -896,7 +896,7 @@ describe('service-level capability gate', () => {
     const request = service.pending.list().find(row => row.kind === 'approval')
     const card = store.cards.find(row => row.approvalId === request!.id)
     // Revoke after the human answered but before the gate re-reads the grant.
-    const answer = service.answerCard(card!.id, 'approval', { confirmed: true })
+    const answer = service.answerCard(card!.id, 'approve', {})
     await store.setSettings(settingsWith({ 'tool:extra_tool': 'off' }))
     await answer
     await expect(pending).resolves.toMatchObject({ kind: 'deny' })
@@ -917,10 +917,10 @@ describe('service-level capability gate', () => {
     // Presenting the second card must not expire the first.
     expect(store.cards.filter(row => row.keepAlive === true && !row.expired)).toHaveLength(2)
 
-    await service.answerCard(cardOf(asks[1]!.id).id, 'approval', { confirmed: true })
+    await service.answerCard(cardOf(asks[1]!.id).id, 'approve', {})
     await expect(second).resolves.toBe('next')
     expect(cardOf(asks[0]!.id).expired).toBe(false)
-    await service.answerCard(cardOf(asks[0]!.id).id, 'approval', { confirmed: false })
+    await service.answerCard(cardOf(asks[0]!.id).id, 'deny', {})
     await expect(first).resolves.toMatchObject({ kind: 'deny' })
   })
 
@@ -936,7 +936,7 @@ describe('service-level capability gate', () => {
     // The post-delivery bulk expiry used to take the waiting card with it.
     await service.say('an unrelated message')
     expect(store.cards.find(row => row.id === card.id)?.expired).toBe(false)
-    await service.answerCard(card.id, 'approval', { confirmed: true })
+    await service.answerCard(card.id, 'approve', {})
     await expect(pending).resolves.toBe('next')
   })
 
@@ -1153,7 +1153,7 @@ describe('propose_install', () => {
     expect(service.pending.list().filter(row => row.kind === 'approval')).toHaveLength(0)
     const card = store.cards.find(row => row.proposalId === proposal.id)
     expect(card?.callId).toBe(`proposal:${proposal.id}`)
-    await service.answerCard(card!.id, 'approval', { confirmed: true })
+    await service.answerCard(card!.id, 'approve', {})
     await tick()
     expect(installs).toHaveLength(1)
     expect(installs[0]!.spec).toBe('dsh-x@1.2.3')
@@ -1168,7 +1168,7 @@ describe('propose_install', () => {
     await store.beginSegment({ sessionId: 'dot-1', startedAt: 1, persona: '' })
     await service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'need x' })
     await service.proposeInstall({ spec: 'dsh-y', version: '2.0.0', reason: 'need y' })
-    await service.presentCard({ title: 'ordinary', interactive: true, view: { type: 'confirm', id: 'ok' } }, 'ordinary:1')
+    await service.presentCard({ title: 'ordinary', interactive: true, view: { type: 'submit', id: 'ok' } }, 'ordinary:1')
     const cards = store.cards.filter(row => row.proposalId !== undefined)
     expect(cards).toHaveLength(2)
     expect(cards.map(row => row.expired)).toEqual([false, false])
@@ -1177,7 +1177,7 @@ describe('propose_install', () => {
     expect(notes.some(text => text.includes('declined installing dsh-x@1.2.3'))).toBe(true)
     expect(store.cards.find(row => row.id === cards[0]!.id)?.expired).toBe(true)
     expect(store.cards.find(row => row.id === cards[1]!.id)?.expired).toBe(false)
-    await service.answerCard(cards[1]!.id, 'approval', { confirmed: true })
+    await service.answerCard(cards[1]!.id, 'approve', {})
     await tick()
     expect(notes.some(text => text.includes('Installed dsh-y@2.0.0'))).toBe(true)
   })
@@ -1201,7 +1201,7 @@ describe('propose_install', () => {
     expect(quiet()).toBe(false)
     await expect(service.serialSettings(async () => 'free')).resolves.toBe('free')
     await expect(service.decideProposal(proposal.id, true)).rejects.toThrow(/already being installed/)
-    await expect(service.answerCard(card.id, 'approval', { confirmed: true })).rejects.toThrow(/already being installed/)
+    await expect(service.answerCard(card.id, 'approve', {})).rejects.toThrow(/already being installed/)
     expect(store.cards.find(row => row.id === card.id)?.answer).toBeUndefined()
     release({ changed: true, application: 'applied', bundle: 'dsh-x', version: '1.2.3' })
     await expect(decision).resolves.toContain('Installed dsh-x@1.2.3')
@@ -1232,7 +1232,7 @@ describe('propose_install', () => {
     const settle = async (h: ReturnType<typeof harness>, approve: boolean) => {
       await h.service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'need x' })
       const card = h.store.cards.find(row => row.proposalId !== undefined)!
-      await h.service.answerCard(card.id, 'approval', { confirmed: approve })
+      await h.service.answerCard(card.id, approve ? 'approve' : 'deny', {})
       await tick()
       await h.service.flushNotices()
       return card.proposalId!
@@ -1271,7 +1271,7 @@ describe('propose_install', () => {
     expect(message).toContain('@deepseek-ai/dsh-x@0.2.2-rc.5')
     expect(inspected).toHaveLength(0)
     const card = store.cards.find(row => row.proposalId !== undefined)
-    await service.answerCard(card!.id, 'approval', { confirmed: true })
+    await service.answerCard(card!.id, 'approve', {})
     await tick()
     expect(installs).toHaveLength(1)
     expect(installs[0]!.spec).toBe('@deepseek-ai/dsh-x@0.2.2-rc.5')
@@ -1294,7 +1294,7 @@ describe('propose_install', () => {
     await store.beginSegment({ sessionId: 'dot-1', startedAt: 1, persona: '' })
     await service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'r' })
     const card = store.cards.find(row => row.proposalId !== undefined)
-    await service.answerCard(card!.id, 'approval', { confirmed: false })
+    await service.answerCard(card!.id, 'deny', {})
     await tick()
     expect(installs).toHaveLength(0)
     expect(notes.some(text => text.includes('declined installing dsh-x@1.2.3'))).toBe(true)
@@ -1306,7 +1306,7 @@ describe('propose_install', () => {
     await store.beginSegment({ sessionId: 'dot-1', startedAt: 1, persona: '' })
     await service.proposeInstall({ spec: 'dsh-x', version: '1.2.3', reason: 'r' })
     const card = store.cards.find(row => row.proposalId !== undefined)
-    await service.answerCard(card!.id, 'approval', { confirmed: true })
+    await service.answerCard(card!.id, 'approve', {})
     await tick()
     expect(installs).toHaveLength(1)
     expect(notes.some(text => text.includes('incompatible-version'))).toBe(true)
@@ -1386,7 +1386,7 @@ describe('capability card ordering', () => {
   it('keeps an answered segment-1 card row, with its answer, after the feed moves to segment 2', async () => {
     const store = new DotStore(undefined)
     await store.addCard({ id: 'c1', number: 1, sessionId: 's1', callId: 'capability:a', title: 't', view: { type: 'stack', children: [] }, expired: false, shownAt: 200 })
-    await store.setCardAnswer('c1', { id: 'c1', action: 'approval', values: { confirmed: true } })
+    await store.setCardAnswer('c1', { id: 'c1', action: 'approve', values: {} })
     const host = { isRunning: () => false, dotEvents: () => [], readEvents: async () => [] }
     const feed = new ChatFeed(host as never, store)
     feed.attach('s1')
@@ -1401,7 +1401,7 @@ describe('capability card ordering', () => {
     expect(cardRow).toBeDefined()
     expect(marker).toBeGreaterThan(-1)
     expect(items.indexOf(cardRow!)).toBeLessThan(marker)
-    expect(snapshot.answers?.['c1']).toMatchObject({ action: 'approval' })
+    expect(snapshot.answers?.['c1']).toMatchObject({ action: 'approve' })
 
     // A card whose record predates shownAt lands just before the segment marker.
     await store.addCard({ id: 'c2', number: 2, sessionId: 's1', callId: 'capability:old', title: 't', view: { type: 'stack', children: [] }, expired: true })

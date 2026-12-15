@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cardPresentation, cardText, validateViewAnswer } from './cards.ts'
+import { cardPresentation, cardText, legacyCard, validateViewAnswer } from './cards.ts'
 
 const view = (body: Record<string, unknown>) => body
 const card = (body: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ owner: 'dsh-deep-view', title: 'Report', interactive: false, awaitReply: false, view: view(body), ...extra })
@@ -62,17 +62,19 @@ describe('cardText', () => {
       .toBe('Report — math: plot=P=(1, 2)')
     expect(cardText(card({ type: 'flow', id: 'graph', nodes: [{ id: 'a', label: 'Node A', x: 0, y: 0 }], edges: [] })))
       .toBe('Report — flow: graph=No selection')
-    expect(cardText(card({ type: 'explore', id: 'points', data: [{ x: 1, y: 2 }], xKey: 'x', yKey: 'y' })))
-      .toBe('Report — explore: points=0 selected')
+    expect(cardText(card({ type: 'chart', kind: 'scatter', id: 'points', data: [{ x: 1, y: 2 }], xKey: 'x', yKey: 'y' })))
+      .toBe('Report — scatter: points=0 selected')
     expect(cardText(card({ type: 'map', id: 'places', locations: [{ id: 'here', label: 'Here', coordinates: [0, 0] }] })))
       .toBe('Report — map: places=No selection')
   })
 
-  it('keeps option descriptions, form placeholders and source URLs', () => {
+  it('keeps option descriptions, text inputs, image and source URLs', () => {
     expect(cardText(card({ type: 'options', id: 'o', options: [{ label: 'A', description: 'fast' }, { label: 'B' }] })))
       .toBe('Report — options: A (fast)/B')
-    expect(cardText(card({ type: 'form', id: 'f', fields: [{ id: 'email', label: 'Email', placeholder: 'you@example.com' }, { id: 'name', label: 'Name' }] })))
-      .toBe('Report — form: Email (you@example.com)/Name')
+    expect(cardText(card({ type: 'input', id: 'email', label: 'Email', placeholder: 'you@example.com', value: 'ada@example.com' })))
+      .toBe('Report — input: Email=ada@example.com')
+    expect(cardText(card({ type: 'image', src: 'https://example.test/a.png', alt: 'Build graph' })))
+      .toBe('Report — image: Build graph (https://example.test/a.png)')
     expect(cardText(card({ type: 'sources', items: [{ label: 'Docs', url: 'https://example.test/a' }] })))
       .toBe('Report — sources: Docs=https://example.test/a')
   })
@@ -89,13 +91,27 @@ describe('cardText', () => {
   it('prefixes an interactive card with its persistent #N', () => {
     expect(cardText(card({ type: 'options', id: 'o', options: [{ label: 'A' }, { label: 'B' }] }, { title: 'Pick target', interactive: true, awaitReply: true, dotCard: { number: 4 } })))
       .toBe('[#4] Pick target — options: A/B')
-    expect(cardText(card({ type: 'form', id: 'f', fields: [{ id: 'email', label: 'Email' }, { id: 'name', label: 'Name' }] }, { title: 'Sign up', interactive: true, awaitReply: true, dotCard: { number: 1 } })))
-      .toBe('[#1] Sign up — form: Email/Name')
+    expect(cardText(card({ type: 'stack', children: [{ type: 'input', id: 'email', label: 'Email', value: 'ada' }, { type: 'submit', id: 'go', label: 'Join' }] }, { title: 'Sign up', interactive: true, awaitReply: true, dotCard: { number: 1 } })))
+      .toBe('[#1] Sign up — input: Email=ada; submit: Join')
+  })
+
+  it('reads every tab panel and its badges', () => {
+    expect(cardText(card({ type: 'tabs', children: [
+      { type: 'stack', label: 'One', children: [{ type: 'badge', text: 'new' }] },
+      { type: 'stack', label: 'Two', children: [{ type: 'text', text: 'second' }] },
+    ] }))).toBe('Report — tabs: One/Two; badge: new; text: second')
   })
 
   it('falls back to a plain heading when the title or number is missing', () => {
     expect(cardText(card({ type: 'callout', text: 'Heads up' }, { title: '' }))).toBe('Card — callout: Heads up')
-    expect(cardText(card({ type: 'confirm', id: 'go' }, { title: 'Choose', interactive: true, awaitReply: true }))).toBe('Choose — confirm')
+    expect(cardText(card({ type: 'submit', id: 'go', label: 'Go' }, { title: 'Choose', interactive: true, awaitReply: true }))).toBe('Choose — submit: Go')
+  })
+
+  it('keeps a card shown with a component Deep View 0.4 retired as the strings it carried', () => {
+    const old = card({ type: 'stack', children: [{ type: 'text', text: 'Ship v2 now?' }, { type: 'confirm', id: 'go', confirmLabel: 'Ship' }] }, { title: 'Release', interactive: true, awaitReply: true, dotCard: { number: 2 } })
+    expect(cardText(old)).toBe('[#2] Release — Ship v2 now?')
+    expect(legacyCard(old.title, old.view)).toMatchObject({ title: 'Release', types: ['confirm'], summaryLines: ['Ship v2 now?'] })
+    expect(legacyCard('Report', { type: 'chart', kind: 'radar', caption: 'Skills' })).toMatchObject({ types: ['chart:radar'], summaryLines: ['Skills'] })
   })
 
   it('ignores anything that is not a valid show_view card', () => {
@@ -128,6 +144,7 @@ describe('cardPresentation', () => {
 
 describe('validateViewAnswer re-export', () => {
   it('settles a card answer the same way deep-view does', () => {
-    expect(validateViewAnswer({ type: 'confirm', id: 'go' }, 'go', { confirmed: true })).toEqual({ confirmed: true })
+    expect(validateViewAnswer({ type: 'options', id: 'pick', options: [{ label: 'A' }, { label: 'B' }] }, 'pick', { selected: ['B'] })).toEqual({ selected: ['B'] })
+    expect(validateViewAnswer({ type: 'submit', id: 'go' }, 'go', {})).toEqual({})
   })
 })

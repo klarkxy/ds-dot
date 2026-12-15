@@ -214,7 +214,7 @@ describe('DotStore & DotService locale persistence and sync', () => {
       await store.setSettings({ ...store.settings, scope: 'all' })
       const routed = service.relayRequest({ kind: 'approval', sessionId: 'task-1', subject: 'bash' })
       if (routed.decided !== 'pending') throw new Error('expected pending')
-      const card = await service.presentCard({ title: '', interactive: true, view: { type: 'confirm', id: 'x' } }, 'call-1', routed.id)
+      const card = await service.presentCard({ title: '', interactive: true, view: { type: 'submit', id: 'x' } }, 'call-1', routed.id)
       expect(card.title).toBe('Approval')
       routed.withdraw()
 

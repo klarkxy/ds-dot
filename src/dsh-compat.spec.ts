@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { inject as toolWebInject } from '@deepseek-ai/dsh-tool-web'
+import { apply as applyDeepView } from '@klarkxy/dsh-deep-view'
 import { describe, expect, it, vi } from 'vitest'
 import { DotCapabilities } from './capabilities.ts'
 import * as clientPlugin from './client.tsx'
@@ -13,6 +14,27 @@ import { credentialToolGuard, DOT_INHERITED_ALLOW, inject as toolsInject } from 
 import { installDotWeb } from './web-scope.ts'
 
 describe('DSH release-candidate compatibility', () => {
+  it('starts the Deep View the bundle mounts on an rc.2 host whose unscoped tool lookup throws', async () => {
+    // With no unscoped root selected, rc.2 dsh-tools throws on an unscoped get() while register() still works.
+    const unavailable = () => { throw Object.assign(new Error('No tool registry root is selected'), { code: 'TOOL_REGISTRY_UNAVAILABLE' }) }
+    const tools = new Map<string, unknown>()
+    const host = {
+      agents: { get: () => undefined, list: () => [], roots: () => [] },
+      sessionController: { resolveAgent: async () => ({}) },
+      sessions: { flush: async () => true },
+      logger: { warn() {} },
+      tools: { get: unavailable, register: (tool: { name: string }) => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
+      skills: { register: () => () => {} },
+      webServer: { register: () => () => {} },
+      systemPrompt: { section: () => () => {}, context: () => () => {} },
+      effect: (setup: () => unknown) => { setup() },
+      provide() {},
+      on: () => () => {},
+    }
+    await applyDeepView(host as never)
+    expect([...tools.keys()]).toEqual(expect.arrayContaining(['show_view', 'ask_view', 'show_canvas']))
+  })
+
   it('reads the rc.1 model controller and keeps the rc.5 catalog path', async () => {
     const catalog = { default: { provider: 'provider-a', model: 'a' }, groups: [{ id: 'provider-a', models: [{ id: 'a', name: 'Example' }] }] }
     const sessionController = { modelCatalog: vi.fn(async () => catalog) }

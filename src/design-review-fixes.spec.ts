@@ -743,10 +743,10 @@ describe('8. Localized cardAnswerText, 8-locale parity, and ChatFeed boardRev wa
       sessionId: 'dot-1',
       callId: 'c3',
       title: 'Deploy',
-      view: { type: 'confirm' as const, id: 'ok', confirmLabel: 'Yes', cancelLabel: 'No' },
+      view: { type: 'submit' as const, id: 'ok', label: 'Yes' },
       expired: false,
     }
-    const ans = { id: 'dot-card-3', action: 'ok', values: { confirmed: true } }
+    const ans = { id: 'dot-card-3', action: 'ok', values: {} }
     expect(cardAnswerText(card, ans)).toMatch(/^\[答复卡片 #3「Deploy」\]/)
     expect(cardAnswerText(card, ans, 'en')).toMatch(/^\[Card reply #3 "Deploy"\]/)
     expect(cardAnswerText(card, ans, 'ja')).toMatch(/^\[カード返信 #3「Deploy」\]/)

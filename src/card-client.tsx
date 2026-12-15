@@ -1,7 +1,7 @@
 /** dot's own answer channel around Deep View's shared renderer. */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, MarkdownText, Tag, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
-import { WidgetCard, type Answer, type ButtonHost } from '@klarkxy/dsh-deep-view/widget'
+import { LegacyViewCard, WidgetCard, type Answer, type ButtonHost } from '@klarkxy/dsh-deep-view/widget'
 import type { ViewNode } from '@klarkxy/dsh-deep-view/contracts'
 import { checkShownView } from '@klarkxy/dsh-deep-view/core'
 import { checkedAnswer } from '@klarkxy/dsh-deep-view/answers'
@@ -9,6 +9,8 @@ import { uiEn } from '@klarkxy/dsh-deep-view/copy'
 import { cardCopy, copyLocale, t as uiT, type CardTextKey, type CopyLocale } from './ui-copy.ts'
 import { approvalDisplay, folderName, permissionLabel } from './chat-format.ts'
 import { APPROVAL_FENCE_PREFIX, type ApprovalDetail } from './contracts.ts'
+import { approvalDenyLabel } from './approval-card.ts'
+import { legacyCard } from './cards.ts'
 import type { CardComponent } from './chat-panel.tsx'
 
 interface CardLocale {
@@ -23,18 +25,6 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const APPROVAL_FENCE = new RegExp(`</?${escapeRegExp(APPROVAL_FENCE_PREFIX)}[0-9a-f-]+>`, 'gi')
 /** Arguments beyond this size skip JSON parsing; the full text stays in the details panel. */
 const APPROVAL_ARGS_PARSE_LIMIT = 100_000
-
-/** The approval card the server sends is a stack of text dumps plus a confirm node named 'approval'. */
-function isApprovalView(node: ViewNode): boolean {
-  if (node.type !== 'stack' || !Array.isArray(node.children)) return false
-  let confirm = false
-  for (const child of node.children) {
-    if (child.type === 'text') continue
-    if (child.type === 'confirm' && child.id === 'approval') confirm = true
-    else return false
-  }
-  return confirm
-}
 
 /** The text node of an approval card is a fenced dump for the model; the panel shows it only as a fallback. */
 function approvalDumpText(view: ViewNode): string {
@@ -161,6 +151,9 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     const presentationExpired = meta?.dotCard?.expired === true
     const shown = useMemo(() => checkShownView(meta?.title ?? props.title, meta?.view ?? props.view), [meta?.title, meta?.view, props.title, props.view])
     const valid = !('error' in shown) && !props.failed ? shown : undefined
+    // Deep View draws every submit as primary; on an approval card deny stays secondary.
+    const denyLabel = valid ? approvalDenyLabel(valid.view) : undefined
+    const ApprovalButton = useMemo<ButtonHost>(() => button => <Button {...button} variant={button.children === denyLabel ? 'ghost' : button.variant} />, [denyLabel])
     const id = meta?.viewId
     const restored = useMemo(() => valid ? checkedAnswer(props.answer, id, valid.view) : null, [props.answer, id, valid])
     const [localAnswer, setAnswer] = useState<Answer | null>(null)
@@ -311,12 +304,15 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
         setRetryBusy(false)
       })
     }, [call, id, effectiveNotifyPending, detailPending, effectiveRetryBusy])
-    if (!valid) return <div className="dvui-root" role="alert">{dict.invalid}</div>
+    if (!valid) {
+      const legacy = props.failed ? undefined : legacyCard(meta?.title ?? props.title, meta?.view ?? props.view)
+      return legacy ? <div className="dvui-root"><LegacyViewCard legacy={legacy} t={t} /></div> : <div className="dvui-root" role="alert">{dict.invalid}</div>
+    }
     // An expired card is still shown (not settled/hidden) but its submit is disabled.
     const canAnswer = valid.interactive && effectivePending && !detailPending && !expired && answer === null && !effectiveNotifyPending
     // The approval layout requires the shape AND card.detail binding the view to an approval;
     // a model-built lookalike stack keeps the generic layout but still loses fence tags.
-    const approvalShape = isApprovalView(valid.view)
+    const approvalShape = denyLabel !== undefined
     const approval = approvalShape && (effectiveApprovalDetail !== undefined || effectiveDetailMissing)
     const dump = approval ? approvalDumpText(valid.view) : ''
     // checkedAnswer keeps validating against valid.view; only the widget loses the model dump.
@@ -343,7 +339,7 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
         closed={expired && !answer}
         embedded={approval}
         localOnly={valid.interactive && !detailPending && (!effectivePending || expired) && answer === null && !effectiveNotifyPending}
-        localNote={localNote} t={t} labels={labels} Markdown={MarkdownText} ButtonComponent={CardButton} />
+        localNote={localNote} t={t} labels={labels} Markdown={MarkdownText} ButtonComponent={approval ? ApprovalButton : CardButton} />
     )
     return (
       <div className="dvui-root">

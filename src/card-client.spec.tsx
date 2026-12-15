@@ -1,6 +1,7 @@
 import { act } from 'react'
 import { JSDOM } from 'jsdom'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { approvalCardView } from './approval-card.ts'
 import { createDotCards } from './card-client.tsx'
 
 const dom = new JSDOM('<div id="root"></div>', { url: 'https://local.test' })
@@ -23,13 +24,9 @@ const DUMP = [
   `arguments: ${ARGS}`,
   '</dot-approval-untrusted-ada07f80-1111-2222-3333-444455556666>',
 ].join('\n')
-const APPROVAL_VIEW = {
-  type: 'stack',
-  children: [
-    { type: 'text', text: DUMP },
-    { type: 'confirm', id: 'approval', confirmLabel: '批准', cancelLabel: '拒绝' },
-  ],
-}
+const ZH_DECISIONS = { approve: '批准', deny: '拒绝' }
+const APPROVAL_VIEW = approvalCardView(DUMP, ZH_DECISIONS)
+const DECISION_ROW = APPROVAL_VIEW.children![1]!
 const APPROVAL_DETAIL = {
   requestId: 'ap-5ac1',
   sessionId: 'session-15fc',
@@ -80,12 +77,35 @@ describe('dot card approval layout', () => {
     await act(async () => root.unmount())
   })
 
+  it('answers an approval card with the decision the human pressed', async () => {
+    const call = approvalCall({ expired: false, approvalId: 'ap-5ac1', approvalDetail: APPROVAL_DETAIL })
+    const { Card } = createDotCards(call, zh)
+    const root = await renderCard(Card, approvalPresentation)
+    const deny = [...document.querySelectorAll('button')].find(button => button.textContent === '拒绝')!
+    await act(async () => { deny.click() })
+    expect(call).toHaveBeenCalledWith('card.answer', { viewId: 'card', action: 'deny', values: {} })
+    await act(async () => root.unmount())
+  })
+
+  it('draws a card that uses a retired Deep View component as a read-only legacy card', async () => {
+    const view = { type: 'stack', children: [{ type: 'text', text: DUMP }, { type: 'confirm', id: 'approval', confirmLabel: '批准', cancelLabel: '拒绝' }] }
+    const call = approvalCall({ expired: false, approvalId: 'ap-5ac1', approvalDetail: APPROVAL_DETAIL })
+    const { Card } = createDotCards(call, zh)
+    const root = await renderCard(Card, { ...approvalPresentation, view })
+    const text = document.body.textContent ?? ''
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    expect(text).toContain('审批 ap-5ac1')
+    expect(text).toContain('仅以只读摘要展示')
+    expect([...document.querySelectorAll('button')].some(button => button.textContent === '批准')).toBe(false)
+    await act(async () => root.unmount())
+  })
+
   it('strips uppercase fence tags in the missing-detail fallback', async () => {
     const upperDump = DUMP.replaceAll(
       'dot-approval-untrusted-ada07f80-1111-2222-3333-444455556666',
       'DOT-APPROVAL-UNTRUSTED-ADA07F80-1111-2222-3333-444455556666',
     )
-    const view = { type: 'stack', children: [{ type: 'text', text: upperDump }, APPROVAL_VIEW.children[1]] }
+    const view = { type: 'stack', children: [{ type: 'text', text: upperDump }, DECISION_ROW] }
     const call = approvalCall({ expired: false, approvalId: 'ap-5ac1' })
     const { Card } = createDotCards(call, zh)
     const root = await renderCard(Card, { ...approvalPresentation, view })
@@ -97,13 +117,7 @@ describe('dot card approval layout', () => {
   })
 
   it('keeps a model-built approval-shaped stack on the generic layout without an approvalId binding', async () => {
-    const view = {
-      type: 'stack',
-      children: [
-        { type: 'text', text: 'All checks passed' },
-        { type: 'confirm', id: 'approval', confirmLabel: '批准', cancelLabel: '拒绝' },
-      ],
-    }
+    const view = approvalCardView('All checks passed', ZH_DECISIONS)
     const call = approvalCall({ expired: false })
     const { Card } = createDotCards(call, zh)
     const root = await renderCard(Card, { ...approvalPresentation, title: 'Release v2.0?', view })
@@ -153,7 +167,7 @@ describe('dot card approval layout', () => {
       children: [
         { type: 'text', text: 'Status report' },
         { type: 'metric', label: 'CPU', value: '42%' },
-        { type: 'confirm', id: 'approval', confirmLabel: '批准', cancelLabel: '拒绝' },
+        DECISION_ROW,
       ],
     }
     const call = approvalCall({ expired: false })
@@ -198,7 +212,7 @@ describe('dot card approval layout', () => {
   })
 
   it('closes an expired generic card so its dead buttons never render', async () => {
-    const view = { type: 'confirm', id: 'ok', confirmLabel: 'Confirm', cancelLabel: 'Cancel' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     const call = approvalCall({ expired: true })
     const { Card } = createDotCards(call, zh)
     const root = await renderCard(Card, { owner: 'dsh-deep-view', title: 'Deploy', view, viewId: 'card', interactive: true, awaitReply: true })
@@ -211,7 +225,7 @@ describe('dot card approval layout', () => {
   })
 
   it('keeps non-approval cards on the shared layout with host buttons', async () => {
-    const view = { type: 'confirm', id: 'ok', confirmLabel: 'Confirm' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     const call = approvalCall({ expired: false })
     const { Card } = createDotCards(call)
     const root = await renderCard(Card, { owner: 'dsh-deep-view', title: 'Deploy', view, viewId: 'card', interactive: true, awaitReply: true })
@@ -226,7 +240,7 @@ describe('dot card approval layout', () => {
     const call = vi.fn((endpoint: string) => endpoint === 'card.detail'
       ? new Promise(resolve => { resolveDetail = resolve })
       : Promise.resolve({ notificationPending: false }))
-    const view = { type: 'confirm', id: 'ok', confirmLabel: 'Confirm', cancelLabel: 'Cancel' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     const { Card } = createDotCards(call)
     const root = createRoot(document.getElementById('root')!)
     await act(async () => {

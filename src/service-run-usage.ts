@@ -86,7 +86,7 @@ export class RunUsageModule {
    */
   private async captureRunUsageNow(): Promise<void> {
     const candidates = this.deps.store.work.listRuns()
-      .filter(run => runIsTerminal(run) && run.sessionId !== undefined && run.usage === undefined && !this.usageFailed.has(run.id))
+      .filter(run => runIsTerminal(run) && run.creation !== 'rejected' && run.sessionId !== undefined && run.usage === undefined && !this.usageFailed.has(run.id))
       .slice(0, 20)
     let recorded = 0
     for (const run of candidates) {
@@ -114,6 +114,7 @@ export class RunUsageModule {
     const run = this.deps.store.work.run(runId)
     const sessionId = run?.sessionId
     if (!run || !runIsTerminal(run) || run.usage !== undefined || sessionId === undefined) return run?.usage !== undefined
+    if (run.creation === 'rejected') return false
     try {
       const events = await this.deps.host.readEvents(sessionId)
       if (this.usageStopped || this.deps.isClosing()) return false

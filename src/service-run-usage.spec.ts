@@ -24,6 +24,7 @@ function makeDeps(overrides: Partial<{
   events: RawEvent[]
   readEvents: (sessionId: string) => Promise<RawEvent[]>
   closing: boolean
+  log: (message: string) => void
 }>) {
   const usageWrites: unknown[] = []
   let changed = 0
@@ -47,6 +48,7 @@ function makeDeps(overrides: Partial<{
     host: { readEvents: overrides.readEvents ?? (async () => overrides.events ?? []) } as never,
     timer,
     isClosing: () => overrides.closing ?? false,
+    ...overrides.log ? { log: overrides.log } : {},
   }
   return { deps, timer, usageWrites, changed: () => changed }
 }
@@ -80,6 +82,25 @@ describe('RunUsageModule', () => {
     expect(write.wallMs).toBe(600)
     await module.captureRunUsage()
     expect(changed()).toBe(0) // already recorded; nothing to capture
+  })
+
+  it('never reads or logs a terminal run whose session identity was rejected', async () => {
+    const rejected = { ...terminalRun('run-1', 'sess-1'), creation: 'rejected' } as RunRecord
+    const confirmed = { ...terminalRun('run-2', 'sess-2'), creation: 'confirmed' } as RunRecord
+    let reads = 0
+    const logs: string[] = []
+    const { deps, usageWrites } = makeDeps({
+      runs: [rejected, confirmed],
+      readEvents: async () => { reads += 1; return usageEvents },
+      log: message => logs.push(message),
+    })
+    const module = new RunUsageModule(deps)
+    expect(await module.captureRunUsageFor('run-1')).toBe(false)
+    expect(reads).toBe(0)
+    await module.captureRunUsage()
+    expect(reads).toBe(1)
+    expect(usageWrites.map(row => (row as { id: string }).id)).toEqual(['run-2'])
+    expect(logs).toEqual([])
   })
 
   it('a stopped module neither schedules nor captures', async () => {

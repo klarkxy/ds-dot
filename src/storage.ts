@@ -8,7 +8,7 @@ import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 import type { ViewNode } from '@klarkxy/dsh-deep-view/contracts'
 import { GITHUB_AUTHOR_ASSOCIATIONS } from './contracts.ts'
-import { SETTING_FIELDS, WATCHDOG_MODES, WATCHDOG_SIGNALS, type AgreementEntry, type CognitionEntry, type CognitionVersion, type DotContextUsage, type DotUsageOffset, type InboxRecord, type Proposal, type ProposalTarget, type RecipeRecord, type SettingField, type TaskLink, type WatchdogSignalType, type ReflectionRun, type ScheduleRecord, type TaskRecord } from './contracts.ts'
+import { SETTING_FIELDS, WATCHDOG_MODES, WATCHDOG_SIGNALS, type AgreementEntry, type CognitionEntry, type CognitionVersion, type DotContextUsage, type DotUsageOffset, type InboxRecord, type Proposal, type ProposalSettingField, type ProposalTarget, type RecipeRecord, type TaskLink, type WatchdogSignalType, type ReflectionRun, type ScheduleRecord, type TaskRecord } from './contracts.ts'
 import { maxEntrySuffix, migrateAgreementEntries, migrateCognitionEntries } from './memory.ts'
 import { migrateTaskPermissionBaseline, TASK_PERMISSIONS } from './settings.ts'
 import { coreSettingsSnapshotSchema, type DotCoreSettingsSnapshot } from './core-settings.ts'
@@ -263,8 +263,8 @@ const unifiedProposalSchema = z.object({
   outcome: z.string().optional(),
 }) satisfies z.ZodType<StoredUnifiedProposal>
 
-function isSettingField(value: string): value is SettingField {
-  return (SETTING_FIELDS as readonly string[]).includes(value)
+function isSettingField(value: string): value is ProposalSettingField {
+  return (SETTING_FIELDS as readonly string[]).includes(value) || value === 'mcpServers'
 }
 
 /** The v14 table accepts unified rows and, read-only for migration, legacy setting rows. */
@@ -313,10 +313,10 @@ export interface DotState {
   readonly selfBackup?: SelfBackup
 }
 
-function parseLegacySettingProposal(value: unknown): (LegacySettingProposalRow & { readonly field: SettingField }) | undefined {
+function parseLegacySettingProposal(value: unknown): (LegacySettingProposalRow & { readonly field: ProposalSettingField }) | undefined {
   const parsed = legacySettingProposalSchema.safeParse(value)
   if (!parsed.success || !isSettingField(parsed.data.field)) return undefined
-  const proposal: LegacySettingProposalRow & { readonly field: SettingField } = { ...parsed.data, field: parsed.data.field }
+  const proposal: LegacySettingProposalRow & { readonly field: ProposalSettingField } = { ...parsed.data, field: parsed.data.field }
   if (proposal.field !== 'taskPermission') return proposal
   // A proposal whose target is the retired "follow host" value is stale; do
   // not rewrite it into a different permission. A still-supported target keeps

@@ -12,7 +12,7 @@
   },
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.2-rc.5"
+    "dsh": ">=0.3.0-rc.1"
   },
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",
@@ -31,11 +31,6 @@
       "types": "./lib/attribution.d.ts",
       "import": "./lib/attribution.js",
       "default": "./lib/attribution.js"
-    },
-    "./mcp": {
-      "types": "./lib/mcp.d.ts",
-      "import": "./lib/mcp.js",
-      "default": "./lib/mcp.js"
     },
     "./reflection": {
       "types": "./lib/reflection.d.ts",

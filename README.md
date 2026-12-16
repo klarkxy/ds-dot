@@ -12,11 +12,11 @@
 - **Clear safety boundaries:** Routine read/test checks run quietly; deletions, pushes, credentials, and uncertain actions pause with confirmation cards. Editing, shell, and plugin tools stay with dispatched tasks.
 - **Files & composer:** Attach any file type with non-ASCII filenames preserved; Dorothy reads attachments and explicit paths read-only while directory searches stay in dispatched tasks.
 - **Recipes & schedules:** Save repeatable workflows once, trigger them on plain-language schedules, and review restore suggestions when a revised recipe underperforms.
-- **Optional watch & integrations:** Lock sensitive settings, poll GitHub issues/PRs/CI via local `gh` (no public URL required), catch fake-running tasks through lifecycle routine checks, and connect Dorothy-only MCP servers with explicit per-tool grants.
+- **Optional watch & integrations:** Lock sensitive settings, poll GitHub issues/PRs/CI via local `gh` (no public URL required), catch fake-running tasks through lifecycle routine checks, and grant globally connected MCP servers or plugin tools explicitly.
 
 ## Install
 
-Supports the **DSH 0.2.2 line from `0.2.2-rc.5`** and the **DSH 0.3.0 line from `0.3.0-rc.1`**. Use a Node.js version supported by your DSH version:
+Supports the **DSH 0.3.0 line from `0.3.0-rc.1`**. Use a Node.js version supported by your DSH version:
 
 ```sh
 dsh plugin --profile web add ds-dot

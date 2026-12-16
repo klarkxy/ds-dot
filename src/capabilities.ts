@@ -4,11 +4,10 @@
  * registration attribution lives in ./attribution.ts, which also ships as an
  * early loader row; this module only reads its shared owners map.
  */
-import { mcpGuess, mcpServerOf, type CapabilityGrant, type CapabilityGroupView, type CapabilityMcpStatus, type CapabilityToolView, type DotSettings } from './contracts.ts'
+import { mcpGuess, mcpServerOf, type CapabilityGrant, type CapabilityGroupView, type CapabilityToolView, type DotSettings } from './contracts.ts'
 import { installToolAttribution, SCOPED_COPY, sharedAttribution, type ToolOwner } from './attribution.ts'
 
 export { mcpServerOf } from './contracts.ts'
-import { sharedDotMcp } from './mcp-shared.ts'
 import { restrictInheritedTools } from './tool-scope.ts'
 import { hostToolEntries, usesToolRegistry, type HostToolCatalog } from './dsh-compat.ts'
 
@@ -174,7 +173,7 @@ interface CapabilityDeps {
   pluginManager(): CapabilityPluginManager | undefined
   settings(): DotSettings
   readonly locked: readonly string[]
-  /** Preset-scope tool defs (dot-local MCP tools live only there); absent when the host cannot expose them. */
+  /** Preset-scope tool defs used for built-in descriptions; absent when the host cannot expose them. */
   presetDefs?(): Promise<readonly CapabilityToolDef[]>
 }
 
@@ -247,12 +246,6 @@ interface CatalogInput {
   readonly builtinDescriptions?: ReadonlyMap<string, string>
   /** Names the last dot agent schema snapshot exposed; once known, builtin names outside it are missing. */
   readonly builtinVisible?: ReadonlySet<string>
-  /** Dot-local MCP servers mounted on the preset scope, with their tools and live status. */
-  readonly dotMcp?: {
-    readonly servers: readonly string[]
-    readonly defs: readonly CapabilityToolDef[]
-    readonly status: (server: string) => CapabilityMcpStatus | undefined
-  }
 }
 
 interface MutableTool extends CapabilityToolView { description?: string; missing?: boolean; conditional: boolean; taskOnly?: boolean }
@@ -264,8 +257,6 @@ interface MutableGroup {
   missing?: boolean
   tools: CapabilityToolView[]
   children?: MutableGroup[]
-  scope?: 'dot'
-  status?: CapabilityMcpStatus
 }
 
 /** The first name segment a `prefix:` group shares, split at the first `_`, `-` or `.`. */
@@ -308,26 +299,6 @@ export function buildCatalog(input: CatalogInput): { readonly locked: readonly s
   const groups: MutableGroup[] = [...mcpTools.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([server, tools]) => ({
     id: mcpSelector(server), kind: 'mcp' as const, label: server, tools,
   }))
-  // Dot-local servers: every configured one gets a group even with no tools
-  // yet, so it can be pre-granted. Same-name global rows were filtered out by
-  // the caller (the preset layer shadows them for dot's agent).
-  if (input.dotMcp !== undefined) {
-    // Attribute across every known server so an overlapping prefix
-    // (`team` vs `team__docs`) never lands a tool in two groups.
-    const allNames = [...input.servers, ...input.dotMcp.servers]
-    for (const server of [...input.dotMcp.servers].sort((a, b) => a.localeCompare(b))) {
-      const status = input.dotMcp.status(server)
-      const group: MutableGroup = {
-        id: mcpSelector(server), kind: 'mcp', label: server, scope: 'dot',
-        tools: input.dotMcp.defs.filter(def => mcpServerOf(def.name, allNames) === server).map(row),
-        ...(status !== undefined ? { status } : {}),
-      }
-      groups.push(group)
-    }
-    // At this point groups only holds mcp entries; re-sort merges both kinds.
-    groups.sort((left, right) => left.id.localeCompare(right.id))
-  }
-
   // Entry id → bundle name, from the manager's live row mapping. An entry with
   // no bundle row is its own group keyed `plugin:<entryId>`.
   const bundleOf = new Map<string, string>()
@@ -591,25 +562,9 @@ export class DotCapabilities {
   /** The catalog the settings view and the dot_capabilities tool draw. */
   async catalog(options?: { readonly awaitBundles?: boolean; readonly grants?: Readonly<Record<string, CapabilityGrant>> }): Promise<{ readonly locked: readonly string[]; readonly groups: readonly CapabilityGroupView[] }> {
     const tools = this.deps.tools()
-    const dotServers = this.deps.settings().mcpServers ?? {}
-    const dotNames = Object.keys(dotServers)
-    // Only an enabled dot-local server mounts inside the preset scope and
-    // shadows a same-name global row; a disabled row is unmounted, so dot's
-    // agent falls back to the global tools again.
-    const enabledDotNames = dotNames.filter(name => dotServers[name]?.enabled !== false)
-    let globalNames: string[] = []
-    try { globalNames = (this.deps.mcpManager()?.list() ?? []).map(server => server.name) } catch { globalNames = [] }
-    // Longest-prefix attribution across BOTH scopes: `mcp__team__docs__x`
-    // belongs to `team__docs`, never to `team`, whichever side it lives on —
-    // otherwise granting one server would silently cover the other.
-    const allNames = [...globalNames, ...enabledDotNames]
-    const shadowed = (name: string) => {
-      const owner = mcpServerOf(name, allNames)
-      return owner !== undefined && enabledDotNames.includes(owner)
-    }
+    let servers: string[] = []
+    try { servers = (this.deps.mcpManager()?.list() ?? []).map(server => server.name) } catch { servers = [] }
     let defs: readonly CapabilityToolDef[]
-    const servers = globalNames.filter(name => !enabledDotNames.includes(name))
-    let dotDefs: readonly CapabilityToolDef[] = []
     if (usesToolRegistry(tools) && this.deps.presetDefs !== undefined) {
       let scoped: readonly CapabilityToolDef[] = []
       try { scoped = await this.deps.presetDefs() } catch { scoped = [] }
@@ -619,13 +574,9 @@ export class DotCapabilities {
         const description = firstLine(entry.description)
         if (description !== undefined && !this.schemaDescriptions.has(entry.name)) this.schemaDescriptions.set(entry.name, description)
       }
-      defs = entries.filter(def => !shadowed(def.name) && !BUILTIN_TOOL_NAMES.has(def.name))
-      dotDefs = dotNames.length > 0 ? entries.filter(def => shadowed(def.name)) : []
+      defs = entries.filter(def => !BUILTIN_TOOL_NAMES.has(def.name))
     } else {
-      defs = hostToolEntries(tools).filter(def => !shadowed(def.name))
-      if (dotNames.length > 0 && this.deps.presetDefs !== undefined) {
-        try { dotDefs = (await this.deps.presetDefs()).filter(def => shadowed(def.name)) } catch { dotDefs = [] }
-      }
+      defs = hostToolEntries(tools)
     }
     return buildCatalog({
       defs,
@@ -637,13 +588,6 @@ export class DotCapabilities {
       conditional: name => typeof tools?.executable === 'function' && tools.get(name) !== undefined && tools.executable(name) === undefined,
       builtinDescriptions: this.schemaDescriptions,
       builtinVisible: this.lastSchemaNames,
-      dotMcp: dotNames.length === 0 ? undefined : {
-        // A disabled row that shares its name with a surviving global server
-        // would produce a duplicate `mcp:<name>` group; the global row serves.
-        servers: dotNames.filter(name => enabledDotNames.includes(name) || !servers.includes(name)),
-        defs: dotDefs,
-        status: name => sharedDotMcp().servers.get(name) ?? (dotServers[name]?.enabled === false ? { state: 'off' } : undefined),
-      },
     })
   }
 

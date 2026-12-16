@@ -1,14 +1,14 @@
 import { DotError } from './dot-error.ts'
 import { messageOf, type DotService } from './service.ts'
-import { SETTINGS_UPDATE_HEAD, SETTINGS_UPDATE_TRUST_LINE, SETTING_FIELDS, TOOL, type CapabilityGroupView, type DotSettings, type Proposal, type SettingField } from './contracts.ts'
+import { SETTINGS_UPDATE_HEAD, SETTINGS_UPDATE_TRUST_LINE, SETTING_FIELDS, TOOL, type CapabilityGroupView, type DotSettings, type Proposal, type ProposalSettingField } from './contracts.ts'
 import { coreSettingsSnapshot } from './core-settings.ts'
 import { type CopyLocale } from './i18n/index.ts'
-import { lockedField, patchSettings, SELF_MANAGED_FIELDS, SELF_SETTING_APPLIED as APPLIED, SELF_SETTING_SUPERSEDED, withoutMcpGrants } from './settings.ts'
+import { lockedField, patchSettings, SELF_MANAGED_FIELDS, SELF_SETTING_APPLIED as APPLIED, SELF_SETTING_SUPERSEDED } from './settings.ts'
 import { defaultAddress, defaultPersona } from './persona.ts'
 import { agreementsText, normalizeAgreements, splitEntryText } from './memory.ts'
 
 /** A proposal for the agreements field rewrites the stored agreements text. */
-function valueOf(settings: DotSettings, field: SettingField, agreementsText: string, locale: CopyLocale = 'zh'): unknown {
+function valueOf(settings: DotSettings, field: ProposalSettingField, agreementsText: string, locale: CopyLocale = 'zh'): unknown {
   if (field === 'agreements') return agreementsText || null
   if (field === 'persona') return settings.persona ?? defaultPersona(locale)
   if (field === 'address') return settings.address ?? defaultAddress(locale)
@@ -20,18 +20,20 @@ function textOf(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value)
 }
 
-function settingText(field: SettingField | 'unknown', value: unknown): string {
+function settingText(field: ProposalSettingField | 'unknown', value: unknown): string {
   return field === 'mcpServers' && value !== null && value !== undefined ? Object.keys(value).join(', ') || '(empty)' : textOf(value)
 }
 
-const RETIRED_WATCHDOG_FIELDS = new Set<SettingField>(['watchdogMode', 'watchdogModel'])
+const RETIRED_WATCHDOG_FIELDS = new Set<ProposalSettingField>(['watchdogMode', 'watchdogModel'])
 const RETIRED_WATCHDOG_MESSAGE = 'watchdogMode and watchdogModel were retired with the run watchdog (#107); run health is tracked by the lifecycle tracker.'
-const retiredWatchdogField = (field: SettingField): boolean => RETIRED_WATCHDOG_FIELDS.has(field)
+const RETIRED_MCP_MESSAGE = 'mcpServers was retired with Dorothy-managed MCP; MCP servers are added and managed in DSH Plugins › Connectors.'
+const retiredSettingField = (field: ProposalSettingField): boolean => RETIRED_WATCHDOG_FIELDS.has(field) || field === 'mcpServers'
+const retiredSettingMessage = (field: ProposalSettingField): string => field === 'mcpServers' ? RETIRED_MCP_MESSAGE : RETIRED_WATCHDOG_MESSAGE
 
 const equal = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right)
 const UNDONE = 'setting:self-undone'
 
-function selfManaged(field: SettingField): boolean {
+function selfManaged(field: ProposalSettingField): boolean {
   return SELF_MANAGED_FIELDS.some(item => item === field)
 }
 
@@ -77,7 +79,7 @@ export class SelfSettings {
     const knowledge = await this.dot.knowledgeView()
     const locale = this.dot.locale ?? 'zh'
     const locks = this.dot.store.settings.locks ?? {}
-    const fields = SETTING_FIELDS.filter(field => !retiredWatchdogField(field)).map(field => `${field}${locks[field] ? ' [locked by the human]' : ''}: ${settingText(field, valueOf(this.dot.store.settings, field, agreementsText(knowledge.agreements.entries), locale))}`)
+    const fields = SETTING_FIELDS.filter(field => !RETIRED_WATCHDOG_FIELDS.has(field)).map(field => `${field}${locks[field] ? ' [locked by the human]' : ''}: ${settingText(field, valueOf(this.dot.store.settings, field, agreementsText(knowledge.agreements.entries), locale))}`)
     const pending = this.pendingSettingProposals().map(proposal => {
       const field = proposal.target.kind === 'setting' ? proposal.target.field : 'unknown'
       return `${proposal.id} · ${field}: ${proposal.reason}`
@@ -92,7 +94,7 @@ export class SelfSettings {
   }
 
   private async proposeNow(input: { field: string; value: unknown; reason: string }): Promise<{ message: string; changed: boolean }> {
-    if (input.field === 'watchdogMode' || input.field === 'watchdogModel') throw new DotError('dot/invalid', RETIRED_WATCHDOG_MESSAGE)
+    if (input.field === 'watchdogMode' || input.field === 'watchdogModel' || input.field === 'mcpServers') throw new DotError('dot/invalid', retiredSettingMessage(input.field))
     const field = lockedField(this.dot.store.settings, input.field)!
     if (!input.reason.trim()) throw new DotError('dot/invalid', 'reason must explain why the change helps')
     const locale = this.dot.locale ?? 'zh'
@@ -110,7 +112,6 @@ export class SelfSettings {
       const current = this.dot.store.settings
       before = valueOf(current, field, '', locale)
       next = patchSettings(current, { [field]: input.value }, locale, groups)
-      if (field === 'mcpServers') this.dot.checkMcpSettings(current, next)
       after = valueOf(next, field, '', locale)
     }
     if (this.pendingSettingProposals().some(proposal => proposal.target.kind === 'setting' && proposal.target.field === field)) throw new DotError('dot/proposal-exists', `a change to ${field} already waits for the human; ask them to review it before proposing another`)
@@ -153,13 +154,13 @@ export class SelfSettings {
   /** Decide one pending setting proposal. The caller owns the settings serial lane. */
   async decideNow(proposal: Proposal, allow: boolean): Promise<{ message: string; changed: boolean }> {
     if (proposal.target.kind !== 'setting') throw new DotError('dot/invalid', `proposal ${proposal.id} is not a settings proposal`)
-    const field = retiredWatchdogField(proposal.target.field)
+    const field = retiredSettingField(proposal.target.field)
       ? proposal.target.field
       : lockedField(this.dot.store.settings, proposal.target.field)!
     const decidedAt = Date.now()
-    if (retiredWatchdogField(field)) {
+    if (retiredSettingField(field)) {
       await this.dot.store.putProposal({ ...proposal, status: 'declined', decidedAt })
-      return { message: `Closed ${proposal.id}; ${RETIRED_WATCHDOG_MESSAGE} No settings changed.`, changed: false }
+      return { message: `Closed ${proposal.id}; ${retiredSettingMessage(field)} No settings changed.`, changed: false }
     }
     if (!allow) {
       await this.dot.store.putProposal({ ...proposal, status: 'declined', decidedAt })
@@ -181,13 +182,7 @@ export class SelfSettings {
         const groups = field === 'capabilities' ? await this.capabilityGroups() : undefined
         const current = this.dot.store.settings
         const next = patchSettings(current, { [field]: proposal.after }, locale, groups)
-        if (field === 'mcpServers') {
-          this.dot.checkMcpSettings(current, next)
-          const replacements = Object.entries(next.mcpServers ?? {}).filter(([name, row]) =>
-            Object.hasOwn(current.mcpServers ?? {}, name) && current.mcpServers?.[name]?.url !== row.url).map(([name]) => name)
-          await this.dot.store.setSettings(withoutMcpGrants(next, replacements))
-          await this.dot.releaseRemovedMcpCredentials(current, next)
-        } else await this.dot.store.setSettings(next)
+        await this.dot.store.setSettings(next)
       }
     } catch (error) {
       throw new DotError('dot/proposal-failed', messageOf(error))

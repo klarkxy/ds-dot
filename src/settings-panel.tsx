@@ -11,7 +11,7 @@ import { CapabilitiesMcpPanel, SegmentedChoice } from './capabilities-mcp-panel.
 import {
   DEFAULT_GITHUB_POLL_SETTINGS,
   type ApprovalMode, type CapabilityCatalogView, type CapabilityGrant,
-  type DotMcpListView, type DotSettings, type FactoryResetPreview, type FactoryResetResult, type GithubPollSettings,
+  type DotSettings, type FactoryResetPreview, type FactoryResetResult, type GithubPollSettings,
   type GithubPollStatusView, type GithubPollTestResult,
   type KeepaliveInfo, type ModelChoice, type ProposalView, type SettingField,
   type TakeoverMode, type TaskModelRule, type TaskPermission,
@@ -38,11 +38,8 @@ export interface SettingsApi {
   undoProposal?(id: string): Promise<string>
   /** Extra-capability catalog + what the live segment applied; absent in tests. */
   capabilities?(signal: AbortSignal): Promise<CapabilityCatalogView>
-  /** Dot-local MCP servers + recommended catalog; absent in tests. */
-  mcpList?(signal: AbortSignal): Promise<DotMcpListView>
-  /** Store a server's token in the host credential store; returns only its state. */
-  mcpCredentialSet?(server: string, value: string): Promise<{ configured: boolean; masked?: string }>
-  mcpCredentialUnset?(server: string): Promise<{ configured: boolean }>
+  /** Clear retired dot-local MCP rows and their dot-owned credential refs. */
+  mcpLegacyDismiss?(): Promise<DotSettings>
   /** Live task-permission options; absent in tests. */
   taskPermissionOptions?(signal: AbortSignal): Promise<{ options: TaskPermission[] }>
   /** Passive GitHub polling status snapshot; absent in tests. */
@@ -216,7 +213,6 @@ function DesktopNotifyField({ locale }: { locale: CopyLocale }) {
 const LOCK_SETTING_FIELDS: readonly SettingField[] = [
   'model', 'reflection', 'scope', 'approvals', 'questions', 'taskPermission', 'taskModels', 'idleCheckMinutes',
   'capabilities', 'address', 'persona', 'agreements',
-  'mcpServers',
 ]
 
 export function SettingsPanel({ locale, api, settings, section = 'all', proposals, onSaved, onStatusChange, onProposalCount, renderFactorySlot }: {

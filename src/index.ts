@@ -21,7 +21,7 @@ import { registerHostRpc, type HostRpcContext } from '@klarkxy/dsh-plugin-kit/ho
 import { installPluginLogger } from '@klarkxy/dsh-plugin-kit/logger'
 import { approvalAuditId, raceApproval } from './approval-relay.ts'
 import type { RawEvent } from './chat.ts'
-import { COGNITION_PROMPT_ENTRIES_DEFAULT, COMPACTION_POLICY, mcpCredentialName, mcpGuess, mcpServerOf, MCP_CREDENTIAL_VALUE_MAX, MCP_SERVER_NAME_PATTERN, PLUGIN_NAME, PRESET_ID, RPC_CHANNEL, SERVICE_NAME, validateMcpCredentialSet, type ChatSnapshot, type PendingQuestionItem, type TaskPermission, type TaskRecord } from './contracts.ts'
+import { COGNITION_PROMPT_ENTRIES_DEFAULT, COMPACTION_POLICY, mcpGuess, PLUGIN_NAME, PRESET_ID, RPC_CHANNEL, SERVICE_NAME, type ChatSnapshot, type PendingQuestionItem, type TaskPermission, type TaskRecord } from './contracts.ts'
 import { checkChatImages } from './chat-images.ts'
 import { CHAT_RPC_BODY_BYTES, checkChatFileIds } from './chat-files.ts'
 import { ChatFeed } from './feed.ts'
@@ -33,7 +33,6 @@ import { bindHostEvents } from './host-events.ts'
 import { InboxLedger } from './inbox.ts'
 import { installInboxIngress } from './inbox-github.ts'
 import { clip } from './ledger.ts'
-import { sharedDotMcp } from './mcp-shared.ts'
 import { detachNative } from './native.ts'
 import { PeerLedger } from './peer.ts'
 import { DOT_INSTRUCTIONS } from './prompt.ts'
@@ -146,8 +145,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     try { ctx.logger?.warn?.(template, messageOf(error)) } catch { /* host logger is optional */ }
   }
   const hostTools = (): CapabilityTools | undefined => ctx.get('tools' as never) as CapabilityTools | undefined
-  let lastPresetDefs: readonly { readonly name: string; readonly description?: string }[] = []
-  /** Tool definitions published on dot's preset scope (the ds-dot/mcp mounts). */
+  /** Tool definitions published on dot's preset scope, used for built-in descriptions. */
   const presetScopeDefs = async (): Promise<readonly { readonly name: string; readonly description?: string }[]> => {
     try {
       const presets = safeAgentPresets() as {
@@ -159,7 +157,6 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       if (handle === undefined) return []
       try {
         const defs = hostToolEntries(hostTools(), handle.key)
-        lastPresetDefs = defs
         return defs
       } finally {
         await handle[Symbol.asyncDispose]?.()
@@ -175,13 +172,8 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       const manager = ctx.get('mcpManager' as never) as { list(): readonly { readonly name: string }[] } | undefined
       for (const row of manager?.list() ?? []) names.add(row.name)
     } catch { /* optional host service */ }
-    const dotServers = store.settings.mcpServers ?? {}
-    const enabledDot = Object.keys(dotServers).filter(name => dotServers[name]?.enabled !== false)
     try {
-      const rootDefs = hostToolEntries(hostTools())
-      const entries = rootDefs.length > 0 ? rootDefs : lastPresetDefs
-      for (const def of entries) {
-        if (rootDefs.length === 0 && mcpServerOf(def.name, enabledDot) !== undefined) continue
+      for (const def of hostToolEntries(hostTools())) {
         const guess = mcpGuess(def.name)
         if (guess !== undefined) names.add(guess)
       }
@@ -197,11 +189,9 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     presetDefs: presetScopeDefs,
   })
   capabilities.prewarm()
-  // Host credentials service: dot-local MCP tokens are stored and read here;
+  // Host credentials service: legacy dot-owned MCP tokens are released here;
   // `ctx.credentials` is inject-gated, so go through ctx.get like mcp-client.
   interface CredentialsService {
-    describe?(ref: unknown): Promise<{ readonly configured: boolean; readonly masked?: string } | undefined>
-    set?(ref: unknown, value: string): Promise<unknown>
     unset?(ref: unknown): Promise<unknown>
   }
   const credentialsService = () => ctx.get('credentials' as never) as CredentialsService | undefined
@@ -227,7 +217,6 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     selfInstall,
     globalMcpNames,
     credentials: {
-      describe: async (ref: string) => credentialsService()?.describe?.(await credentialRefFor(ref)),
       unset: async (ref: string) => {
         const svc = credentialsService()
         if (svc?.unset === undefined) throw new Error('the host credentials service is unavailable')
@@ -235,26 +224,6 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       },
     },
   })
-  // The ds-dot/mcp preset row reads settings and reports tool-set changes
-  // through the globalThis channel; a changed set re-applies the live agent's
-  // restrict so a granted server's late tools become visible at once.
-  const mcpShared = sharedDotMcp()
-  mcpShared.settings = () => store.settings
-  // The preset layer's dot-local tool names, longest-prefix attributed: a
-  // same-count tool swap still changes the row's change signature.
-  mcpShared.presetToolNames = async () => {
-    const dotServers = store.settings.mcpServers ?? {}
-    const enabled = Object.keys(dotServers).filter(name => dotServers[name]?.enabled !== false)
-    if (enabled.length === 0) return []
-    const all = [...globalMcpNames(), ...enabled]
-    return (await presetScopeDefs())
-      .map(def => def.name)
-      .filter(name => { const owner = mcpServerOf(name, all); return owner !== undefined && enabled.includes(owner) })
-  }
-  mcpShared.onToolsChanged = () => {
-    const dot = store.dotSessionId
-    if (dot !== undefined) void host.reapplyCapabilities?.(dot)
-  }
   sealOwned = agent => service.sealAgent(agent)
   void service.sealExisting()
   const syncHostLocale = () => {
@@ -291,8 +260,13 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   // Wrap tools.register so every extra tool records the loader entry that
   // registered it; the catalog uses that for plugin attribution.
   ctx.effect(() => capabilities.installAttribution(), 'dot.capabilities-attribution')
-  // A tool set change can mean a bundle came or went; refetch row mapping on the next catalog read.
-  ctx.effect(() => onHost('tools/change', () => capabilities.invalidateBundles()), 'dot.capabilities-bundles')
+  // A tool set change can mean a bundle or MCP server came or went; refetch row mapping
+  // on the next catalog read and re-apply Dorothy's live restrictions to the new tool set.
+  ctx.effect(() => onHost('tools/change', () => {
+    capabilities.invalidateBundles()
+    const dot = store.dotSessionId
+    if (dot !== undefined) void host.reapplyCapabilities?.(dot)
+  }), 'dot.capabilities-bundles')
   // Optional webhook ingress: only while the host provides webhookRuntime.
   installInboxIngress(ctx, service, log, {
     shouldAccept: (repo, receivedAt) => service.shouldAcceptWebhookDelivery(repo, receivedAt),
@@ -387,8 +361,6 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
           { id: 'tool-fs', name: '@deepseek-ai/dsh-tool-fs', config: { write: false, edit: false, applyPatch: false } },
           dotDocumentTool(hostTools()),
           { id: 'dot-tools', name: 'ds-dot/tools' },
-          // Dot-local MCP servers, mounted on the preset scope from settings.
-          { id: 'dot-mcp', name: 'ds-dot/mcp' },
           // Global-nature host built-ins, grantable through Extra capabilities;
           // the agent-scope restrict masks them until granted.
           { id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill' },
@@ -790,40 +762,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       },
     },
     'capabilities.catalog': { handle: async () => ({ ok: true, value: await service.capabilitiesView() }) },
-    'mcp.list': { handle: async () => ({ ok: true, value: await service.mcpServersView() }) },
-    'mcp.credential.set': {
-      handle: async (payload) => {
-        return await service.withMcpCredentialWrite(async () => {
-          const server = field(payload, 'server')
-          const value = field(payload, 'value')
-          // The panel saves the server row before writing its token, so only
-          // a stored `mcpServers` name is valid here.
-          const known = new Set(Object.keys(store.settings.mcpServers ?? {}))
-          const problem = validateMcpCredentialSet(server, value, known)
-          if (problem === 'bad-server') return { ok: false, error: { code: 'dot/mcp-bad-server', message: `invalid server name: ${String(server)}` } }
-          if (problem === 'unknown-server') return { ok: false, error: { code: 'dot/mcp-bad-server', message: `unknown MCP server: ${String(server)}` } }
-          if (problem === 'bad-credential') return { ok: false, error: { code: 'dot/mcp-bad-credential', message: `credential value must be a non-empty string of at most ${MCP_CREDENTIAL_VALUE_MAX} characters` } }
-          const credentials = credentialsService()
-          if (credentials?.set === undefined || credentials.describe === undefined) return { ok: false, error: { code: 'dot/mcp-unavailable', message: 'the host credentials service is unavailable' } }
-          const ref = await credentialRefFor(mcpCredentialName(server as string))
-          await credentials.set(ref, value as string)
-          const info = await credentials.describe(ref)
-          return { ok: true, value: { configured: info?.configured === true, masked: info?.masked } }
-        })
-      },
-    },
-    'mcp.credential.unset': {
-      handle: async (payload) => {
-        return await service.withMcpCredentialWrite(async () => {
-          const server = field(payload, 'server')
-          if (typeof server !== 'string' || !MCP_SERVER_NAME_PATTERN.test(server)) return { ok: false, error: { code: 'dot/mcp-bad-server', message: `invalid server name: ${String(server)}` } }
-          const credentials = credentialsService()
-          if (credentials?.unset === undefined) return { ok: false, error: { code: 'dot/mcp-unavailable', message: 'the host credentials service is unavailable' } }
-          await credentials.unset(await credentialRefFor(mcpCredentialName(server)))
-          return { ok: true, value: { configured: false } }
-        })
-      },
-    },
+    'mcp.legacy.dismiss': { handle: async () => ({ ok: true, value: await service.dismissLegacyMcpServers() }) },
     'proposal.decide': {
       handle: async (payload) => {
         const id = field(payload, 'id')
@@ -1013,17 +952,15 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     },
     'settings.set': {
       handle: async (payload) => {
-        const { previous, next } = await service.serialSettings(async () => {
+        const { next } = await service.serialSettings(async () => {
           let groups
           try { groups = (await service.capabilitiesView()).groups } catch { groups = undefined }
           const previous = store.settings
           const next = patchSettings(previous, field(payload, 'patch'), service.locale, groups)
-          service.checkMcpSettings(previous, next)
           await store.setSettings(next)
           return { previous, next }
         })
         await service.settingsChanged()
-        await service.releaseRemovedMcpCredentials(previous, next)
         logger.info('settings.updated', 'Updated Dot settings via RPC.')
         return { ok: true, value: next }
       },

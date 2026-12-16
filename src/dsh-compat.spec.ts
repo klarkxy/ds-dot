@@ -188,7 +188,6 @@ describe('DSH release-candidate compatibility', () => {
     expect(exa?.missing).toBeUndefined()
     expect(exa?.tools.map(t => t.name)).toEqual(['mcp__exa__search'])
     const github = groups.find(g => g.id === 'mcp:github')
-    expect(github?.scope).toBe('dot')
     expect(github?.tools.map(t => t.name)).toEqual(['mcp__github__repo_info'])
     // Preset built-ins (schedule_*, skill) stay exclusively in builtin:* groups, never duplicated as extras.
     const flatGroups = (list: typeof groups): typeof groups => list.flatMap(g => [g, ...flatGroups(g.children ?? [])])

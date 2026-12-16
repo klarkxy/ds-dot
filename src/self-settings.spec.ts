@@ -17,8 +17,6 @@ function setup() {
     knowledgeView: view,
     setAgreements: async (text: string) => { state.entries = agreementEntriesFromText(text, state.entries, 1, () => `a${++state.nextId}`); state.writes.push(text); return view() },
     settingsChanged: async () => { state.updates++ },
-    checkMcpSettings: () => {},
-    releaseRemovedMcpCredentials: async () => {},
     serialSettings: async <T>(work: () => Promise<T>) => work(),
   }
   const self = new SelfSettings(service as never)
@@ -33,19 +31,27 @@ function setup() {
 }
 
 describe('Dorothy self settings', () => {
-  it('does not transfer grants to a replacement MCP endpoint approved through a proposal', async () => {
+  it('rejects new mcpServers proposals and closes an already-stored legacy one without writes', async () => {
     const h = setup()
-    const docs = { url: 'https://example.com/mcp', enabled: true }
-    await h.store.setSettings({
-      ...DEFAULT_SETTINGS, mcpServers: { docs },
-      capabilities: { grants: { 'mcp:docs': 'auto', 'tool:mcp__docs__lookup': 'auto', 'tool:other': 'ask' } },
-    })
-    const replacement = { ...docs, url: 'https://example.org/mcp' }
-    await h.self.propose({ field: 'mcpServers', value: { docs: replacement }, reason: 'replace docs endpoint' })
-    await h.self.decide(h.store.pendingProposals[0]!.id, true)
-    expect(h.store.settings.mcpServers?.docs).toEqual(replacement)
-    expect(h.store.settings.capabilities?.grants).toEqual({ 'tool:other': 'ask' })
+    const row = { url: 'https://example.com/mcp', enabled: true }
+    await expect(h.self.propose({ field: 'mcpServers', value: { docs: row }, reason: 'replace docs endpoint' })).rejects.toThrow(/retired with Dorothy-managed MCP/)
+    expect(h.store.proposals).toEqual([])
+
+    const before = { ...DEFAULT_SETTINGS, mcpServers: { docs: row }, capabilities: { grants: { 'mcp:docs': 'auto' as const } } }
+    await h.store.setSettings(before)
+    await h.store.putProposal(parseProposal({
+      id: 'legacy-mcp', field: 'mcpServers',
+      before: { docs: row },
+      after: { docs: { ...row, url: 'https://example.org/mcp' } },
+      reason: 'stored before retirement', createdAt: 1,
+    })!)
+    const message = await h.self.decide('legacy-mcp', true)
+    expect(message).toContain('Closed legacy-mcp')
+    expect(message).toContain('No settings changed')
+    expect(h.store.settings).toEqual(before)
+    expect(h.store.proposal('legacy-mcp')).toMatchObject({ status: 'declined' })
   })
+
   it('applies an unlocked routine change immediately and leaves an undoable approval record', async () => {
     const h = setup()
     expect(await h.self.read()).toContain('scope: tracked')
@@ -65,7 +71,6 @@ describe('Dorothy self settings', () => {
 
   it.each([
     ['approvals', 'deny'],
-    ['mcpServers', { docs: { url: 'https://example.com/mcp', enabled: true } }],
   ] as const)('keeps %s pending for the human', async (field, value) => {
     const h = setup()
     const before = h.store.settings

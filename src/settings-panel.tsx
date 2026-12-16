@@ -378,8 +378,8 @@ export function SettingsPanel({ locale, api, settings, section = 'all', proposal
                   locale={locale}
                   renderFactorySlot={renderFactorySlot}
                   choices={choices}
-                  selected={chosen ? { provider: chosen.provider, model: chosen.model } : undefined}
-                  onPick={picked => save({ model: { provider: picked.provider, model: picked.model } })}
+                  selected={chosen}
+                  onPick={picked => save({ model: picked })}
                   onClear={() => save({ model: null })}
                   followLabel={t(locale, 'sModelFollow')}
                   label={t(locale, 'sModel')}

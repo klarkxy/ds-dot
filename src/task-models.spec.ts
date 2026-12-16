@@ -11,6 +11,14 @@ const catalog: TaskModelCatalog = {
     { provider: 'other', model: 'Mini', name: 'Mini' },
   ],
 }
+const effortCatalog: TaskModelCatalog = {
+  fallback: { provider: 'p', model: 'base' },
+  models: [
+    { provider: 'p', model: 'base', name: 'Base', efforts: ['low', 'high', 'max'], defaultEffort: 'high' },
+    { provider: 'p', model: 'big', name: 'Big', efforts: ['low', 'high'], defaultEffort: 'high' },
+    { provider: 'q', model: 'plain', name: 'Plain' },
+  ],
+}
 const any: TaskModelRule = { mode: 'all', list: [] }
 const code = (work: () => unknown): string | undefined => {
   try { work(); return undefined } catch (error) { return error instanceof TaskModelError ? error.code : 'other' }
@@ -38,6 +46,31 @@ describe('task model rule', () => {
     // The rule leaves one of the two, so the bare id is no longer ambiguous.
     expect(pickTaskModel({ mode: 'deny', list: ['other/team/pro'] }, catalog, 'team/pro')).toEqual({ provider: 'magpie', model: 'team/pro' })
     expect(code(() => pickTaskModel(any, catalog, 'nope'))).toBe('dot/unknown-model')
+  })
+
+  it('applies a listed reasoning effort case-insensitively to an explicit model or the fallback', () => {
+    expect(pickTaskModel(any, effortCatalog, 'p/big', 'LOW')).toEqual({ provider: 'p', model: 'big', reasoningEffort: 'low' })
+    expect(pickTaskModel(any, effortCatalog, undefined, 'MAX')).toEqual({ provider: 'p', model: 'base', reasoningEffort: 'max' })
+    expect(pickTaskModel(any, effortCatalog)).toBeUndefined()
+  })
+
+  it('rejects an unlisted or unsupported reasoning effort with the listed ids', () => {
+    expect(code(() => pickTaskModel(any, effortCatalog, 'p/big', 'medium'))).toBe('dot/invalid')
+    expect(() => pickTaskModel(any, effortCatalog, 'p/big', 'medium')).toThrow(/Listed: low, high \(default high\)/)
+    expect(code(() => pickTaskModel(any, effortCatalog, 'q/plain', 'low'))).toBe('dot/invalid')
+    expect(() => pickTaskModel(any, effortCatalog, 'q/plain', 'low')).toThrow('q/plain declares no reasoning efforts; omit reasoning_effort')
+    const withoutFallback: TaskModelCatalog = { models: effortCatalog.models }
+    expect(code(() => pickTaskModel(any, withoutFallback, undefined, 'low'))).toBe('dot/invalid')
+    expect(() => pickTaskModel(any, withoutFallback, undefined, 'low')).toThrow('reasoning_effort needs a model: pass model too')
+  })
+
+  it('lists declared efforts, their default, and the dispatch hint in raw mode', () => {
+    const raw = formatTaskModels(any, effortCatalog, { mode: 'raw' })
+    expect(raw).toContain("Pass reasoning_effort to dot_task action=dispatch to pick one of a model's listed efforts; omit it for the provider default.")
+    expect(raw).toContain('- p/base "Base" — efforts: low, high, max (default high)')
+    expect(raw).toContain('- p/big "Big" — efforts: low, high (default high)')
+    expect(raw).toContain('- q/plain "Plain"')
+    expect(raw).not.toContain('- q/plain "Plain" — efforts')
   })
 
   it('refuses an excluded model and names the allowed ones', () => {

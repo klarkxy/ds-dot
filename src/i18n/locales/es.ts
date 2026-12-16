@@ -206,6 +206,8 @@ const esUi: UiText = {
   sLocksDesc: 'Ella no puede proponer cambios en los ajustes marcados. Puede proponer los demás, pero necesitan tu aprobación para aplicarse.',
   sModel: 'Modelo',
   sModelFollow: 'Seguir el modelo predeterminado',
+  sModelEffort: 'Esfuerzo de razonamiento',
+  sModelEffortDefault: 'Predeterminado del proveedor',
   sModelLoading: 'Cargando modelos…',
   sModelFailed: 'No se pudo cargar la lista de modelos',
   sScope: 'Alcance',

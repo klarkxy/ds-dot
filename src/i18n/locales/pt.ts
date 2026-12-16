@@ -206,6 +206,8 @@ const ptUi: UiText = {
   sLocksDesc: 'Ela não pode propor alterações nas configurações marcadas. Pode propor as demais, mas elas só entram em vigor com sua aprovação.',
   sModel: 'Modelo',
   sModelFollow: 'Seguir o modelo padrão',
+  sModelEffort: 'Esforço de raciocínio',
+  sModelEffortDefault: 'Padrão do provedor',
   sModelLoading: 'Carregando modelos…',
   sModelFailed: 'Não foi possível carregar a lista de modelos',
   sScope: 'Escopo',

@@ -207,6 +207,8 @@ const enUi: UiText = {
   sLocksDesc: "She can't propose changes to checked settings. Anything else she proposes still needs your approval.",
   sModel: 'Model',
   sModelFollow: 'Follow the default model',
+  sModelEffort: 'Reasoning effort',
+  sModelEffortDefault: 'Provider default',
   sModelLoading: 'Loading models…',
   sModelFailed: 'Could not load the model list',
   sScope: 'Scope',

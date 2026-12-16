@@ -3,7 +3,7 @@
  * record lock. Accepted means the host took the message, not that the work finished.
  */
 import type { DotHost } from './host.ts'
-import type { TaskPermission } from './contracts.ts'
+import type { ModelChoice, TaskPermission } from './contracts.ts'
 import { onDiskPath, scopeWrites, type RunCursor, type RunPhase, type RunRecord, type WorkBook, type WorkRefusal } from './work.ts'
 
 export interface FoundSession { readonly cwd?: string; readonly preset?: string }
@@ -29,13 +29,13 @@ export interface RunSessionHost {
   /** Authoritative input inserts for one delivery. Undefined means the log could not be read. */
   relayInserts(sessionId: string, deliveryId: string, senderId: string, text: string): Promise<number | undefined>
   /** Select the model after the session identity is confirmed and before the first prompt. */
-  selectModel?(sessionId: string, choice: { readonly provider: string; readonly model: string }): Promise<void>
+  selectModel?(sessionId: string, choice: ModelChoice): Promise<void>
   stop(sessionId: string): Promise<StopReport>
   watch?(sessionId: string): Promise<RunCursor>
   jobsSettled?(sessionId: string): Promise<boolean | 'unknown'>
 }
 
-export async function launchReservedRun(book: WorkBook, host: RunSessionHost, runId: string, text: string, preset?: string, model?: { readonly provider: string; readonly model: string }, onReady?: (runId: string) => Promise<void>): Promise<{ readonly ok: true; readonly phase: RunRecord['phase']; readonly requestId?: string } | WorkRefusal> {
+export async function launchReservedRun(book: WorkBook, host: RunSessionHost, runId: string, text: string, preset?: string, model?: ModelChoice, onReady?: (runId: string) => Promise<void>): Promise<{ readonly ok: true; readonly phase: RunRecord['phase']; readonly requestId?: string } | WorkRefusal> {
   const run = book.run(runId)
   if (!run) return { ok: false, code: 'missing', message: `unknown run ${runId}` }
   if (run.phase !== 'reserved') return { ok: false, code: 'closed-run', message: `${runId} is ${run.phase}` }

@@ -1,6 +1,6 @@
 # Arena-backed model recommendations
 
-`dot_list_models` defaults to a read-only aggregate recommendation over the models allowed by the human's current task-model rule. Use `mode=raw` for the original eligible catalog and default-model explanation. Recommendations never select a model or mutate a route: Dorothy must pass an explicit `provider/model` to `dot_task action=dispatch`, and a human-named model remains a pin.
+`dot_list_models` defaults to a read-only aggregate recommendation over the models allowed by the human's current task-model rule. Use `mode=raw` for the original eligible catalog and default-model explanation. Routes that declare reasoning efforts list their effort ids. Recommendations never select a model or mutate a route: Dorothy must pass an explicit `provider/model` to `dot_task action=dispatch` (plus `reasoning_effort` when wanted), and a human-named model remains a pin.
 
 ## Pinned source
 

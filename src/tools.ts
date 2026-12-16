@@ -367,6 +367,7 @@ export function apply(ctx: Context): void {
       paths: { type: 'string', description: 'dispatch/check: JSON array of {path,type} ("file" or "directory") bounding write access, e.g. [{"path":"src/app.ts","type":"file"}]. Omit with access="write" only to reserve the entire change directory.' },
       message: { type: 'string', description: 'dispatch: English supplementary notes appended after the rendered work-order brief (include only context not already in the input; never restate requirements or scope). supplement: English context delivered once to an active run without altering requirements.' },
       model: { type: 'string', description: 'dispatch: allowed provider/model key from dot_list_models; omit for default.' },
+      reasoning_effort: { type: 'string', description: 'dispatch: reasoning effort id listed for the chosen model by dot_list_models (e.g. low, high); omit for the provider default. Without model it applies to the default model.' },
       preset: { type: 'string', description: 'dispatch: task preset id from action=presets; omit for default.' },
       run_id: { type: 'string', description: 'finish/step/supplement: target run id. dispatch: continue a previously reserved run. cancel: stop only this run after a fake-running notice; omitting run_id cancels the whole task.' },
       verdict: { type: 'string', enum: ['pass', 'fail'], description: 'finish: writer outcome after checking its Report (review runs close via closeout or reject).' },
@@ -388,7 +389,7 @@ export function apply(ctx: Context): void {
   // ── dot_list_models ───────────────────────────────────────────────────────
   tool(defineToolInput({
     name: TOOL.listModels,
-    description: `Recommend permitted provider/model routes using a pinned LMArena aggregate. mode=recommend (default) ranks by comma-separated task tags (general, coding, debugging, review, frontend, writing, research, analysis, planning, vision, ocr, document, chinese, math, instruction, multi-turn); mode=raw returns the original eligible catalog and default. This tool never selects a model or changes a route: explicitly pass your choice to dot_task action=dispatch, and never replace a model the human named.`,
+    description: `Recommend permitted provider/model routes using a pinned LMArena aggregate. mode=recommend (default) ranks by comma-separated task tags (general, coding, debugging, review, frontend, writing, research, analysis, planning, vision, ocr, document, chinese, math, instruction, multi-turn); mode=raw returns the original eligible catalog and default, including each route's listed reasoning efforts. This tool never selects a model or changes a route: explicitly pass your provider/model choice (and reasoning_effort, if wanted) to dot_task action=dispatch, and never replace a model the human named.`,
     parameters: {
       mode: { type: 'string', enum: ['recommend', 'raw'], description: 'recommend (default): aggregate Arena evidence; raw: original eligible model list.' },
       tags: { type: 'string', description: 'Comma-separated task tags for recommendation, e.g. "coding,review" or "vision,ocr". Default "general".' },

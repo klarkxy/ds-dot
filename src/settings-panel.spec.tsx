@@ -1,4 +1,5 @@
 import { act, useState } from 'react'
+import type { ModelPickerProps, RenderFactorySlot } from '@klarkxy/dsh-plugin-kit/model-picker'
 import { JSDOM } from 'jsdom'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_GITHUB_POLL_SETTINGS, DEFAULT_SETTINGS, type DotSettings, type GithubPollStatusView, type GithubPollTestResult } from './contracts.ts'
@@ -14,13 +15,106 @@ let createRoot: typeof import('react-dom/client').createRoot
 beforeAll(async () => { createRoot = (await import('react-dom/client')).createRoot })
 afterEach(() => { document.body.innerHTML = '<div id="root"></div>' })
 
-function type(element: HTMLInputElement, value: string): void {
+function type(element: HTMLInputElement | HTMLSelectElement, value: string): void {
   element.value = value
   const propsKey = Object.keys(element).find(key => key.startsWith('__reactProps'))
   const props = propsKey ? (element as unknown as Record<string, { onChange?: (event: { target: HTMLElement }) => void }>)[propsKey] : undefined
   props?.onChange?.({ target: element })
 }
 const blur = (element: HTMLElement) => element.dispatchEvent(new dom.window.FocusEvent('focusout', { bubbles: true }))
+
+describe('model picker reasoning effort', () => {
+  const catalog = {
+    groups: [
+      { id: 'p', name: 'Provider', models: [
+        { id: 'm', name: 'Model M', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }, { id: 'max' }] } },
+        { id: 'other', name: 'Other Model', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }, { id: 'max' }] } },
+      ] },
+    ],
+  }
+
+  function mount(settings: DotSettings, saves: Array<Partial<DotSettings>>, renderFactorySlot?: RenderFactorySlot) {
+    let current = settings
+    const api = {
+      models: async () => catalog,
+      settings: async () => current,
+      proposals: async () => [],
+      decideProposal: async () => 'ok',
+      setSettings: async (patch: Partial<DotSettings>) => {
+        saves.push(patch)
+        current = { ...current, ...patch } as DotSettings
+        return current
+      },
+    }
+    function Harness() {
+      const [value, setValue] = useState<DotSettings>(current)
+      return <SettingsPanel locale="en" section="general" api={api as never} settings={value} onSaved={setValue} renderFactorySlot={renderFactorySlot} />
+    }
+    return Harness
+  }
+
+  it('passes effort props to the shared picker and saves route plus effort atomically', async () => {
+    const saves: Array<Partial<DotSettings>> = []
+    let pickerProps: ModelPickerProps | undefined
+    const renderFactorySlot = ((name: string, props: unknown) => {
+      void name
+      pickerProps = props as ModelPickerProps
+      return <div data-testid="shared-model-picker" />
+    }) as RenderFactorySlot
+    const Harness = mount({ ...DEFAULT_SETTINGS, model: { provider: 'p', model: 'm', reasoningEffort: 'high' } }, saves, renderFactorySlot)
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(<Harness />))
+    await act(async () => { await Promise.resolve() })
+
+    expect(document.querySelector('[data-testid="shared-model-picker"]')).not.toBeNull()
+    expect(pickerProps?.selected).toEqual({ provider: 'p', model: 'm' })
+    expect(pickerProps?.efforts?.map(effort => effort.id)).toEqual(['low', 'high', 'max'])
+    expect(pickerProps?.selectedEffort).toBe('high')
+    expect(pickerProps?.triggerEffortLabel).toBe('High')
+
+    await act(async () => {
+      pickerProps?.onPickWithEffort?.({ provider: 'p', model: 'other' }, 'max')
+      await Promise.resolve()
+    })
+    expect(saves).toEqual([{ model: { provider: 'p', model: 'other', reasoningEffort: 'max' } }])
+
+    await act(async () => {
+      pickerProps?.onPickWithEffort?.({ provider: 'p', model: 'other' }, undefined)
+      await Promise.resolve()
+    })
+    expect(saves.at(-1)).toEqual({ model: { provider: 'p', model: 'other' } })
+
+    await act(async () => {
+      pickerProps?.onPickEffort?.('low')
+      await Promise.resolve()
+    })
+    expect(saves.at(-1)).toEqual({ model: { provider: 'p', model: 'other', reasoningEffort: 'low' } })
+    expect(saves).toHaveLength(3)
+    await act(async () => root.unmount())
+  })
+
+  it('offers and saves reasoning effort in the fallback selects', async () => {
+    const saves: Array<Partial<DotSettings>> = []
+    const Harness = mount({ ...DEFAULT_SETTINGS, model: { provider: 'p', model: 'm', reasoningEffort: 'high' } }, saves)
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => root.render(<Harness />))
+    await act(async () => { await Promise.resolve() })
+
+    const effortSelect = () => document.querySelector<HTMLSelectElement>('select[aria-label="Reasoning effort"]')!
+    expect(effortSelect()).not.toBeNull()
+    expect(effortSelect().value).toBe('high')
+    expect([...effortSelect().options].map(option => option.textContent)).toEqual(['Provider default', 'Low', 'High', 'Maximum'])
+
+    await act(async () => { type(effortSelect(), 'max') })
+    expect(saves.at(-1)).toEqual({ model: { provider: 'p', model: 'm', reasoningEffort: 'max' } })
+
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { type(effortSelect(), '') })
+    expect(saves.at(-1)).toEqual({ model: { provider: 'p', model: 'm' } })
+    expect(saves).toHaveLength(2)
+    await act(async () => root.unmount())
+  })
+})
 
 describe('routine check setting', () => {
   it('saves the interval when the field loses focus and takes back a value the host would refuse', async () => {

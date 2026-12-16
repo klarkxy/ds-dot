@@ -9464,6 +9464,7 @@ describe('DotService task permission pinning and Safe Auto read-only guard', () 
       const deferRead = shouldDeferApprovalToSafeAuto({
         overlayActive: true,
         intendedPermission: h.service.runTaskPermission(readSessionId),
+        denyAll: false,
       })
       expect(deferRead).toBe(false)
       expect(h.service.relayRequest({ kind: 'approval', sessionId: readSessionId, subject: 'bash', toolName: 'bash' })).toEqual({ decided: 'deny' })
@@ -9476,6 +9477,7 @@ describe('DotService task permission pinning and Safe Auto read-only guard', () 
       expect(shouldDeferApprovalToSafeAuto({
         overlayActive: true,
         intendedPermission: h.service.runTaskPermission(reviewSessionId),
+        denyAll: false,
       })).toBe(false)
       expect(h.service.relayRequest({ kind: 'approval', sessionId: reviewSessionId, subject: 'write', toolName: 'write' })).toEqual({ decided: 'deny' })
     } finally {

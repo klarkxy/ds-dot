@@ -1,7 +1,7 @@
 /**
- * When Dorothy should leave an approval to Safe Auto instead of her own
- * routing (`approvals=deny` included). Overlay membership alone is not enough:
- * a task pinned away from `safe-auto` must not skip deny-all.
+ * When Dorothy should leave an approval to Safe Auto instead of relaying it
+ * herself. Safe Auto answers every request of a session its overlay covers,
+ * so a relay would only duplicate the decision; deny-all routing still wins.
  */
 import type { TaskPermission } from './contracts.ts'
 
@@ -17,16 +17,19 @@ interface SafeAutoDeferral {
    * records that only stored `read` | `write`.
    */
   readonly intendedPermission: IntendedRunPermission | undefined
+  /** Dorothy's approval route is deny-all (`approvals=deny`). */
+  readonly denyAll: boolean
 }
 
 /**
- * Skip Dorothy's approval handler only when Safe Auto is actually intended to
- * review this session. Residual overlay after a native re-pin or an accidental
- * overlay on a read-only task must not win.
+ * Skip Dorothy's approval relay whenever Safe Auto is answering the session,
+ * except for read-only runs (whose approvals need Dorothy's guard) and deny-all
+ * routing (which must reject rather than delegate).
  */
 export function shouldDeferApprovalToSafeAuto(input: SafeAutoDeferral): boolean {
   if (!input.overlayActive) return false
   const intended = input.intendedPermission
-  if (intended === 'read-only' || intended === 'workspace-write' || intended === 'danger-full-access' || intended === 'auto') return false
+  if (intended === 'read-only') return false
+  if (intended === 'workspace-write' || intended === 'danger-full-access' || intended === 'auto') return !input.denyAll
   return true
 }

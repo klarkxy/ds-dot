@@ -39,6 +39,7 @@ import { PeerLedger } from './peer.ts'
 import { DOT_INSTRUCTIONS } from './prompt.ts'
 import { installInternalPresetCreateGuard, installPresetVisibility, publicTaskPreset } from './preset-visibility.ts'
 import { shouldDeferApprovalToSafeAuto } from './approval-safe-auto.ts'
+import { routeRequest } from './rules.ts'
 import { REFLECTION_INSTRUCTIONS, REFLECTION_PRESET_ID } from './reflection.ts'
 import { dotDocumentTool, dotNativeToolRoot, hostToolEntries } from './dsh-compat.ts'
 import { dispatchRpc, type RpcRoute } from './rpc-routes.ts'
@@ -583,13 +584,14 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   ctx.effect(() => ctx.on('approval/request', async (req, next): Promise<ApprovalOutcome> => {
     const origin = topLevelOf(req.agent as AgentLike)
     if (!origin) return next()
-    // Safe Auto reviews sessions that are intended to run under it. Residual
-    // overlay after Dorothy re-pins a task away from `safe-auto` must not skip
-    // `approvals=deny`.
+    // Safe Auto answers every approval of a session its overlay covers, so
+    // relaying the same request would only duplicate it. Deny-all routing and
+    // read-only runs still stay with Dorothy.
     const requesting = (req.agent as AgentLike).session
     if (requesting?.id && shouldDeferApprovalToSafeAuto({
       overlayActive: host.safeAutoActive?.(requesting.id) === true,
       intendedPermission: service.runTaskPermission(origin.id),
+      denyAll: routeRequest(store.settings, 'approval').action === 'deny',
     })) return next()
     const args = callArguments(req.agent as AgentLike, req.callId)
     const approval = {

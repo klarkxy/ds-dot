@@ -96,6 +96,54 @@ describe('ChatPanel activity and notice cards', () => {
   })
 
 
+  it('draws overlapping tool calls as a multi-lane trajectory rail and serial rows on the trunk', async () => {
+    const items: ChatItem[] = [
+      { kind: 'user', key: 'u', text: 'hi', at: 1 },
+      { kind: 'tool', key: 'c1', name: 'dot_read', status: 'done', at: 100, endedAt: 200 },
+      { kind: 'tool', key: 'c2', name: 'dot_overview', status: 'done', at: 110, endedAt: 210 },
+      { kind: 'tool', key: 'c3', name: 'dot_settings', status: 'done', at: 300, endedAt: 320 },
+    ]
+    const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items }
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => { root.render(<ChatPanel locale="en" api={makeApi(snapshot)} onOpenSession={() => {}} />) })
+    await act(async () => { await Promise.resolve() })
+    expect(document.body.textContent).toContain('2 parallel')
+    const header = document.querySelector<HTMLElement>('.dsh-stub-disclosure__row')!
+    await act(async () => { header.click() })
+    const rail = document.querySelector('svg.dsh-dot-rail')
+    expect(rail).not.toBeNull()
+    const glyphs = [...rail!.querySelectorAll('circle.dsh-dot-rail-glyph')]
+    expect(glyphs).toHaveLength(3)
+    const laneOf = (glyph: Element) => [...glyph.classList].find(name => name.startsWith('dsh-dot-rail-lane-'))
+    // c1 and c2 overlap: side lanes 1 and 2; c3 is serial on the trunk.
+    expect(laneOf(glyphs[0]!)).toBe('dsh-dot-rail-lane-1')
+    expect(laneOf(glyphs[1]!)).toBe('dsh-dot-rail-lane-2')
+    expect(laneOf(glyphs[2]!)).toBe('dsh-dot-rail-lane-0')
+    // Fork and join curves connect the side lanes to the trunk.
+    const paths = [...rail!.querySelectorAll('path.dsh-dot-rail-stroke')]
+    expect(paths.length).toBeGreaterThan(0)
+    expect(paths.some(path => (path.getAttribute('d') ?? '').includes('C'))).toBe(true)
+    await act(async () => root.unmount())
+  })
+
+  it('keeps legacy tool rows without end times on the trunk with no parallel label', async () => {
+    const items: ChatItem[] = [
+      { kind: 'user', key: 'u', text: 'hi', at: 1 },
+      { kind: 'tool', key: 'c1', name: 'dot_read', status: 'done', at: 100 },
+      { kind: 'tool', key: 'c2', name: 'dot_overview', status: 'done', at: 110 },
+    ]
+    const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items }
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => { root.render(<ChatPanel locale="en" api={makeApi(snapshot)} onOpenSession={() => {}} />) })
+    await act(async () => { await Promise.resolve() })
+    expect(document.body.textContent).not.toContain('parallel')
+    const header = document.querySelector<HTMLElement>('.dsh-stub-disclosure__row')!
+    await act(async () => { header.click() })
+    const glyphs = [...document.querySelectorAll('svg.dsh-dot-rail circle.dsh-dot-rail-glyph')]
+    for (const glyph of glyphs) expect([...glyph.classList]).toContain('dsh-dot-rail-lane-0')
+    await act(async () => root.unmount())
+  })
+
   it('shows a board failure and retries immediately', async () => {
     const snapshot: ChatSnapshot = { sessionId: 'dot-1', running: false, streaming: '', rev: 1, itemsRev: 1, items: [] }
     const api = makeApi(snapshot)

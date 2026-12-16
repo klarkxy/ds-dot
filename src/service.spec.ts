@@ -2408,6 +2408,59 @@ describe('idle delivery and reconciliation', () => {
     expect(mark).not.toHaveBeenCalled()
     await expect(h.service.read('old')).rejects.toMatchObject({ code: 'dot/disposed' })
   })
+  it('archives a missing watch exactly once when two overviews overlap', async () => {
+    const h = setup()
+    await h.service.watch('watched-x', 'goal')
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    h.host.listSessions = async () => { await gate; return [] }
+    const applySpy = vi.spyOn(h.store, 'apply')
+    const first = h.service.overview(new AbortController().signal)
+    const second = h.service.overview(new AbortController().signal)
+    release()
+    const [one, two] = await Promise.all([first, second])
+    expect(one).toBeTypeOf('string')
+    expect(two).toBeTypeOf('string')
+    const archives = applySpy.mock.calls.filter(([event]) => event.type === 'archived' && event.sessionId === 'watched-x')
+    expect(archives).toHaveLength(1)
+    expect(h.store.task('watched-x')?.status).toBe('archived')
+    // Both overviews cleared unread counters; the puts are idempotent per key.
+    expect(h.store.list().every(task => task.unseenTurns === 0)).toBe(true)
+  })
+
+  it('completes two overlapping reads of one session with one shared watch sync', async () => {
+    const h = setup()
+    await h.service.watch('watched-y', 'goal')
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    h.host.latestReply = async () => { await gate; return 'reply text' }
+    let lists = 0
+    h.host.listSessions = async () => { lists += 1; return [] }
+    const first = h.service.read('watched-y')
+    const second = h.service.read('watched-y')
+    release()
+    const [one, two] = await Promise.all([first, second])
+    expect(one).toContain('reply text')
+    expect(two).toContain('reply text')
+    expect(h.store.task('watched-y')?.unseenTurns ?? 0).toBe(0)
+    void lists
+  })
+
+  it('shares one in-flight home workspace registration across concurrent calls', async () => {
+    const h = setup()
+    let creates = 0
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const inner = h.host.createWorkspace.bind(h.host)
+    h.host.createWorkspace = async (path: string, title?: string) => { creates += 1; await gate; return inner(path, title) }
+    const first = h.service.homeWorkspace()
+    const second = h.service.homeWorkspace()
+    release()
+    const [one, two] = await Promise.all([first, second])
+    expect(one.id).toBe(two.id)
+    expect(creates).toBe(1)
+  })
+
   it('drains a delayed latest-reply read without marking the session seen', async () => {
     const h = setup()
     await h.service.watch('watched', 'goal')

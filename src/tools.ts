@@ -187,6 +187,7 @@ export function apply(ctx: Context): void {
       },
       execute: async (args, exec) => readSearch(name, args, dot().homeDir, dot().readRoots(), exec.signal),
       title: name === 'glob' ? 'Find files' : 'Search file contents',
+      isConcurrencySafe: () => true,
     }), true)
   }
   if (DOT_INHERITED_ALLOW.includes(READ_SHELL_TOOL)) {
@@ -199,6 +200,8 @@ export function apply(ctx: Context): void {
       },
       execute: async (args, exec) => localReadShell.execute(args, dot().homeDir, dot().readRoots(), exec.signal),
       title: 'Run a read-only check',
+      // Each call stages its snapshot in its own mkdtemp directory, so concurrent calls never collide.
+      isConcurrencySafe: () => true,
     }), true)
   }
 
@@ -287,6 +290,7 @@ export function apply(ctx: Context): void {
     },
     execute: async (args, exec) => dot().overview(exec.signal ?? new AbortController().signal, typeof (args as { limit?: unknown }).limit === 'number' ? (args as { limit: number }).limit : 30),
     title: 'Overview',
+    isConcurrencySafe: () => true,
   }), true)
 
   // ── dot_read ──────────────────────────────────────────────────────────────
@@ -299,6 +303,7 @@ export function apply(ctx: Context): void {
     },
     execute: async (args) => dot().read(str(args, 'session_id') ?? '', typeof (args as { max_chars?: unknown }).max_chars === 'number' ? (args as { max_chars: number }).max_chars : 4000),
     title: 'Read session',
+    isConcurrencySafe: () => true,
   }), true)
 
   // ── dot_workspace (merged from dot_list_workspaces + dot_create_workspace) ─
@@ -325,6 +330,7 @@ export function apply(ctx: Context): void {
       return dot().listWorkspaces()
     },
     title: 'Workspace',
+    isConcurrencySafe: actionConcurrency('list', 'inspect', 'files', 'read'),
   }))
 
   tool(defineToolInput({
@@ -335,6 +341,7 @@ export function apply(ctx: Context): void {
     },
     execute: async (args, exec) => dot().readGithub(str(args, 'args'), exec.signal),
     title: 'Read GitHub',
+    isConcurrencySafe: () => true,
   }), true)
 
   // ── dot_task ──────────────────────────────────────────────────────────────
@@ -383,6 +390,7 @@ export function apply(ctx: Context): void {
     },
     execute: async (args) => dot().manageTask(args as Record<string, unknown>),
     title: 'Manage task',
+    isConcurrencySafe: actionConcurrency('read', 'list', 'presets', 'evidence'),
   }))
 
   // ── dot_list_models ───────────────────────────────────────────────────────
@@ -400,6 +408,7 @@ export function apply(ctx: Context): void {
       ...num(args, 'limit') !== undefined ? { limit: num(args, 'limit')! } : {},
     }),
     title: 'Recommend models',
+    isConcurrencySafe: () => true,
   }), true)
 
   // ── dot_send ──────────────────────────────────────────────────────────────
@@ -481,6 +490,8 @@ export function apply(ctx: Context): void {
       throw new DotError('dot/invalid', 'give allow for an approval or answers for a question')
     },
     title: 'Answer request',
+    // read only adds the id to a commutative set of read approvals; settling mutations stay exclusive.
+    isConcurrencySafe: actionConcurrency('read'),
   }))
 
   // ── dot_schedule (merged from dot_schedule_add + dot_schedule_list + dot_schedule_remove) ──
@@ -522,6 +533,7 @@ export function apply(ctx: Context): void {
       })
     },
     title: 'Manage reminders',
+    isConcurrencySafe: actionConcurrency('list'),
   }))
 
   // ── dot_search_history ────────────────────────────────────────────────────
@@ -549,6 +561,7 @@ export function apply(ctx: Context): void {
       })
     },
     title: 'Search history',
+    isConcurrencySafe: () => true,
   }), true)
 
   // ── dot_read_history ──────────────────────────────────────────────────────
@@ -575,6 +588,7 @@ export function apply(ctx: Context): void {
       })
     },
     title: 'Read history',
+    isConcurrencySafe: () => true,
   }), true)
 
   // ── dot_agreement ─────────────────────────────────────────────────────────
@@ -617,6 +631,7 @@ export function apply(ctx: Context): void {
       return dot().cognitionAdd(str(args, 'text') ?? '')
     },
     title: 'Cognition',
+    isConcurrencySafe: actionConcurrency('list'),
   }))
 
   // ── dot_new_segment ───────────────────────────────────────────────────────
@@ -653,6 +668,7 @@ export function apply(ctx: Context): void {
       return self().read()
     },
     title: 'Settings',
+    isConcurrencySafe: actionConcurrency('get', 'read'),
   }), /* read is not exclusively read-only since propose mutates */ false)
 
   // ── dot_recipe ────────────────────────────────────────────────────────────
@@ -683,6 +699,7 @@ export function apply(ctx: Context): void {
     },
     execute: async (args) => dot().manageRecipe(args as Record<string, unknown>),
     title: 'Task recipes',
+    isConcurrencySafe: actionConcurrency('list', 'read'),
   }))
 
   // ── dot_capabilities ────────────────────────────────────────────────────
@@ -711,6 +728,7 @@ export function apply(ctx: Context): void {
       return dot().listCapabilities()
     },
     title: 'Capabilities',
+    isConcurrencySafe: actionConcurrency('list'),
   }), false)
 
 }
@@ -722,14 +740,25 @@ function defineToolInput(input: {
   parameters: Record<string, unknown>
   execute: (args: unknown, exec: { signal?: AbortSignal }) => Promise<string>
   title: string
+  /** Pure, synchronous read of the parsed args; missing or odd fields must answer false. Default: exclusive. */
+  isConcurrencySafe?: (args: unknown) => boolean
 }): ToolInput {
   return {
     name: input.name,
     description: input.description,
     parameters: input.parameters,
     output: { ...TEXT_OUTPUT, presentationMeta: (_args: unknown, value: string) => ({ dshDot: { display: toolDisplay(input.name, value) } }) },
-    isConcurrencySafe: () => false,
+    isConcurrencySafe: input.isConcurrencySafe ?? (() => false),
     execute: input.execute,
     presentCall: () => ({ card: 'generic', title: input.title, kind: 'other' }),
+  }
+}
+
+/** Concurrency classifier for one actioned tool: exactly the listed read actions share a step; anything else is a barrier. */
+function actionConcurrency(...readActions: readonly string[]): (args: unknown) => boolean {
+  return (args: unknown) => {
+    const record = guardArgs(args)
+    const action = record?.action
+    return typeof action === 'string' && readActions.includes(action)
   }
 }

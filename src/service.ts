@@ -2289,9 +2289,21 @@ export class DotService {
    * knows, so this is asked again on every use and survives a removed record.
    */
   async homeWorkspace(): Promise<WorkspaceRow> {
-    await mkdir(this.options.homeDir, { recursive: true })
-    return this.host.createWorkspace(this.options.homeDir, HOME_TITLE)
+    // Read tools may run concurrently now; without a shared in-flight promise two
+    // overlapping calls could both miss the existing record and register it twice.
+    if (!this.homeWorkspaceInFlight) {
+      const run = (async () => {
+        await mkdir(this.options.homeDir, { recursive: true })
+        return this.host.createWorkspace(this.options.homeDir, HOME_TITLE)
+      })().finally(() => {
+        if (this.homeWorkspaceInFlight === run) this.homeWorkspaceInFlight = undefined
+      })
+      this.homeWorkspaceInFlight = run
+    }
+    return this.homeWorkspaceInFlight
   }
+
+  private homeWorkspaceInFlight: Promise<WorkspaceRow> | undefined
 
   async listWorkspaces(): Promise<string> {
     const home = await this.homeWorkspace().catch(error => { this.options.log?.(`dsh-dot: dot's own workspace is unavailable: ${messageOf(error)}`); return undefined })
@@ -2356,8 +2368,11 @@ export class DotService {
       return JSON.stringify({ presets, default: presets.length ? this.taskPreset(catalog).id : undefined })
     })
     const awaitsHost = ['create', 'finish', 'cancel', 'supplement', 'dispatch', 'check', 'closeout', 'reject', 'merge'].includes(action)
+    // Pure reads write nothing, so they skip the mutation lane: read-only calls
+    // of one step run at the same time and must not queue behind a mutation.
+    const pureRead = ['read', 'list', 'evidence'].includes(action)
     const origin = this.currentTurnOrigin()
-    const work = awaitsHost
+    const work = awaitsHost || pureRead
       ? this.manageWorkAction(args, { origin })
       : this.serial(() => this.manageWorkAction(args, { origin }))
     // Settling runs earn their token/wall cost whether or not the panel is open.

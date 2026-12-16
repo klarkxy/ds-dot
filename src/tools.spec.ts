@@ -212,6 +212,59 @@ describe('dot tools', () => {
     }
   })
 
+  it('classifies read-only tools and actions as concurrency-safe and keeps mutations exclusive', () => {
+    const tools = load()
+    const safety = (name: string) => {
+      const tool = tools.find(row => row.name === name)!
+      expect(tool.isConcurrencySafe, name).toBeTypeOf('function')
+      return tool.isConcurrencySafe as (args: unknown) => boolean
+    }
+    // Always safe: pure host reads with no action dimension. defineTool validates
+    // args before the classifier runs, so pass schema-valid arguments here.
+    const alwaysValid: Array<[string, unknown]> = [
+      ['glob', { pattern: '*.ts' }],
+      ['grep', { pattern: 'x' }],
+      [TOOL.github, { args: '["api","repos/a/b"]' }],
+      [TOOL.overview, {}],
+      [TOOL.read, { session_id: 's1' }],
+      [TOOL.listModels, {}],
+      [TOOL.searchHistory, { query: 'x' }],
+      [TOOL.readHistory, { session_id: 's1' }],
+      ...inspectionTools.map(name => [name, { argv: '["ls"]' }] as [string, unknown]),
+    ]
+    for (const [name, args] of alwaysValid) {
+      expect(safety(name)(args), name).toBe(true)
+      // Invalid arguments fail closed through schema validation.
+      expect(safety(name)(undefined), `${name} undefined`).toBe(false)
+    }
+    // Actioned reads: exactly the pure read actions share a step.
+    const readActions: Array<[string, readonly string[], readonly string[]]> = [
+      [TOOL.workspace, ['list', 'inspect', 'files', 'read'], ['create']],
+      [TOOL.task, ['read', 'list', 'presets', 'evidence'], TASK_ACTIONS.filter(action => !['read', 'list', 'presets', 'evidence'].includes(action))],
+      [TOOL.answerPending, ['read'], ['settle']],
+      [TOOL.schedule, ['list'], ['add', 'remove']],
+      [TOOL.cognition, ['list'], ['add', 'update', 'remove']],
+      [TOOL.settings, ['get', 'read'], ['propose']],
+      [TOOL.recipe, ['list', 'read'], ['save', 'revise', 'restore', 'remove', 'decide', 'import_starters']],
+      [TOOL.capabilities, ['list'], ['propose', 'propose_install']],
+    ]
+    for (const [name, safe, exclusive] of readActions) {
+      const base = name === TOOL.answerPending ? { id: 'req-1' } : {}
+      for (const action of safe) expect(safety(name)({ ...base, action }), `${name} action=${action}`).toBe(true)
+      for (const action of exclusive) expect(safety(name)({ ...base, action }), `${name} action=${action}`).toBe(false)
+      // Missing or odd actions fail closed.
+      expect(safety(name)({}), `${name} missing action`).toBe(false)
+      expect(safety(name)({ action: 42 }), `${name} odd action`).toBe(false)
+      expect(safety(name)(undefined), `${name} missing args`).toBe(false)
+      expect(safety(name)('not json'), `${name} malformed args`).toBe(false)
+    }
+    // Mutating or turn-shaping tools stay exclusive.
+    for (const name of ['show_view', TOOL.sendToSession, TOOL.interruptSession, TOOL.archiveSession, TOOL.watchSession, TOOL.agreement, TOOL.newSegment]) {
+      expect(safety(name)({}), name).toBe(false)
+      expect(safety(name)({ action: 'list' }), name).toBe(false)
+    }
+  })
+
   it('matches widened credential names and symlinked exact paths without blocking safe files', async () => {
     const gate = load().listeners['tools/pre-execute']?.[0]
     const next = async () => ({ kind: 'next' })

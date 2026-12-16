@@ -66,6 +66,7 @@ const jaUi: UiText = {
   starter3: '毎朝 9 時に夜間ビルドを確認するようリマインドして',
   errorTitle: 'このターンで失敗しました',
   actions: '件の操作',
+  parallelLanes: '{n} 並行',
   cardsMissing: 'カードは一時的に利用できません。',
   cardFailed: 'カードの表示に失敗しました。',
   cardPreparing: 'カードを作成中…',

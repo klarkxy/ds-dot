@@ -66,6 +66,7 @@ const ruUi: UiText = {
   starter3: 'Напоминай мне каждое утро в 9:00 проверять ночные сборки',
   errorTitle: 'Сбой на этом ходу',
   actions: 'действ.',
+  parallelLanes: '{n} параллельно',
   cardsMissing: 'Карточка временно недоступна.',
   cardFailed: 'Не удалось отобразить карточку.',
   cardPreparing: 'Подготовка карточки…',

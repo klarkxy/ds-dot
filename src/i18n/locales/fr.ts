@@ -66,6 +66,7 @@ const frUi: UiText = {
   starter3: 'Rappelez-moi chaque matin à 9 h de vérifier les builds de la nuit',
   errorTitle: 'Ce tour a échoué',
   actions: 'actions',
+  parallelLanes: '{n} en parallèle',
   cardsMissing: 'La carte est temporairement indisponible.',
   cardFailed: 'La carte n’a pas pu s’afficher.',
   cardPreparing: 'Préparation de la carte…',

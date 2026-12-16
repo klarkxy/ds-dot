@@ -302,7 +302,7 @@ export class ChatFold {
             ...typeof error?.code === 'string' ? { code: error.code } : {},
             message: typeof error?.reason === 'string' ? error.reason : detail.replace(/^Error: /, ''),
           }) : saved ?? toolDisplay(item.name, detail)
-          this.list[index] = { ...item, status: failed ? 'error' : 'done', ...display ? { display } : {}, ...detail ? { detail: detail.length > DETAIL_MAX ? detail.slice(0, DETAIL_MAX) + '…' : detail } : {} }
+          this.list[index] = { ...item, status: failed ? 'error' : 'done', endedAt: at, ...display ? { display } : {}, ...detail ? { detail: detail.length > DETAIL_MAX ? detail.slice(0, DETAIL_MAX) + '…' : detail } : {} }
         }
         return true
       }

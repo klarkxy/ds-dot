@@ -67,6 +67,7 @@ export const zhUi = {
   starter3: '每个工作日早上 9 点提醒我看过夜构建',
   errorTitle: '本轮处理未能完成',
   actions: '个操作',
+  parallelLanes: '{n} 路并行',
   cardsMissing: '卡片暂不可用，请稍后重试。',
   cardFailed: '卡片未能正常显示。',
   cardPreparing: '正在生成卡片…',

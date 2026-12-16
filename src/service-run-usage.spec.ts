@@ -35,8 +35,11 @@ function makeDeps(overrides: Partial<{
       listRuns: () => overrides.runs ?? [],
       run: (id: string) => (overrides.runs ?? []).find(r => r.id === id),
       recordRunUsage: async (id: string, usage: unknown, wallMs: number) => {
-        usageWrites.push({ id, usage, wallMs })
         const run = (overrides.runs ?? []).find(r => r.id === id)
+        // Same recheck the real store makes inside its exclusive lane: a second
+        // concurrent capture returns the existing row instead of writing again.
+        if (run?.usage !== undefined) return run
+        usageWrites.push({ id, usage, wallMs })
         if (run) (run as { usage?: unknown }).usage = usage
         return { ok: true }
       },
@@ -80,6 +83,16 @@ describe('RunUsageModule', () => {
     expect(write.wallMs).toBe(600)
     await module.captureRunUsage()
     expect(changed()).toBe(0) // already recorded; nothing to capture
+  })
+
+  it('captures usage once when two reads race the same terminal run', async () => {
+    const run = terminalRun('run-1', 'sess-1')
+    const { deps, usageWrites } = makeDeps({ runs: [run], events: usageEvents })
+    const module = new RunUsageModule(deps)
+    const [first, second] = await Promise.all([module.captureRunUsageFor('run-1'), module.captureRunUsageFor('run-1')])
+    expect(first).toBe(true)
+    expect(second).toBe(true)
+    expect(usageWrites).toHaveLength(1)
   })
 
   it('a stopped module neither schedules nor captures', async () => {

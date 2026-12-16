@@ -12,7 +12,7 @@ import {
   IconWarningOutlineRegular, MarkdownText, Modal, modalSelector, StateDot, Tag, TextShimmer, Tooltip, UserMessageBubble,
   type MarkdownLabels, type StateDotState, type TagTone,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import { backendMissingText, backendOutdatedStore, writeSelfBackup } from './backend-state.ts'
 import { Board, boardCounts, boardTotal, type BoardFilter } from './board.tsx'
 import { groupBoard, headerBoardCounts, isHumanPendingProposal, sessionLookup } from './board-groups.ts'
@@ -29,6 +29,7 @@ import { TrajectoryPanel, type TrajectoryApi } from './trajectory-panel.tsx'
 import type { BoardView, ChatItem, ChatSnapshot, DotSettings, RecipeBoardRow, RolloverReason, SelfStatusView } from './contracts.ts'
 import type { ChatImage } from './chat-images.ts'
 import { humanBytes, type ChatFileReceipt } from './chat-files.ts'
+import { boxesFor, colorLane, laneX, layoutRail, railPaths, railWidth, rowAnchor, type RailCall, type RowBox } from './tool-rail.ts'
 import { SettingsPanel, type SaveNotice, type SettingsApi } from './settings-panel.tsx'
 import { useProposals } from './settings-proposals.tsx'
 import { ProposalDiff } from './proposal-diff.tsx'
@@ -902,12 +903,15 @@ function RowSummary({ text, tone }: { text: string; tone?: 'normal' | 'muted' | 
 function ToolCallRow({
   item,
   single,
+  onRail,
   locale,
   tasks,
   onOpenSession,
 }: {
   item: Extract<ChatItem, { kind: 'tool' }>
   single?: boolean
+  /** The row sits on the trajectory rail: the rail glyph carries the state, the icon column collapses. */
+  onRail?: boolean
   locale: CopyLocale
   tasks: TaskLookup
   onOpenSession: (sessionId: string) => void
@@ -924,7 +928,9 @@ function ToolCallRow({
         ? 'idle'
         : 'done'
   const expandable = detail !== undefined
-  const icon = single && item.status !== 'error' ? <ToolGlyph /> : <StateDot state={state} />
+  const icon = onRail
+    ? <span className="dsh-dot-rail-spacer" aria-hidden="true" />
+    : single && item.status !== 'error' ? <ToolGlyph /> : <StateDot state={state} />
   const collapsedNode = call.summary
     ? <RowSummary text={call.summary} {...call.tone ? { tone: call.tone } : {}} />
     : undefined
@@ -958,16 +964,102 @@ function ToolCallRow({
   )
 }
 
+/** The timeline a tool row draws: the call time is the start, a committed result ends it, a running call stays open. */
+export function railCallOf(item: Extract<ChatItem, { kind: 'tool' }>): RailCall {
+  const start = Number.isFinite(item.at) ? item.at : null
+  if (item.status === 'running') return { key: item.key, start, end: null }
+  return { key: item.key, start, end: typeof item.endedAt === 'number' ? item.endedAt : start }
+}
+
+function boxesEqual(left: readonly RowBox[], right: readonly RowBox[]): boolean {
+  return left.length === right.length && left.every((box, index) => box.top === right[index]?.top && box.height === right[index]?.height && box.anchor === right[index]?.anchor)
+}
+
+/**
+ * One expanded tool activity group as a git-style trajectory: serial calls sit
+ * on the trunk, overlapping calls fork to side lanes and join back. Rows keep
+ * their disclosure content; only the icon column gives way to the rail.
+ */
+function ToolRailGroup({ locale, items, tasks, onOpenSession }: { locale: CopyLocale; items: Extract<ChatItem, { kind: 'tool' }>[]; tasks: TaskLookup; onOpenSession: (sessionId: string) => void }) {
+  const listRef = useRef<HTMLDivElement>(null)
+  const [measured, setMeasured] = useState<RowBox[] | undefined>(undefined)
+  const calls = useMemo(() => items.map(railCallOf), [items])
+  const layout = useMemo(() => layoutRail(calls), [calls])
+  const runningKeys = useMemo(() => new Set(items.filter(item => item.status === 'running').map(item => item.key)), [items])
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!list) return
+    const measure = () => {
+      const next = Array.from(list.children).map(child => {
+        const row = child as HTMLElement
+        const header = row.querySelector('[data-disclosure-header]')
+        const headerHeight = header ? (header as HTMLElement).offsetHeight : 0
+        return {
+          top: row.offsetTop,
+          height: row.offsetHeight,
+          anchor: headerHeight > 0 ? headerHeight / 2 : row.offsetHeight / 2,
+        }
+      })
+      setMeasured(prev => prev && boxesEqual(prev, next) ? prev : next)
+    }
+    measure()
+    if (typeof ResizeObserver !== 'function') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(list)
+    for (const child of list.children) observer.observe(child)
+    return () => observer.disconnect()
+  }, [layout, items])
+  const boxes = useMemo(() => boxesFor(layout.rows.length, measured), [layout.rows.length, measured])
+  const width = railWidth(layout.laneCount)
+  const height = boxes.length === 0 ? 0 : boxes[boxes.length - 1]!.top + boxes[boxes.length - 1]!.height
+  const paths = useMemo(() => railPaths(layout, boxes, runningKeys), [layout, boxes, runningKeys])
+  const glyphOf = useMemo(() => new Map(items.map(item => [item.key, item])), [items])
+  return (
+    <div className="dsh-dot-tool-group" data-rail="">
+      <svg className="dsh-dot-rail" width={width} height={Math.max(height, 1)} aria-hidden="true">
+        {paths.map((path, index) => (
+          <path
+            key={`${path.role}:${index}`}
+            d={path.d}
+            className={`dsh-dot-rail-stroke dsh-dot-rail-lane-${colorLane(path.lane)}${path.live ? ' dsh-dot-rail-live' : ''}`}
+          />
+        ))}
+        {layout.rows.map((row, index) => {
+          const item = glyphOf.get(row.key)
+          const error = item?.status === 'error'
+          const live = item?.status === 'running'
+          return (
+            <circle
+              key={row.key}
+              cx={laneX(row.lane)}
+              cy={rowAnchor(boxes, index)}
+              r={4}
+              className={`dsh-dot-rail-glyph ${error ? 'dsh-dot-rail-error' : `dsh-dot-rail-lane-${colorLane(row.lane)}`}${live ? ' dsh-dot-rail-live' : ''}`}
+            />
+          )
+        })}
+      </svg>
+      <div className="dsh-dot-tool-railrows" ref={listRef} style={{ paddingLeft: width }}>
+        {items.map(item => (
+          <ToolCallRow key={item.key} item={item} onRail locale={locale} tasks={tasks} onOpenSession={onOpenSession} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function ToolActivity({ locale, items, tasks, onOpenSession }: { locale: CopyLocale; items: Extract<ChatItem, { kind: 'tool' }>[]; tasks: TaskLookup; onOpenSession: (sessionId: string) => void }) {
   const [open, setOpen] = useState(false)
   const toggle = useCallback(() => setOpen(value => !value), [])
   const summary = useMemo(() => summarizeToolGroup(items, locale, tasks), [items, locale, tasks])
+  const parallelWidth = useMemo(() => layoutRail(items.map(railCallOf)).batches.reduce((max, batch) => Math.max(max, batch.memberKeys.length), 0), [items])
   if (items.length === 1) {
     return <ToolCallRow item={items[0]!} single locale={locale} tasks={tasks} onOpenSession={onOpenSession} />
   }
   const running = items.some(item => item.status === 'running')
   const latest = items.at(-1)!
-  const title = `${toolLabel(locale, latest.name)} · ${items.length} ${t(locale, 'actions')}`
+  const parallel = parallelWidth >= 2 ? ` · ${t(locale, 'parallelLanes').replace('{n}', String(parallelWidth))}` : ''
+  const title = `${toolLabel(locale, latest.name)} · ${items.length} ${t(locale, 'actions')}${parallel}`
   const collapsedNode = summary ? <RowSummary text={summary} /> : undefined
   return (
     <DisclosureRow
@@ -983,11 +1075,7 @@ function ToolActivity({ locale, items, tasks, onOpenSession }: { locale: CopyLoc
       contentClassName="dsh-dot-row-content"
       contentLayoutClassName="dsh-dot-row-layout"
     >
-      <div className="dsh-dot-tool-group">
-        {items.map(item => (
-          <ToolCallRow key={item.key} item={item} locale={locale} tasks={tasks} onOpenSession={onOpenSession} />
-        ))}
-      </div>
+      <ToolRailGroup locale={locale} items={items} tasks={tasks} onOpenSession={onOpenSession} />
     </DisclosureRow>
   )
 }

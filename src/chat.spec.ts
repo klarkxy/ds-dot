@@ -20,8 +20,16 @@ describe('chatItems', () => {
     ])
     expect(items.map(item => item.kind)).toEqual(['user', 'bot', 'tool', 'notice', 'error'])
     expect(items[1]).toMatchObject({ text: 'On it.' })
-    expect(items[2]).toMatchObject({ name: 'dot_task', status: 'done', detail: 'Started task s1' })
+    expect(items[2]).toMatchObject({ name: 'dot_task', status: 'done', detail: 'Started task s1', at: 1004, endedAt: 1005 })
     expect(items[4]).toMatchObject({ text: 'rate limited' })
+  })
+
+  it('leaves endedAt off a tool row that is still running', () => {
+    const items = chatItems([
+      ev(1, 'tool/call', { callId: 'c1', name: 'dot_read', arguments: '{}' }),
+    ])
+    expect(items[0]).toMatchObject({ kind: 'tool', status: 'running', at: 1001 })
+    expect(items[0]).not.toHaveProperty('endedAt')
   })
 
   it('splits notices carried by a human message into separate chat rows', () => {

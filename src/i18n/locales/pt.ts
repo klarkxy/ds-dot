@@ -66,6 +66,7 @@ const ptUi: UiText = {
   starter3: 'Lembre-me às 9h toda manhã de verificar os builds noturnos',
   errorTitle: 'Este turno falhou',
   actions: 'ações',
+  parallelLanes: '{n} em paralelo',
   cardsMissing: 'O cartão está temporariamente indisponível.',
   cardFailed: 'Não foi possível exibir o cartão.',
   cardPreparing: 'Preparando cartão…',

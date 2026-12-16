@@ -66,6 +66,7 @@ const deUi: UiText = {
   starter3: 'Erinnere mich jeden Morgen um 9 Uhr an die nächtlichen Builds',
   errorTitle: 'Dieser Zug ist fehlgeschlagen',
   actions: 'Aktionen',
+  parallelLanes: '{n} parallel',
   cardsMissing: 'Die Karte ist vorübergehend nicht verfügbar.',
   cardFailed: 'Die Karte konnte nicht angezeigt werden.',
   cardPreparing: 'Karte wird vorbereitet…',

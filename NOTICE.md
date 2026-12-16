@@ -235,3 +235,11 @@ Dorothy's icon adapts the DeepSeek fish silhouette from **@deepseek-ai/dsh-clien
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+## dsh-tool-graph
+
+Dorothy's tool activity rail adapts the trajectory layout and rail geometry of **@klarkxy/dsh-tool-graph v0.1.0**, by **Klarkxy**, under The Star And Thank Author License (SATA) 2.1.
+
+Upstream: https://github.com/klarkxy/dsh-plugins/tree/main/plugins/dsh-tool-graph
+
+The layout was adapted to Dorothy's flat tool activity and drawn inside her panel.

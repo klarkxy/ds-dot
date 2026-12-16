@@ -67,6 +67,7 @@ const enUi: UiText = {
   starter3: 'Remind me at 9:00 every weekday morning to check overnight builds',
   errorTitle: 'This turn could not complete',
   actions: 'actions',
+  parallelLanes: '{n} parallel',
   cardsMissing: 'The card is temporarily unavailable.',
   cardFailed: 'The card failed to display.',
   cardPreparing: 'Preparing card…',

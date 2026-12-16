@@ -66,6 +66,7 @@ const esUi: UiText = {
   starter3: 'Recuérdame cada mañana a las 9 revisar las compilaciones nocturnas',
   errorTitle: 'Este turno falló',
   actions: 'acciones',
+  parallelLanes: '{n} en paralelo',
   cardsMissing: 'La tarjeta no está disponible temporalmente.',
   cardFailed: 'No se pudo mostrar la tarjeta.',
   cardPreparing: 'Preparando tarjeta…',

@@ -1,5 +1,6 @@
 /** dot's own answer channel around Deep View's shared renderer. */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { HTMLAttributes } from 'react'
 import { Button, MarkdownText, Tag, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import { LegacyViewCard, WidgetCard, type Answer, type ButtonHost } from '@klarkxy/dsh-deep-view/widget'
 import type { ViewNode } from '@klarkxy/dsh-deep-view/contracts'
@@ -20,6 +21,77 @@ interface CardLocale {
 const translationKeys = new Map(Object.entries(uiEn).map(([key, english]) => [english, key as CardTextKey]))
 
 const CardButton: ButtonHost = props => <Button {...props} />
+
+type DvuiScheme = 'light' | 'dark'
+
+function parseRgb(raw: string): [number, number, number] | undefined {
+  const value = raw.trim()
+  if (value.startsWith('#')) {
+    const hex = value.slice(1)
+    const size = hex.length === 3 || hex.length === 4 ? 1 : hex.length === 6 || hex.length === 8 ? 2 : 0
+    if (!size) return undefined
+    const parts = [0, 1, 2].map(index => Number.parseInt(size === 1 ? hex[index]! + hex[index]! : hex.slice(index * 2, index * 2 + 2), 16))
+    return parts.every(Number.isFinite) ? parts as [number, number, number] : undefined
+  }
+  const match = /^rgba?\(\s*(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)/i.exec(value)
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined
+}
+
+function elementScheme(element: Element | null | undefined): DvuiScheme | undefined {
+  const attr = (element?.getAttribute('data-theme') ?? element?.getAttribute('data-color-scheme') ?? '').toLowerCase()
+  if (attr.includes('dark')) return 'dark'
+  if (attr.includes('light')) return 'light'
+  if (element?.classList.contains('dark')) return 'dark'
+  if (element?.classList.contains('light')) return 'light'
+  return undefined
+}
+
+function inferDvuiScheme(): DvuiScheme {
+  if (typeof document === 'undefined') return 'light'
+  const explicit = elementScheme(document.documentElement) ?? elementScheme(document.body)
+  if (explicit) return explicit
+  const view = document.defaultView
+  const compute = typeof view?.getComputedStyle === 'function'
+    ? view.getComputedStyle.bind(view)
+    : typeof getComputedStyle === 'function' ? getComputedStyle : undefined
+  const rootStyle = compute ? compute(document.documentElement) : undefined
+  const cssScheme = (rootStyle?.getPropertyValue('color-scheme') || rootStyle?.colorScheme || '').toLowerCase()
+  if (cssScheme.includes('dark') && !cssScheme.includes('light')) return 'dark'
+  if (cssScheme.includes('light') && !cssScheme.includes('dark')) return 'light'
+  const rgb = parseRgb(rootStyle?.getPropertyValue('--dsw-alias-bg-base') ?? '')
+  if (rgb) return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2] < 128 ? 'dark' : 'light'
+  const matchMediaFn = typeof view?.matchMedia === 'function'
+    ? view.matchMedia.bind(view)
+    : typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia.bind(globalThis) : undefined
+  return matchMediaFn?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+}
+
+function subscribeDvuiScheme(listener: () => void): () => void {
+  if (typeof document === 'undefined') return () => {}
+  const Observer = typeof MutationObserver === 'function' ? MutationObserver : document.defaultView?.MutationObserver
+  const observer = typeof Observer === 'function' ? new Observer(listener) : undefined
+  const options = { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'] }
+  observer?.observe(document.documentElement, options)
+  if (document.body) observer?.observe(document.body, options)
+  const view = document.defaultView
+  const matchMediaFn = typeof view?.matchMedia === 'function'
+    ? view.matchMedia.bind(view)
+    : typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia.bind(globalThis) : undefined
+  const media = matchMediaFn?.('(prefers-color-scheme: dark)')
+  media?.addEventListener?.('change', listener)
+  return () => {
+    observer?.disconnect()
+    media?.removeEventListener?.('change', listener)
+  }
+}
+
+const serverDvuiScheme = (): DvuiScheme => 'light'
+
+/** Local Deep View root: the widget entry does not export upstream DvuiRoot. */
+function DotDvuiRoot({ className, style, ...rest }: HTMLAttributes<HTMLDivElement>) {
+  const scheme = useSyncExternalStore(subscribeDvuiScheme, inferDvuiScheme, serverDvuiScheme)
+  return <div {...rest} className={className ? `dvui-root ${className}` : 'dvui-root'} data-dvui-scheme={scheme} style={{ colorScheme: scheme, ...style }} />
+}
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const APPROVAL_FENCE = new RegExp(`</?${escapeRegExp(APPROVAL_FENCE_PREFIX)}[0-9a-f-]+>`, 'gi')
@@ -151,13 +223,15 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     const presentationExpired = meta?.dotCard?.expired === true
     const shown = useMemo(() => checkShownView(meta?.title ?? props.title, meta?.view ?? props.view), [meta?.title, meta?.view, props.title, props.view])
     const valid = !('error' in shown) && !props.failed ? shown : undefined
+    const legacy = useMemo(() => valid || props.failed ? undefined : legacyCard(meta?.title ?? props.title, meta?.view ?? props.view), [valid, props.failed, meta?.title, meta?.view, props.title, props.view])
     // Deep View draws every submit as primary; on an approval card deny stays secondary.
     const denyLabel = valid ? approvalDenyLabel(valid.view) : undefined
     const ApprovalButton = useMemo<ButtonHost>(() => button => <Button {...button} variant={button.children === denyLabel ? 'ghost' : button.variant} />, [denyLabel])
     const id = meta?.viewId
+    const detailTracked = Boolean(id && (valid?.interactive || legacy))
     const restored = useMemo(() => valid ? checkedAnswer(props.answer, id, valid.view) : null, [props.answer, id, valid])
     const [localAnswer, setAnswer] = useState<Answer | null>(null)
-    const [loadingDetail, setLoadingDetail] = useState(() => Boolean(valid?.interactive && id))
+    const [loadingDetail, setLoadingDetail] = useState(() => detailTracked)
     const [loadedId, setLoadedId] = useState<string | undefined>(undefined)
     const [pending, setPending] = useState(false)
     const [rpcExpired, setRpcExpired] = useState(false)
@@ -184,7 +258,7 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
     // Gate all per-card state on loadedId === id so switching viewId on a mounted
     // Card never flashes stale state from the previous card before the effect resets it.
     const current = Boolean(id && loadedId === id)
-    const detailPending = Boolean(valid?.interactive && id && (loadingDetail || !current))
+    const detailPending = Boolean(detailTracked && (loadingDetail || !current))
     const effectiveLocalAnswer = localAnswer && id !== undefined && localAnswer.id === id ? localAnswer : null
     const answer = restored ?? effectiveLocalAnswer
     const effectivePending = current && pending
@@ -207,11 +281,11 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
       epochRef.current += 1
       answering.current = false
       setBusy(false); setRetryBusy(false)
-      setLoadingDetail(Boolean(valid?.interactive && id))
+      setLoadingDetail(detailTracked)
       setPending(false); setRpcExpired(false); setDetailFailed(false); setAnswerStatus(undefined); setFailed(false); setAnswer(null)
       setApprovalDetail(undefined); setDetailMissing(false)
       setNotifyPending(false); setRetryFailed(false)
-      if (!valid?.interactive || !id) {
+      if (!detailTracked || !id) {
         setLoadedId(undefined)
         return () => { cancelled = true; epochRef.current += 1 }
       }
@@ -237,14 +311,14 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
           }
           setRpcExpired(rec.expired === true)
           if (rec.answer) {
-            setAnswer(checkedAnswer(rec.answer as Answer, id, valid.view))
+            if (valid) setAnswer(checkedAnswer(rec.answer as Answer, id, valid.view))
             setAnswerStatus('answered')
-          } else setPending(true)
+          } else setPending(valid?.interactive === true)
         } else setDetailFailed(true)
       }, () => { if (!cancelled) { setLoadedId(id); setDetailFailed(true); setLoadingDetail(false) } })
       return () => { cancelled = true; epochRef.current += 1 }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [call, id, valid?.interactive])
+    }, [call, id, valid?.interactive, detailTracked])
     const submit = useCallback((action: string, values: Record<string, unknown>) => {
       if (!id || !effectivePending || detailPending || expired || effectiveBusy || answering.current) return
       const requestId = id
@@ -304,9 +378,26 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
         setRetryBusy(false)
       })
     }, [call, id, effectiveNotifyPending, detailPending, effectiveRetryBusy])
+    const status = (
+      <>
+        {effectiveNotifyPending && (
+          <div className="dsh-dot-notify-retry" role="status">
+            <span>{uiT(loc, 'notifyPending')}</span>
+            <button type="button" className="dsh-dot-retry-btn" disabled={effectiveRetryBusy || detailPending} onClick={retryNotification}>
+              {uiT(loc, 'notifyRetry')}
+            </button>
+            {effectiveRetryFailed ? <span role="alert">{uiT(loc, 'notifyRetryFailed')}</span> : null}
+          </div>
+        )}
+        {effectiveDetailFailed ? <p className="dsh-dot-card-status" data-tone="error" role="alert">{uiT(loc, 'cardDetailFailed')}</p> : null}
+        {expired && !answer && valid?.interactive === false ? <p className="dsh-dot-card-status" role="status">{uiT(loc, 'cardsHint')}</p> : null}
+        {effectiveAnswerStatus ? <p className="dsh-dot-card-status" role="status">{uiT(loc, effectiveAnswerStatus === 'answered' ? 'cardAnswered' : 'cardAnswerBusy')}</p> : null}
+        {effectiveFailed && !effectiveNotifyPending && !expired && !effectiveAnswerStatus ? <p className="dsh-dot-card-status" data-tone="error" role="alert">{dict.answerFailed}</p> : null}
+      </>
+    )
     if (!valid) {
-      const legacy = props.failed ? undefined : legacyCard(meta?.title ?? props.title, meta?.view ?? props.view)
-      return legacy ? <div className="dvui-root"><LegacyViewCard legacy={legacy} t={t} /></div> : <div className="dvui-root" role="alert">{dict.invalid}</div>
+      if (!legacy) return <DotDvuiRoot role="alert">{dict.invalid}</DotDvuiRoot>
+      return <DotDvuiRoot><LegacyViewCard legacy={legacy} t={t} />{status}</DotDvuiRoot>
     }
     // An expired card is still shown (not settled/hidden) but its submit is disabled.
     const canAnswer = valid.interactive && effectivePending && !detailPending && !expired && answer === null && !effectiveNotifyPending
@@ -339,10 +430,10 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
         closed={expired && !answer}
         embedded={approval}
         localOnly={valid.interactive && !detailPending && (!effectivePending || expired) && answer === null && !effectiveNotifyPending}
-        localNote={localNote} t={t} labels={labels} Markdown={MarkdownText} ButtonComponent={approval ? ApprovalButton : CardButton} />
+        localNote={localNote} t={t} labels={labels} Markdown={MarkdownText} ButtonComponent={approvalShape ? ApprovalButton : CardButton} />
     )
     return (
-      <div className="dvui-root">
+      <DotDvuiRoot>
         {approval ? (
           <div className="dsh-dot-approval-card" data-expired={expired && !answer ? '' : undefined}>
             <ApprovalSummary detail={effectiveApprovalDetail ?? null} dump={dump} locale={loc} />
@@ -355,20 +446,8 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
             {detailPanel}
           </>
         )}
-        {effectiveNotifyPending && (
-          <div className="dsh-dot-notify-retry" role="status">
-            <span>{uiT(loc, 'notifyPending')}</span>
-            <button type="button" className="dsh-dot-retry-btn" disabled={effectiveRetryBusy} onClick={retryNotification}>
-              {uiT(loc, 'notifyRetry')}
-            </button>
-            {effectiveRetryFailed ? <span role="alert">{uiT(loc, 'notifyRetryFailed')}</span> : null}
-          </div>
-        )}
-        {effectiveDetailFailed ? <p className="dsh-dot-card-status" data-tone="error" role="alert">{uiT(loc, 'cardDetailFailed')}</p> : null}
-        {expired && !answer && !valid.interactive ? <p className="dsh-dot-card-status" role="status">{uiT(loc, 'cardsHint')}</p> : null}
-        {effectiveAnswerStatus ? <p className="dsh-dot-card-status" role="status">{uiT(loc, effectiveAnswerStatus === 'answered' ? 'cardAnswered' : 'cardAnswerBusy')}</p> : null}
-        {effectiveFailed && !effectiveNotifyPending && !expired && !effectiveAnswerStatus ? <p className="dsh-dot-card-status" data-tone="error" role="alert">{dict.answerFailed}</p> : null}
-      </div>
+        {status}
+      </DotDvuiRoot>
     )
   }
   return { Card }

@@ -114,6 +114,15 @@ describe('cardText', () => {
     expect(legacyCard('Report', { type: 'chart', kind: 'radar', caption: 'Skills' })).toMatchObject({ types: ['chart:radar'], summaryLines: ['Skills'] })
   })
 
+  it('keeps retired form placeholders, chart series and explore selection text', () => {
+    expect(cardText(card({ type: 'form', id: 'f', fields: [{ id: 'email', label: 'Email', placeholder: 'you@example.com' }] })))
+      .toBe('Report — form: Email (you@example.com)')
+    expect(cardText(card({ type: 'chart', kind: 'radar', categories: ['Speed', 'Quality'], series: [{ name: 'now', values: [3, 4] }, { name: 'before', values: [2, 5] }] })))
+      .toBe('Report — chart: now: Speed=3, Quality=4; before: Speed=2, Quality=5')
+    expect(cardText(card({ type: 'explore', id: 'points', data: [{ x: 1, y: 2 }], xKey: 'x', yKey: 'y' })))
+      .toBe('Report — explore: points=0 selected')
+  })
+
   it('ignores anything that is not a valid show_view card', () => {
     expect(cardText(undefined)).toBeUndefined()
     expect(cardText(null)).toBeUndefined()

@@ -142,6 +142,20 @@ function componentText(node: Rec, lookup: (name: string) => unknown): string | u
         .join('/')
       return `options: ${body}`
     }
+    case 'form': {
+      const fields = Array.isArray(node.fields) ? node.fields : []
+      const body = fields
+        .map(field => {
+          if (!isRecord(field)) return ''
+          const label = flat(field.label ?? field.id)
+          return typeof field.placeholder === 'string' && field.placeholder ? `${label} (${flat(field.placeholder)})` : label
+        })
+        .filter(Boolean)
+        .join('/')
+      return `form: ${body}`
+    }
+    case 'explore':
+      return `explore: ${flat(node.label || node.id)}=${node.select === 'interval' ? '' : '0 selected'}`
     case 'submit':
       return `submit: ${flat(node.label ?? 'Send')}`
     case 'math':
@@ -178,17 +192,28 @@ const RETIRED_CHARTS = new Set<string>(REMOVED_CHART_KINDS)
 export function legacyCard(title: unknown, view: unknown): LegacyCard | undefined {
   const types = new Set<string>()
   const lines: string[] = []
+  const lookup = viewScope(view as ViewNode)
+  const push = (value: unknown): void => {
+    const line = flat(value)
+    if (line && !lines.includes(line)) lines.push(line)
+  }
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) return node.forEach(visit)
     if (!isRecord(node)) return
     const type = str(node.type)
-    if (RETIRED_TYPES.has(type.toLowerCase())) types.add(type)
-    else if (type === 'chart' && RETIRED_CHARTS.has(str(node.kind).toLowerCase())) types.add(`chart:${str(node.kind)}`)
-    for (const key of ['label', 'text', 'caption']) {
-      const line = flat(node[key])
-      if (line && !lines.includes(line)) lines.push(line)
+    const lowerType = type.toLowerCase()
+    const retiredChart = lowerType === 'chart' && RETIRED_CHARTS.has(str(node.kind).toLowerCase())
+    if (RETIRED_TYPES.has(lowerType)) types.add(type)
+    else if (retiredChart) types.add(`chart:${str(node.kind)}`)
+    for (const key of ['label', 'text', 'caption']) push(node[key])
+    if (lowerType === 'form' || lowerType === 'explore' || retiredChart) {
+      const line = componentText(node, lookup)
+      if (flat(line) !== 'chart:' && flat(line) !== 'form:') push(line)
     }
-    for (const key of ['children', 'items', 'fields', 'options']) visit(node[key])
+    for (const key of ['children', 'items', 'fields', 'options']) {
+      if (lowerType === 'form' && key === 'fields') continue
+      visit(node[key])
+    }
   }
   visit(view)
   if (types.size === 0) return undefined

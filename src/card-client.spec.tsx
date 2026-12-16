@@ -11,7 +11,10 @@ vi.stubGlobal('navigator', dom.window.navigator)
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 let createRoot: typeof import('react-dom/client').createRoot
 beforeAll(async () => { createRoot = (await import('react-dom/client')).createRoot })
-afterEach(() => { document.body.innerHTML = '<div id="root"></div>' })
+afterEach(() => {
+  document.documentElement.classList.remove('dark', 'light')
+  document.body.innerHTML = '<div id="root"></div>'
+})
 
 const zh = { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} }
 
@@ -77,6 +80,47 @@ describe('dot card approval layout', () => {
     await act(async () => root.unmount())
   })
 
+  it('follows the host document dark class on the Deep View root', async () => {
+    document.documentElement.classList.add('dark')
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
+    const call = approvalCall({ expired: false })
+    const { Card } = createDotCards(call)
+    const root = await renderCard(Card, { owner: 'dsh-deep-view', title: 'Deploy', view, viewId: 'card', interactive: true, awaitReply: true })
+    expect(document.querySelector('.dvui-root')!.getAttribute('data-dvui-scheme')).toBe('dark')
+    document.documentElement.classList.remove('dark')
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    expect(document.querySelector('.dvui-root')!.getAttribute('data-dvui-scheme')).toBe('light')
+    await act(async () => root.unmount())
+  })
+
+  it('renders install-proposal decisions with deny ghost even without an approval binding', async () => {
+    const call = approvalCall({ expired: false, proposalId: 'proposal-1' })
+    const { Card } = createDotCards(call, zh)
+    const root = await renderCard(Card, approvalPresentation)
+    const approve = [...document.querySelectorAll('button')].find(button => button.textContent === '批准')!
+    const deny = [...document.querySelectorAll('button')].find(button => button.textContent === '拒绝')!
+    expect(approve.className).toContain('dsh-stub-button--primary')
+    expect(deny.className).toContain('dsh-stub-button--ghost')
+    await act(async () => root.unmount())
+  })
+
+  it('keeps approval deny ghost on the first render before card.detail resolves', async () => {
+    let resolveDetail!: (value: unknown) => void
+    const call = vi.fn((endpoint: string) => endpoint === 'card.detail'
+      ? new Promise(resolve => { resolveDetail = resolve })
+      : Promise.resolve({ notificationPending: false }))
+    const { Card } = createDotCards(call, zh)
+    const root = createRoot(document.getElementById('root')!)
+    await act(async () => { root.render(<Card sessionId="s" callId="c" presentation={approvalPresentation} />) })
+    const deny = [...document.querySelectorAll('button')].find(button => button.textContent === '拒绝')!
+    expect(deny.className).toContain('dsh-stub-button--ghost')
+    await act(async () => {
+      resolveDetail({ id: 'card', expired: false, approvalId: 'ap-5ac1', approvalDetail: APPROVAL_DETAIL })
+      await Promise.resolve()
+    })
+    await act(async () => root.unmount())
+  })
+
   it('answers an approval card with the decision the human pressed', async () => {
     const call = approvalCall({ expired: false, approvalId: 'ap-5ac1', approvalDetail: APPROVAL_DETAIL })
     const { Card } = createDotCards(call, zh)
@@ -97,6 +141,23 @@ describe('dot card approval layout', () => {
     expect(text).toContain('审批 ap-5ac1')
     expect(text).toContain('仅以只读摘要展示')
     expect([...document.querySelectorAll('button')].some(button => button.textContent === '批准')).toBe(false)
+    await act(async () => root.unmount())
+  })
+
+  it('keeps notification retry available on an answered legacy card', async () => {
+    const view = { type: 'stack', children: [{ type: 'text', text: DUMP }, { type: 'confirm', id: 'approval', confirmLabel: '批准', cancelLabel: '拒绝' }] }
+    const call = vi.fn(async (endpoint: string) => {
+      if (endpoint === 'card.detail') return { id: 'card', expired: false, approvalId: 'ap-5ac1', answer: { action: 'approval', values: { confirmed: true } }, notificationPending: true }
+      if (endpoint === 'card.retryNotification') return {}
+      return { notificationPending: false }
+    })
+    const { Card } = createDotCards(call, zh)
+    const root = await renderCard(Card, { ...approvalPresentation, view })
+    expect(document.body.textContent ?? '').toContain('仅以只读摘要展示')
+    const retry = document.querySelector<HTMLButtonElement>('.dsh-dot-retry-btn')
+    expect(retry).not.toBeNull()
+    await act(async () => { retry!.click(); await Promise.resolve() })
+    expect(call).toHaveBeenCalledWith('card.retryNotification', { viewId: 'card' })
     await act(async () => root.unmount())
   })
 

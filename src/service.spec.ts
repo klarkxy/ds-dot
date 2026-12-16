@@ -3387,8 +3387,8 @@ describe('DotService.relayRequest', () => {
     } catch (error) {
       expect(error).toMatchObject({ code: 'dot/human-required' })
     }
-    const card = await h.service.presentCard({ title: '', interactive: true, view: { type: 'confirm', id: 'x' } }, 'call-missing', clipped.id)
-    await h.service.answerCard(card.viewId!, 'approval', { confirmed: true })
+    const card = await h.service.presentCard({ title: '', interactive: true, view: { type: 'submit', id: 'x' } }, 'call-missing', clipped.id)
+    await h.service.answerCard(card.viewId!, 'approve', {})
     await expect(clipped.settled).resolves.toEqual({ kind: 'approval', allow: true })
 
     const denied = h.service.relayRequest({ kind: 'approval', sessionId: 's9', subject: 'pwsh', arguments: long })
@@ -3496,7 +3496,7 @@ describe('DotService.relayRequest', () => {
     if (request.decided !== 'pending') throw new Error('expected pending')
     const detail = { requestId: request.id, sessionId: 's9', callerSessionId: 'sub1', callId: 'call-1', toolName: 'pwsh', reason: 'run', arguments: args }
     await h.service.saveApprovalDetail(detail)
-    const card = await h.service.presentCard({ title: '', interactive: true, view: { type: 'confirm', id: 'x' } }, 'call', request.id)
+    const card = await h.service.presentCard({ title: '', interactive: true, view: { type: 'submit', id: 'x' } }, 'call', request.id)
     expect(h.service.cards.pending('call')?.approvalDetail).toEqual(detail)
     expect(JSON.parse(h.service.readApprovalDetail(request.id))).toEqual(detail)
     expect(h.service.cards.pending('call')?.approvalDetail?.arguments).toContain('npm publish')
@@ -3509,13 +3509,13 @@ describe('DotService.relayRequest', () => {
     await h.service.ensureDot()
     const request = h.service.relayRequest({ kind: 'approval', sessionId: 's9', subject: 'pwsh' })
     if (request.decided !== 'pending') throw new Error('expected pending')
-    const card = await h.service.presentCard({ title: '', interactive: true, view: { type: 'confirm', id: 'x' } }, 'call', request.id)
+    const card = await h.service.presentCard({ title: '', interactive: true, view: { type: 'submit', id: 'x' } }, 'call', request.id)
     const originalSay = h.host.say.bind(h.host)
     h.host.say = async () => { throw new Error('session unavailable') }
-    await expect(h.service.answerCard(card.viewId!, 'approval', { confirmed: true })).resolves.toEqual({ notificationPending: true })
+    await expect(h.service.answerCard(card.viewId!, 'approve', {})).resolves.toEqual({ notificationPending: true })
     await expect(request.settled).resolves.toEqual({ kind: 'approval', allow: true })
-    expect(h.store.cards.find(row => row.id === card.viewId)).toMatchObject({ notificationPending: true, answer: { values: { confirmed: true } } })
-    await expect(h.service.answerCard(card.viewId!, 'approval', { confirmed: true })).rejects.toThrow(/already answered/)
+    expect(h.store.cards.find(row => row.id === card.viewId)).toMatchObject({ notificationPending: true, answer: { action: 'approve', values: {} } })
+    await expect(h.service.answerCard(card.viewId!, 'approve', {})).rejects.toThrow(/already answered/)
     h.host.say = originalSay
     await h.service.retryCardNotification(card.viewId!)
     expect(h.store.cards.find(row => row.id === card.viewId)?.notificationPending).toBe(false)
@@ -3528,8 +3528,8 @@ describe('DotService.relayRequest', () => {
     await h.service.ensureDot()
     const request = h.service.relayRequest({ kind: 'approval', sessionId: 's9', subject: 'pwsh' })
     if (request.decided !== 'pending') throw new Error('expected pending')
-    const card = await h.service.presentCard({ title: 'ignored', interactive: true, view: { type: 'confirm', id: 'ignored' } }, 'call', request.id)
-    await h.service.answerCard(card.viewId!, 'approval', { confirmed: true })
+    const card = await h.service.presentCard({ title: 'ignored', interactive: true, view: { type: 'submit', id: 'ignored' } }, 'call', request.id)
+    await h.service.answerCard(card.viewId!, 'approve', {})
     await expect(request.settled).resolves.toEqual({ kind: 'approval', allow: true })
   })
   it('rejects an old approval card after the pending hub is recreated', async () => {
@@ -3537,13 +3537,13 @@ describe('DotService.relayRequest', () => {
     await h.service.ensureDot()
     const old = h.service.relayRequest({ kind: 'approval', sessionId: 's9', subject: 'old request' })
     if (old.decided !== 'pending') throw new Error('expected pending')
-    const card = await h.service.presentCard({ title: '', interactive: true, view: { type: 'confirm', id: 'x' } }, 'old-call', old.id)
+    const card = await h.service.presentCard({ title: '', interactive: true, view: { type: 'submit', id: 'x' } }, 'old-call', old.id)
     await h.service.dispose()
     const restarted = new DotService({ host: h.host, store: h.store, homeDir: join(tmpdir(), 'dsh-dot-spec') })
     const fresh = restarted.relayRequest({ kind: 'approval', sessionId: 's9', subject: 'new request' })
     if (fresh.decided !== 'pending') throw new Error('expected pending')
     expect(fresh.id).not.toBe(old.id)
-    await expect(restarted.answerCard(card.viewId!, 'approval', { confirmed: true })).rejects.toThrow(/no longer pending/)
+    await expect(restarted.answerCard(card.viewId!, 'approve', {})).rejects.toThrow(/no longer pending/)
     expect(restarted.pending.get(fresh.id)).toBeDefined()
     await restarted.dispose()
   })
@@ -3633,6 +3633,20 @@ describe('DotService.relayRequest', () => {
 })
 
 describe('DotService work dispatch', () => {
+
+  it('startup recovery expires an open card whose Deep View component was retired, so it never waits on the human', async () => {
+    const h = setup()
+    const waiting = () => h.service.attention().items.filter(item => item.kind === 'card').map(item => item.id)
+    await h.store.addCard({ id: 'dot-card-1', number: 1, sessionId: 'dot1', callId: 'call-1', title: 'Pick', view: { type: 'options', id: 'pick', options: [{ label: 'A' }] }, expired: false, shownAt: 1 })
+    await h.service.reconcile()
+    expect(waiting()).toEqual(['card:dot-card-1'])
+    await h.store.addCard({ id: 'dot-card-2', number: 2, sessionId: 'dot1', callId: 'call-2', title: 'Release', view: { type: 'confirm', id: 'go' } as never, expired: false, shownAt: 2 })
+    expect(waiting()).toEqual(['card:dot-card-2'])
+    await h.service.reconcile()
+    expect(h.store.cards.find(card => card.id === 'dot-card-2')?.expired).toBe(true)
+    expect(waiting()).toEqual([])
+    await h.service.dispose()
+  })
 
   it('startup recovery closes a young failed launch attempt without waiting for ten minutes', async () => {
     const h = setup()
@@ -5430,7 +5444,7 @@ describe('DotService attention projection', () => {
   const variedAttentionState = async (h: ReturnType<typeof setup>) => {
     await h.store.addCard(textCard('open', 1, { keepAlive: true }))
     await h.store.addCard(textCard('expired', 2, { expired: true }))
-    await h.store.addCard(textCard('answered', 3, { answer: { id: 'answered', action: 'approval', values: { confirmed: true } } }))
+    await h.store.addCard(textCard('answered', 3, { answer: { id: 'answered', action: 'approve', values: {} } }))
     const approval = h.service.pending.open({ kind: 'approval', sessionId: 'task-session', subject: 'deploy the build', humanRequired: true })
     await h.store.addCard(textCard('approval', 4, { approvalId: approval.id }))
 

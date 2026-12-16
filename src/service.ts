@@ -83,6 +83,8 @@ import type { RawEvent } from './chat.ts'
 import { coreSettingsSnapshot, sameCoreSettings, type DotCoreSettingsSnapshot } from './core-settings.ts'
 import { isSelfAppliedSetting, settingsUpdateBlock, SelfSettings } from './self-settings.ts'
 import { approvalCardCopy, copyLocale, t, type CopyLocale } from './i18n/index.ts'
+import { approvalCardView, approvalDecision } from './approval-card.ts'
+import { checkShownView } from '@klarkxy/dsh-deep-view/core'
 import { HOST_SCHEDULE_MUTATORS, hostScheduleTargetsDot, isTaskOnlySelector, TASK_ONLY_TOOLS, type CapabilityPluginManager, type DotCapabilities } from './capabilities.ts'
 import type { CapabilityCatalogView, CapabilityGrant, CapabilityGroupView, DotMcpListView, DotMcpServerView, DotSettings } from './contracts.ts'
 import { dotOwnedCredentialRefs, mcpCredentialRefs } from './contracts.ts'
@@ -1059,10 +1061,9 @@ export class DotService {
     try {
       await this.saveApprovalDetail({ requestId: opened.id, sessionId, ...(exec.callId !== undefined ? { callId: exec.callId } : {}), toolName: exec.name, ...(args !== undefined ? { arguments: args } : {}) })
       const copy = approvalCardCopy(this.locale)
-      const presentation = await this.cards.present({ title: copy.title, interactive: true, view: { type: 'stack', children: [
-        { type: 'text', text: `${copy.title} ${opened.id}\n${copy.request}: ${exec.name}${args ? `\n${clip(args, 1200)}` : ''}` },
-        { type: 'confirm', id: 'approval', confirmLabel: copy.approve, cancelLabel: copy.deny },
-      ] } }, `capability:${opened.id}`, opened.id)
+      const presentation = await this.cards.present({ title: copy.title, interactive: true, view: approvalCardView(
+        `${copy.title} ${opened.id}\n${copy.request}: ${exec.name}${args ? `\n${clip(args, 1200)}` : ''}`, copy,
+      ) }, `capability:${opened.id}`, opened.id)
       cardId = presentation.viewId
     } catch (error) {
       this.options.log?.(`dsh-dot: capability approval card failed: ${messageOf(error)}`)
@@ -1235,10 +1236,9 @@ export class DotService {
     await this.store.putProposal(proposal)
     try {
       const copy = approvalCardCopy(this.locale)
-      await this.cards.present({ title: t(this.locale, 'sCapInstallTitle'), interactive: true, view: { type: 'stack', children: [
-        { type: 'text', text: `${t(this.locale, 'sCapInstallTitle')} ${id}\n${copy.request}: ${name}@${version}${description ? `\n${clip(description, 600)}` : ''}\n${input.reason}` },
-        { type: 'confirm', id: 'approval', confirmLabel: copy.approve, cancelLabel: copy.deny },
-      ] } }, `proposal:${id}`, undefined, { proposalId: id })
+      await this.cards.present({ title: t(this.locale, 'sCapInstallTitle'), interactive: true, view: approvalCardView(
+        `${t(this.locale, 'sCapInstallTitle')} ${id}\n${copy.request}: ${name}@${version}${description ? `\n${clip(description, 600)}` : ''}\n${input.reason}`, copy,
+      ) }, `proposal:${id}`, undefined, { proposalId: id })
     } catch (error) {
       this.options.log?.(`dsh-dot: install proposal card was not presented: ${messageOf(error)}`)
     }
@@ -1376,10 +1376,9 @@ export class DotService {
         const request = this.pending.get(approvalId)
         if (!request || request.kind !== 'approval') throw new DotError('dot/unknown-request', 'approval is no longer pending')
         const copy = approvalCardCopy(this.locale)
-        shown = { title: copy.title, interactive: true, view: { type: 'stack', children: [
-          { type: 'text', text: `${copy.title} ${request.id}\n${copy.session}: ${request.sessionId}\n${copy.request}: ${request.subject}${request.detail ? `\n${clip(request.detail, 1200)}` : ''}` },
-          { type: 'confirm', id: 'approval', confirmLabel: copy.approve, cancelLabel: copy.deny },
-        ] } }
+        shown = { title: copy.title, interactive: true, view: approvalCardView(
+          `${copy.title} ${request.id}\n${copy.session}: ${request.sessionId}\n${copy.request}: ${request.subject}${request.detail ? `\n${clip(request.detail, 1200)}` : ''}`, copy,
+        ) }
       }
       const presentation = await this.cards.present(shown, callId, approvalId)
       await this.store.noteConversation(this.now(), true)
@@ -1389,16 +1388,16 @@ export class DotService {
 
   answerCard(id: string, action: string, values: unknown): Promise<{ notificationPending: boolean }> {
     return this.track(() => this.cards.answer(id, action, values, async (card, answer) => {
+      const allow = approvalDecision(answer.action)
+      if ((card.proposalId || card.approvalId) && allow === undefined) throw new DotError('dot/invalid-answer', 'invalid approval decision')
       if (card.proposalId) {
-        if (answer.action !== 'approval' || typeof answer.values.confirmed !== 'boolean') throw new DotError('dot/invalid-answer', 'invalid approval decision')
-        await this.decideProposal(card.proposalId, answer.values.confirmed)
+        await this.decideProposal(card.proposalId, allow === true)
         return false
       }
       if (card.approvalId) {
-        if (answer.action !== 'approval' || typeof answer.values.confirmed !== 'boolean') throw new DotError('dot/invalid-answer', 'invalid approval decision')
         // A capability approval belongs to dot's own session; its answer resolves the waiting call, nothing is spoken into the chat.
         const own = this.pending.get(card.approvalId)?.sessionId === this.store.dotSessionId
-        this.answerHumanApproval(card.approvalId, answer.values.confirmed)
+        this.answerHumanApproval(card.approvalId, allow === true)
         if (own) return false
         try { await this.say('card reply', { card, answer }); return false }
         catch (error) {
@@ -2211,6 +2210,11 @@ export class DotService {
       if (card.proposalId !== undefined && this.store.proposal(card.proposalId)?.status === 'pending') continue
       if (card.proposalId === undefined && card.approvalId !== undefined && live.has(card.approvalId)) continue
       await this.store.expireCard(card.id).catch(error => this.options.log?.(`dsh-dot: stale approval card expiry was not saved: ${messageOf(error)}`))
+    }
+    // A card shown with a component Deep View has since retired can never be answered.
+    for (const card of this.store.cards) {
+      if (card.answer || card.expired || !('error' in checkShownView(card.title, card.view))) continue
+      await this.store.expireCard(card.id).catch(error => this.options.log?.(`dsh-dot: retired card expiry was not saved: ${messageOf(error)}`))
     }
     for (const task of this.store.list()) {
       if (task.status === 'running' && !this.host.isRunning(task.sessionId)) {

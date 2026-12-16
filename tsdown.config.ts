@@ -1,8 +1,5 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { defineConfig, type UserConfig } from 'tsdown'
 
 const wrapClient: NonNullable<UserConfig['plugins']>[number] = {
@@ -33,28 +30,6 @@ const hostExternal = [
   'zod',
   '@klarkxy/dsh-deep-view',
 ]
-
-function deepViewBrowserFile(pkg: string, from: string, to: string): string | undefined {
-  try {
-    const widgetRequire = createRequire(fileURLToPath(import.meta.resolve('@klarkxy/dsh-deep-view/widget')))
-    const resolved = widgetRequire.resolve(pkg)
-    const browser = resolved.endsWith(from) ? resolved.slice(0, -from.length) + to : join(dirname(resolved), to)
-    return existsSync(browser) ? browser : undefined
-  } catch {
-    return undefined
-  }
-}
-
-const vegaCanvasBrowser = deepViewBrowserFile('vega-canvas', 'vega-canvas.node.js', 'vega-canvas.browser.js')
-const vegaLoaderBrowser = deepViewBrowserFile('vega-loader', 'vega-loader.node.js', 'vega-loader.browser.js')
-
-const richViewAlias: NonNullable<UserConfig['plugins']>[number] = {
-  name: 'deep-view-browser-canvas',
-  resolveId(id) {
-    if (id === 'vega-canvas' && vegaCanvasBrowser) return vegaCanvasBrowser
-    if (id === 'vega-loader' && vegaLoaderBrowser) return vegaLoaderBrowser
-  },
-}
 
 export default defineConfig([
   {
@@ -97,7 +72,7 @@ export default defineConfig([
     hash: false,
     define: { 'process.env.NODE_ENV': '"production"' },
     outputOptions: options => ({ ...options, chunkFileNames: 'client.[name].cjs' }),
-    plugins: [richViewAlias, wrapClient],
+    plugins: [wrapClient],
     deps: {
       neverBundle: ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
       alwaysBundle: [
@@ -114,9 +89,6 @@ export default defineConfig([
         '@xyflow/react',
         'mafs',
         'maplibre-gl',
-        'vega',
-        'vega-embed',
-        'vega-lite',
       ],
     },
     outExtensions: () => ({ dts: '.d.ts', js: '.cjs' }),

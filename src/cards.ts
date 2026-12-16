@@ -6,16 +6,18 @@
  * handoff and the history search do not need the widget: they need everything
  * the card actually said. cardText() walks the whole view and renders every
  * node as readable text — text, metric, every table row, every chart series,
- * option descriptions, form labels and placeholders, source URLs and input
- * values — so a card stays fully searchable after the conversation moved on.
- * Formulas are resolved against the view's own inputs with deep-view's core
- * helpers, and nothing is clipped: the byte limit already lives in
- * checkShownView. A failed or malformed card contributes nothing.
+ * option descriptions, image and source URLs and input values — so a card
+ * stays fully searchable after the conversation moved on. Formulas are
+ * resolved against the view's own inputs with deep-view's core helpers, and
+ * nothing is clipped: the byte limit already lives in checkShownView. A failed
+ * or malformed card contributes nothing. A card shown before Deep View 0.4
+ * retired its component (confirm, form, explore, …) contributes the strings it
+ * carried, and the panel draws it as a read-only legacy card.
  *
  * ViewPresentation is the metadata shape dsh-deep-view already persists for a
  * shown view; reusing it keeps the two plugins' result meta interchangeable.
  */
-import { asText, checkShownView, choiceValue, inputDefault, resolve, viewScope, viewSummary } from '@klarkxy/dsh-deep-view/core'
+import { asText, checkShownView, choiceValue, CONTAINER_TYPES, inputDefault, REMOVED_CHART_KINDS, REMOVED_COMPONENT_TYPES, resolve, viewScope, viewSummary } from '@klarkxy/dsh-deep-view/core'
 import { isRecord, VIEW_OWNER, type ViewNode, type ViewPresentation } from '@klarkxy/dsh-deep-view/contracts'
 
 /** What output.presentationMeta stamps on a dot show_view result and the log keeps. */
@@ -68,6 +70,7 @@ function componentText(node: Rec, lookup: (name: string) => unknown): string | u
       return `table: ${header}${body ? `; rows: ${body}` : ''}`
     }
     case 'chart': {
+      if (node.kind === 'scatter') return viewSummary(node as unknown as ViewNode)
       const categories = Array.isArray(node.categories) ? node.categories : []
       const unit = typeof node.unit === 'string' && node.unit ? ` ${node.unit}` : ''
       const series = (Array.isArray(node.series) ? node.series : []).filter(isRecord)
@@ -91,6 +94,14 @@ function componentText(node: Rec, lookup: (name: string) => unknown): string | u
     }
     case 'callout':
       return `callout: ${valueText(node.text, lookup)}`
+    case 'badge':
+      return `badge: ${valueText(node.text, lookup)}`
+    case 'image':
+      return `image: ${flat(node.alt)}${typeof node.src === 'string' && node.src ? ` (${flat(node.src)})` : ''}`
+    case 'tabs': {
+      const panels = Array.isArray(node.children) ? node.children : []
+      return `tabs: ${panels.map(panel => isRecord(panel) ? flat(panel.label) : '').filter(Boolean).join('/')}`
+    }
     case 'sources': {
       const items = Array.isArray(node.items) ? node.items : []
       const body = items
@@ -117,6 +128,7 @@ function componentText(node: Rec, lookup: (name: string) => unknown): string | u
     case 'number':
     case 'choice':
     case 'toggle':
+    case 'input':
       return `${String(node.type)}: ${flat(node.label)}=${inputText(node, inputDefault(node as ViewNode))}`
     case 'options': {
       const options = Array.isArray(node.options) ? node.options : []
@@ -130,8 +142,6 @@ function componentText(node: Rec, lookup: (name: string) => unknown): string | u
         .join('/')
       return `options: ${body}`
     }
-    case 'confirm':
-      return 'confirm'
     case 'form': {
       const fields = Array.isArray(node.fields) ? node.fields : []
       const body = fields
@@ -144,11 +154,15 @@ function componentText(node: Rec, lookup: (name: string) => unknown): string | u
         .join('/')
       return `form: ${body}`
     }
+    case 'explore': {
+      const name = flat(node.label || node.id)
+      if (!name) return undefined
+      return node.select === 'interval' ? `explore: ${name}` : `explore: ${name}=0 selected`
+    }
     case 'submit':
       return `submit: ${flat(node.label ?? 'Send')}`
     case 'math':
     case 'flow':
-    case 'explore':
     case 'map':
       return viewSummary(node as unknown as ViewNode)
     default:
@@ -161,9 +175,56 @@ function collect(node: unknown, lookup: (name: string) => unknown, parts: string
   if (!isRecord(node)) return
   const line = componentText(node, lookup)
   if (line !== undefined && line.trim() !== '') parts.push(line)
-  if ((node.type === 'stack' || node.type === 'row') && Array.isArray(node.children)) {
+  if (CONTAINER_TYPES.has(String(node.type)) && Array.isArray(node.children)) {
     for (const child of node.children) collect(child, lookup, parts)
   }
+}
+
+/** A card whose view uses a component Deep View 0.4 retired, kept as a read-only summary. */
+export interface LegacyCard {
+  readonly title: string
+  readonly types: readonly string[]
+  readonly summaryLines: readonly string[]
+  readonly raw: string
+}
+
+const RETIRED_TYPES = new Set(REMOVED_COMPONENT_TYPES.map(type => type.toLowerCase()))
+const RETIRED_CHARTS = new Set<string>(REMOVED_CHART_KINDS)
+
+/** The retired types and every string of a view that no longer validates, or undefined when nothing in it was retired. */
+export function legacyCard(title: unknown, view: unknown): LegacyCard | undefined {
+  const types = new Set<string>()
+  const lines: string[] = []
+  const lookup = viewScope(view as ViewNode)
+  const push = (value: unknown): void => {
+    const line = flat(value)
+    if (line && !lines.includes(line)) lines.push(line)
+  }
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(visit)
+    if (!isRecord(node)) return
+    const type = str(node.type)
+    const lowerType = type.toLowerCase()
+    const retiredChart = lowerType === 'chart' && RETIRED_CHARTS.has(str(node.kind).toLowerCase())
+    if (RETIRED_TYPES.has(lowerType)) types.add(type)
+    else if (retiredChart) types.add(`chart:${str(node.kind)}`)
+    for (const key of ['label', 'text', 'caption']) push(node[key])
+    let extractedBody = ''
+    if (lowerType === 'form' || lowerType === 'explore' || retiredChart) {
+      const line = componentText({ ...node, type: lowerType }, lookup)
+      const separator = line?.indexOf(':') ?? -1
+      extractedBody = separator < 0 ? '' : flat(line!.slice(separator + 1))
+      if (extractedBody) push(line)
+    }
+    for (const key of ['children', 'items', 'fields', 'options']) {
+      if (lowerType === 'form' && key === 'fields' && extractedBody) continue
+      visit(node[key])
+    }
+  }
+  visit(view)
+  if (types.size === 0) return undefined
+  const named = flat(title)
+  return { title: named, types: [...types], summaryLines: lines.filter(line => line !== named), raw: JSON.stringify(view, null, 2) }
 }
 
 /**
@@ -182,22 +243,28 @@ export function cardPresentation(result: unknown): DotCardMeta | undefined {
 /**
  * The readable text of one card, or undefined when the meta is not a valid
  * show_view card. It re-checks the view with the same validator deep-view uses,
- * so a card that failed never counts as something dot said.
+ * so a card that failed never counts as something dot said; a legacy card
+ * still does, through its read-only summary.
  */
 export function cardText(meta: unknown): string | undefined {
   if (!isRecord(meta) || meta.owner !== VIEW_OWNER) return undefined
   if (meta.status !== undefined && meta.status !== 'shown' && meta.status !== 'pending') return undefined
   const checked = checkShownView(meta.title, meta.view)
-  if ('error' in checked) return undefined
-  const title = checked.title || 'Card'
+  const card = 'error' in checked ? legacyCard(meta.title, meta.view) : { title: checked.title, summaryLines: viewParts(checked.view) }
+  if (card === undefined) return undefined
+  const title = card.title || 'Card'
   const number = isRecord(meta.dotCard) && typeof meta.dotCard.number === 'number' && Number.isFinite(meta.dotCard.number)
     ? meta.dotCard.number
     : undefined
   const head = number === undefined ? title : `[#${number}] ${title}`
-  const parts: string[] = []
-  collect(checked.view, viewScope(checked.view as ViewNode), parts)
-  const summary = parts.join('; ')
+  const summary = card.summaryLines.join('; ')
   return summary ? `${head} — ${summary}` : head
+}
+
+function viewParts(view: ViewNode): string[] {
+  const parts: string[] = []
+  collect(view, viewScope(view), parts)
+  return parts
 }
 
 // Answers to a dot card are validated by the same code as deep-view's own

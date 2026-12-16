@@ -214,13 +214,13 @@ export function apply(ctx: Context): void {
     description: [
       'Show the human a card. Use it only when structure or interaction helps: a table, metrics, a chart, progress, steps, or sources; a choice, confirmation, or form you need answered (set await_reply=true); or relaying a pending approval (pass its request id as approval_id so the host renders bound controls). Ordinary replies are plain text, not cards.',
       'Call show_view alone in its own step after all other tool results are in; a valid card ends the turn. If it shares a step with another tool call, the card is deferred and the turn stays open: wait for those results, then call show_view by itself. If validation fails, fix the JSON and call show_view again.',
-      'view is JSON text for one root ViewNode, and every node needs a "type" field. Layout: stack, row (children, optional let). Display: text, metric{label,value}, table{columns,rows}, chart{kind,categories,series}, progress{percent|value+max}, callout{text}, sources{items}, steps{items}; rich: math, flow, explore, map. Reactive inputs: slider, number, choice, toggle. Answer controls: options, confirm, form.',
+      'view is JSON text for one root ViewNode, and every node needs a "type" field. Layout: stack, row (children, optional let), tabs (2 or more stack or row panels, each with a label). Display: text, badge{text}, metric{label,value}, table{columns,rows}, chart{kind,categories,series}, progress{percent|value+max}, callout{text}, sources{items}, steps{items}, image{src,alt}; rich: math, flow, map. Reactive inputs: slider, number, choice, toggle, input. Answer controls: options, submit (a confirmation is two submits; a form is inputs plus a submit).',
     ].join(' '),
     parameters: {
       title: { type: 'string', description: 'Concise heading shown above the card.' },
       view: { type: 'string', required: true, description: 'JSON string of one root ViewNode. Every node requires a "type" field; nest multiple nodes under stack or row children.' },
-      await_reply: { type: 'boolean', description: 'Set true only when the card contains interactive answer controls (options/confirm/form); omit or set false for display cards.' },
-      approval_id: { type: 'string', description: 'Exact pending approval id when relaying an approval to the human; the host binds and renders the confirmation controls.' },
+      await_reply: { type: 'boolean', description: 'Set true only when the card contains interactive answer controls (options/submit); omit or set false for display cards.' },
+      approval_id: { type: 'string', description: 'Exact pending approval id when relaying an approval to the human; the host binds and renders the approve and deny controls.' },
     },
     output: {
       schema: {

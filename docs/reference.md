@@ -187,11 +187,11 @@ Dorothy can also import the four official starter recipes (`investigation`, `bug
 
 Reminders, agreements, cognition, settings, and current task records carry over (storage domain v14 still opens v1–v13 rows; back up your profile before upgrading if you might roll back). The `memory` settings lock is now `agreements` (re-lock agreements once if previously locked). Legacy tickets, `memory.md`, old custom-policy text, and retired settings field names are no longer read or migrated.
 
-### DeepSeek Harness 0.3.0-rc.1
+### DeepSeek Harness 0.3.0 line (from 0.3.0-rc.1)
 
 Dorothy retains the 0.2.2-rc.5 Office tools on the 0.2.2 line. On
-0.3.0-rc.1, her read-only document tools use the renamed `document_*`
-provider and the Models remote for the catalog. The DSH 0.3.0-rc.1 CLI
+the 0.3.0 line, her read-only document tools use the renamed `document_*`
+provider and the Models remote for the catalog. The DSH 0.3.0 CLI (rc.1 and rc.2)
 requires Node.js 24.22.3 or later in 24.x, or 26.13.1 or later.
 
 Dorothy's own and reflection presets use a native tool registry on the new

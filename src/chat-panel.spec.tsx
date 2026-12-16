@@ -111,13 +111,13 @@ describe('ChatPanel activity and notice cards', () => {
   })
 
   it.each(['expired', 'answered', 'busy', 'installing', 'detailFailed'] as const)('refreshes a rejected card answer: %s', async state => {
-    const view = { type: 'confirm', id: 'ok' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     let reads = 0
     const call = vi.fn(async (endpoint: string) => {
       if (endpoint === 'card.answer') throw new Error(state === 'busy' ? 'This card is already being answered' : state === 'installing' ? 'proposal inst-1 is already being installed' : 'rejected')
       if (reads++ === 0) return { id: 'card', expired: false }
       if (state === 'detailFailed') throw new Error('offline')
-      return { id: 'card', expired: state === 'expired', ...(state === 'answered' ? { answer: { id: 'card', action: 'ok', values: { confirmed: true } } } : {}) }
+      return { id: 'card', expired: state === 'expired', ...(state === 'answered' ? { answer: { id: 'card', action: 'ok', values: {} } } : {}) }
     })
     const { Card } = createDotCards(call)
     const root = createRoot(document.getElementById('root')!)
@@ -132,7 +132,7 @@ describe('ChatPanel activity and notice cards', () => {
     await act(async () => root.unmount())
   })
   it('allows retry after a failed answer only when detail confirms it is still open', async () => {
-    const view = { type: 'confirm', id: 'ok' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     let rejectAnswer: (error: Error) => void = () => {}
     let answers = 0
     const call = vi.fn((endpoint: string): Promise<unknown> => {
@@ -155,13 +155,13 @@ describe('ChatPanel activity and notice cards', () => {
   })
 
   it('restores notification retry after an answer response is lost', async () => {
-    const view = { type: 'confirm', id: 'ok' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     let reads = 0
     const call = vi.fn(async (endpoint: string) => {
       if (endpoint === 'card.answer') throw new Error('network response lost')
       if (endpoint === 'card.detail') return reads++ === 0
         ? { id: 'card', expired: false, approvalId: 'approval-1' }
-        : { id: 'card', expired: false, approvalId: 'approval-1', answer: { id: 'card', action: 'ok', values: { confirmed: true } }, notificationPending: true }
+        : { id: 'card', expired: false, approvalId: 'approval-1', answer: { id: 'card', action: 'ok', values: {} }, notificationPending: true }
       return true
     })
     const { Card } = createDotCards(call)
@@ -206,7 +206,7 @@ describe('ChatPanel activity and notice cards', () => {
     await act(async () => root.unmount())
   })
   it('disables an expired numbered card and keeps the prose beside it', async () => {
-    const view = { type: 'confirm', id: 'ok' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     const presentation = { owner: 'dsh-deep-view', title: 'Deploy', view, viewId: 'dot-card-4', interactive: true, awaitReply: true, dotCard: { number: 4, expired: true } }
     const call = vi.fn(async (endpoint: string, payload: unknown) => endpoint === 'card.detail'
       ? { id: (payload as { viewId: string }).viewId, expired: true } : true)
@@ -231,7 +231,7 @@ describe('ChatPanel activity and notice cards', () => {
   })
 
   it('disables a card that transitions from valid to expired mid-session', async () => {
-    const view = { type: 'confirm', id: 'ok' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     // RPC returns the card as valid (not expired) on first load.
     const call = vi.fn(async (endpoint: string, payload: unknown) => endpoint === 'card.detail'
       ? { id: (payload as { viewId: string }).viewId, expired: false } : true)
@@ -263,7 +263,7 @@ describe('ChatPanel activity and notice cards', () => {
   })
 
   it('shows approval detail panel with long arguments without truncation', async () => {
-    const view = { type: 'confirm', id: 'ok' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     const longArgs = JSON.stringify({ script: 'npm publish --access public ' + 'x'.repeat(2100) })
     const detail = { requestId: 'req-1', sessionId: 'sess-a', toolName: 'pwsh', reason: 'publish packages', arguments: longArgs }
     const call = vi.fn(async (endpoint: string, payload: unknown) => {
@@ -294,7 +294,7 @@ describe('ChatPanel activity and notice cards', () => {
   })
 
   it('shows approval detail missing note when approvalId exists but no detail is stored', async () => {
-    const view = { type: 'confirm', id: 'ok' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     const call = vi.fn(async (endpoint: string, payload: unknown) => {
       if (endpoint === 'card.detail') return { id: (payload as { viewId: string }).viewId, expired: false, approvalId: 'ap-2' }
       return true
@@ -312,7 +312,7 @@ describe('ChatPanel activity and notice cards', () => {
   })
 
   it('shows notification retry UI when card.answer returns notificationPending=true', async () => {
-    const view = { type: 'confirm', id: 'ok' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     const call = vi.fn(async (endpoint: string, payload: unknown) => {
       if (endpoint === 'card.detail') return { id: (payload as { viewId: string }).viewId, expired: false }
       if (endpoint === 'card.answer') return { notificationPending: true }
@@ -340,7 +340,7 @@ describe('ChatPanel activity and notice cards', () => {
   })
 
   it('clears notification pending on retry success and keeps it on retry failure', async () => {
-    const view = { type: 'confirm', id: 'ok' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     let retryResolve: () => void = () => {}
     let retryReject: () => void = () => {}
     const call = vi.fn(async (endpoint: string, payload: unknown) => {
@@ -380,13 +380,13 @@ describe('ChatPanel activity and notice cards', () => {
   })
 
   it('restores full approval detail and retry UI on remount of an already-answered card', async () => {
-    const view = { type: 'confirm', id: 'ok' }
+    const view = { type: 'submit', id: 'ok', label: 'Confirm' }
     const longArgs = JSON.stringify({ script: 'npm publish --access public ' + 'y'.repeat(2100) })
     const detail = { requestId: 'req-r', sessionId: 'sess-r', toolName: 'pwsh', reason: 'deploy', arguments: longArgs }
     const answeredRecord = {
       id: 'dot-card-r', expired: false, approvalId: 'ap-r', approvalDetail: detail,
       notificationPending: true,
-      answer: { id: 'dot-card-r', action: 'ok', values: { confirmed: true } },
+      answer: { id: 'dot-card-r', action: 'ok', values: {} },
     }
     const call = vi.fn(async (endpoint: string) => {
       if (endpoint === 'card.detail') return answeredRecord

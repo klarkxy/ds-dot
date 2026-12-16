@@ -206,6 +206,8 @@ const jaUi: UiText = {
   sLocksDesc: 'チェックした設定は彼女から変更提案できません。それ以外の設定は提案できますが、有効にするにはあなたの承認が必要です。',
   sModel: 'モデル',
   sModelFollow: 'デフォルトモデルに従う',
+  sModelEffort: '推論強度',
+  sModelEffortDefault: 'プロバイダー既定',
   sModelLoading: 'モデル一覧を読み込み中…',
   sModelFailed: 'モデル一覧を読み込めませんでした',
   sScope: '対象範囲',

@@ -206,6 +206,8 @@ const deUi: UiText = {
   sLocksDesc: 'Markierte Einstellungen darf sie nicht zur Änderung vorschlagen. Alle anderen darf sie vorschlagen, aber sie werden erst mit deiner Zustimmung wirksam.',
   sModel: 'Modell',
   sModelFollow: 'Dem Standardmodell folgen',
+  sModelEffort: 'Reasoning-Aufwand',
+  sModelEffortDefault: 'Anbieterstandard',
   sModelLoading: 'Modelle werden geladen…',
   sModelFailed: 'Modellliste konnte nicht geladen werden',
   sScope: 'Geltungsbereich',

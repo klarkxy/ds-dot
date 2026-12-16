@@ -3,6 +3,7 @@ export const settingsCss = `
 .dsh-dot-chat .dsh-dot-settings-pane .dsh-ui-form > .dsh-ui-field { min-width: 0; }
 .dsh-dot-chat .dsh-dot-setting-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
 .dsh-dot-chat .dsh-dot-setting-tools { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.dsh-dot-chat .dsh-dot-model-selects { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .dsh-dot-chat .dsh-dot-help-tip {
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
   width: 18px; height: 18px; padding: 0; border: 0; border-radius: var(--dsw-radius-sm);

@@ -207,6 +207,8 @@ export const zhUi = {
   sLocksDesc: '勾选的设置她不能提议修改；其余的她可以提议，但要你批准才生效。',
   sModel: '模型',
   sModelFollow: '跟随默认模型',
+  sModelEffort: '思考强度',
+  sModelEffortDefault: '服务商默认',
   sModelLoading: '正在加载模型列表…',
   sModelFailed: '模型列表加载失败',
   sScope: '接管范围',

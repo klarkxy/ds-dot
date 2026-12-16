@@ -206,6 +206,8 @@ const frUi: UiText = {
   sLocksDesc: 'Elle ne peut pas proposer de modifier les réglages cochés. Elle peut proposer les autres, mais ils ne s’appliquent qu’avec votre approbation.',
   sModel: 'Modèle',
   sModelFollow: 'Suivre le modèle par défaut',
+  sModelEffort: 'Effort de raisonnement',
+  sModelEffortDefault: 'Valeur par défaut du fournisseur',
   sModelLoading: 'Chargement des modèles…',
   sModelFailed: 'Impossible de charger la liste des modèles',
   sScope: 'Portée',

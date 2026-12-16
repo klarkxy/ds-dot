@@ -39,6 +39,13 @@ describe('coordinator prompt contract', () => {
     expect(approvals).toContain(COORDINATOR_DISCIPLINES.singleQuestion)
     expect(DOT_INSTRUCTIONS).not.toMatch(/irreversible, external, or costly action|Always ask before deleting data outside the project, pushing or publishing/)
   })
+  it('lets Dorothy settle reversible sandbox escalations herself, including environment repairs outside the worktree', () => {
+    expect(DOT_INSTRUCTIONS).toContain('decide it yourself by reversibility')
+    expect(DOT_INSTRUCTIONS).toContain('fixing temp, cache, or sandbox directory permissions (ACLs)')
+    expect(DOT_INSTRUCTIONS).toContain('Deny or ask only when it crosses a hard boundary above or you cannot name a concrete undo')
+    expect(DOT_INSTRUCTIONS).not.toContain('Deny or ask when it would change state outside the run')
+  })
+
   it('keeps the fake-running cancel and redispatch authority', () => {
     expect(DOT_INSTRUCTIONS).toContain('On a fake-running routine-check notice, you may cancel the named run with action=cancel plus task_id and run_id')
     expect(DOT_INSTRUCTIONS).toContain('Do not cancel the whole task')

@@ -264,7 +264,18 @@ describe('dot tools', () => {
     expect(models.parameters.properties.mode?.enum).toEqual(['recommend', 'raw'])
     expect(models.parameters.properties.tags?.description).toContain('coding,review')
     expect(models.description).toContain('never selects a model or changes a route')
+    expect(models.description).toContain('listed reasoning efforts')
+    expect(models.description).toContain('reasoning_effort, if wanted')
     expect(models.description).toContain('never replace a model the human named')
+  })
+
+  it('exposes reasoning_effort as an optional dispatch parameter', () => {
+    type Tool = { parameters: { properties: Record<string, { description?: string; type?: string }> } }
+    const task = load().find(row => row.name === TOOL.task) as Tool
+    expect(task.parameters.properties.reasoning_effort?.type).toBe('string')
+    expect(task.parameters.properties.reasoning_effort?.description).toContain('listed for the chosen model')
+    expect(task.parameters.properties.reasoning_effort?.description).toContain('provider default')
+    expect(task.parameters.properties.reasoning_effort?.description).toContain('applies to the default model')
   })
 
   it('executes recommendations without a dispatch and preserves raw discovery and query errors', async () => {

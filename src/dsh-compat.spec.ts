@@ -36,12 +36,12 @@ describe('DSH release-candidate compatibility', () => {
   })
 
   it('reads the rc.1 model controller and keeps the rc.5 catalog path', async () => {
-    const catalog = { default: { provider: 'provider-a', model: 'a' }, groups: [{ id: 'provider-a', models: [{ id: 'a', name: 'Example' }] }] }
+    const catalog = { default: { provider: 'provider-a', model: 'a' }, groups: [{ id: 'provider-a', models: [{ id: 'a', name: 'Example', reasoning: { efforts: [{ id: 'low' }, { id: '' }, { id: 7 }, { id: 'high' }], defaultEffort: 'high' } }] }] }
     const sessionController = { modelCatalog: vi.fn(async () => catalog) }
     const modelController = { catalog: vi.fn(async () => catalog) }
     const modern = bindHost(name => ({ modelController, sessionController })[name as 'modelController' | 'sessionController'])
     expect(await modern.listModels()).toEqual({
-      fallback: { provider: 'provider-a', model: 'a' }, models: [{ provider: 'provider-a', model: 'a', name: 'Example' }],
+      fallback: { provider: 'provider-a', model: 'a' }, models: [{ provider: 'provider-a', model: 'a', name: 'Example', efforts: ['low', 'high'], defaultEffort: 'high' }],
     })
     expect(sessionController.modelCatalog).not.toHaveBeenCalled()
     expect(modelController.catalog).toHaveBeenCalledOnce()
@@ -53,6 +53,15 @@ describe('DSH release-candidate compatibility', () => {
     expect(sessionController.modelCatalog).toHaveBeenCalledOnce()
     const browser = { marker: 'remote.models', async catalog() { return this.marker } }
     expect(await modelCatalogReader(browser, { modelCatalog: async () => 'legacy' })?.()).toBe('remote.models')
+  })
+
+  it('forwards a reasoning effort to session model selection', async () => {
+    const selectModel = vi.fn(async () => undefined)
+    const host = bindHost(name => name === 'sessionController' ? { selectModel } : undefined)
+    await host.selectModel('session-1', { provider: 'provider-a', model: 'a', reasoningEffort: 'low' })
+    expect(selectModel).toHaveBeenLastCalledWith({ sessionId: 'session-1', provider: 'provider-a', model: 'a', reasoningEffort: 'low' })
+    await host.selectModel('session-1', { provider: 'provider-a', model: 'a' })
+    expect(selectModel).toHaveBeenLastCalledWith({ sessionId: 'session-1', provider: 'provider-a', model: 'a' })
   })
 
   it.each(['native', 'ptc'] as const)('preserves an exact inherited allow mask on a %s rc.1 root', mode => {

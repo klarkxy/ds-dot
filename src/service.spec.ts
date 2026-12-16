@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { subjectMaterial } from './acceptance.ts'
 import type { Timer } from './batcher.ts'
 import type { RawEvent } from './chat.ts'
-import { DEFAULT_SETTINGS, PRESET_ID, RECIPE_HISTORY_MAX, REMINDER_HEAD, type DotContextView, type DotSettings } from './contracts.ts'
+import { DEFAULT_SETTINGS, PRESET_ID, RECIPE_HISTORY_MAX, REMINDER_HEAD, type DotContextView, type DotSettings, type ModelChoice } from './contracts.ts'
 import { bindHost, FULL_ACCESS, type DotHost, type SessionRow, type WorkspaceRow } from './host.ts'
 import { DotService, HOME_TITLE } from './service.ts'
 import { CHAT_FILE_RECEIPT_TTL_MS } from './chat-files.ts'
@@ -75,6 +75,7 @@ function fakeHost() {
   const running = new Set<string>()
   const unreadable = new Set<string>()
   const runSessions = new Map<string, { cwd?: string; preset?: string }>()
+  const selectedModels: Array<{ sessionId: string; choice: ModelChoice }> = []
   let sessions = 0
   let permissionWorks = true
   let context: DotContextView = { live: false, compactions: 0 }
@@ -120,10 +121,10 @@ function fakeHost() {
       if (catalogFails) throw new Error('catalog offline')
       return {
         fallback: { provider: 'p', model: 'base' },
-        models: [{ provider: 'p', model: 'base', name: 'Base' }, { provider: 'p', model: 'big', name: 'Big' }, { provider: 'q', model: 'small', name: 'small' }],
+        models: [{ provider: 'p', model: 'base', name: 'Base' }, { provider: 'p', model: 'big', name: 'Big', efforts: ['low', 'high'], defaultEffort: 'high' }, { provider: 'q', model: 'small', name: 'small' }],
       }
     },
-    async selectModel(sessionId, choice) { calls.push(`model ${sessionId} ${choice.provider}/${choice.model}`) },
+    async selectModel(sessionId, choice) { selectedModels.push({ sessionId, choice }); calls.push(`model ${sessionId} ${choice.provider}/${choice.model}`) },
     async setPermission(sessionId, preset) { calls.push(`permit ${sessionId} ${preset}`); return permissionWorks },
     async prompt(sessionId, text) { calls.push(`prompt ${sessionId} ${text}`) },
     async relay(target, _sender, text, _deliveryId, _confirm, notice) { relayed.push({ target, text, ...(notice ? { notice } : {}) }); timeline.push(`relay ${text}`) },
@@ -190,7 +191,7 @@ function fakeHost() {
     async dispose() {},
   }
   return {
-    host, calls, timeline, said, relayed, workspaces, lost, events, running, unreadable, reflectionHooks, pings,
+    host, calls, timeline, said, relayed, workspaces, lost, events, running, unreadable, reflectionHooks, pings, selectedModels,
     failPermission: () => { permissionWorks = false },
     setContext: (next: DotContextView) => { context = next },
     setModel: (next: string | undefined) => { model = next },
@@ -2779,6 +2780,16 @@ describe('DotService WorkBook sessions', () => {
     expect(h.calls).toContain(`readonly ${run.sessionId}`)
     await expect(h.service.send(run.sessionId!, 'more')).rejects.toMatchObject({ code: 'dot/send-closed' })
     expect(h.relayed).toEqual([])
+    await h.service.dispose()
+  })
+
+  it('passes a dispatch reasoning effort through model selection with the catalog casing', async () => {
+    const h = setup()
+    await h.service.ensureDot()
+    const reply = await h.service.manageTask({ action: 'dispatch', dir: '/proj', title: 'Inspect', message: 'report', model: 'p/big', reasoning_effort: 'LOW', access: 'read' })
+    const run = h.store.work.listRuns()[0]!
+    expect(reply).toContain(`started ${run.id}`)
+    expect(h.selectedModels).toContainEqual({ sessionId: run.sessionId!, choice: { provider: 'p', model: 'big', reasoningEffort: 'low' } })
     await h.service.dispose()
   })
 

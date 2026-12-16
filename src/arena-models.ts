@@ -1,7 +1,7 @@
 /** Read-only aggregate recommendations over the pinned LMArena document. */
 import arenaJson from './model-arena.json' with { type: 'json' }
 
-interface ArenaCatalogModel { readonly provider: string; readonly model: string; readonly name: string }
+interface ArenaCatalogModel { readonly provider: string; readonly model: string; readonly name: string; readonly efforts?: readonly string[] }
 export interface ArenaModelQuery { readonly tags?: string; readonly limit?: number }
 
 export interface ArenaEvidence {
@@ -216,17 +216,17 @@ export function formatArenaRecommendation(models: readonly ArenaCatalogModel[], 
   const lines = [
     `Arena aggregate for ${tags.join(' + ')}: ${ranked.length} of ${models.length} eligible model(s) have matching evidence.`,
     `Source: ${document.source.dataset}@${document.source.revision.slice(0, 8)} (${document.source.license}). Scores aggregate within-board percentiles with low-vote shrinkage; missing boards are neutral.`,
-    'Recommendation only: no model was selected or dispatched. Pass your explicit provider/model choice to dot_task action=dispatch; a human-named model is a pin, never a candidate to replace.',
+    'Recommendation only: no model was selected or dispatched. Pass your explicit provider/model choice (and reasoning_effort, if wanted) to dot_task action=dispatch; a human-named model is a pin, never a candidate to replace.',
   ]
   const shown = ranked.slice(0, limit)
   shown.forEach((entry, index) => {
     const evidence = entry.evidence.slice(0, 2).map(evidenceLabel).join(', ')
-    lines.push(`${index + 1}. ${entry.model.provider}/${entry.model.model} — ${entry.score.toFixed(1)}/100, coverage ${Math.round(entry.coverage * 100)}% (${evidence})`)
+    lines.push(`${index + 1}. ${entry.model.provider}/${entry.model.model} — ${entry.score.toFixed(1)}/100, coverage ${Math.round(entry.coverage * 100)}% (${evidence})${entry.model.efforts?.length ? ` · efforts: ${entry.model.efforts.join(', ')}` : ''}`)
   })
   const shownKeys = new Set(shown.map(entry => `${entry.model.provider}/${entry.model.model}`))
   const unranked = models.filter(model => !shownKeys.has(`${model.provider}/${model.model}`) && !ranked.some(entry => entry.model.provider === model.provider && entry.model.model === model.model))
   for (const model of unranked.slice(0, Math.max(0, limit - shown.length))) {
-    lines.push(`- ${model.provider}/${model.model} — no matching Arena evidence; still eligible, no score inferred`)
+    lines.push(`- ${model.provider}/${model.model} — no matching Arena evidence; still eligible, no score inferred${model.efforts?.length ? ` · efforts: ${model.efforts.join(', ')}` : ''}`)
   }
   if (ranked.length > shown.length) lines.push(`(${ranked.length - shown.length} more ranked model(s) not shown; use raw mode to inspect up to 80 eligible routes)`)
   return lines.join('\n')

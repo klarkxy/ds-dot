@@ -2317,10 +2317,10 @@ export class DotService {
   }
 
   /** The model to select for a new task; undefined keeps the host default. The human's list is checked in code, not left to dot. */
-  private async taskModel(requested?: string): Promise<ModelChoice | undefined> {
+  private async taskModel(requested?: string, effort?: string): Promise<ModelChoice | undefined> {
     const rule = this.store.settings.taskModels
-    if (!requested?.trim() && rule.mode === 'all') return undefined
-    try { return pickTaskModel(rule, await this.catalog(), requested) } catch (error) {
+    if (!requested?.trim() && !effort?.trim() && rule.mode === 'all') return undefined
+    try { return pickTaskModel(rule, await this.catalog(), requested, effort) } catch (error) {
       if (error instanceof TaskModelError) throw new DotError(error.code, error.message)
       throw error
     }
@@ -2424,6 +2424,7 @@ export class DotService {
         ...(requestedRunId ? { runId: requestedRunId } : {}),
         ...(typeof args.expected_input_revision === 'number' ? { expectedInputRevision: args.expected_input_revision } : {}),
         ...(typeof args.model === 'string' ? { model: args.model } : pinnedBody?.model !== undefined ? { model: pinnedBody.model } : {}),
+        ...(typeof args.reasoning_effort === 'string' ? { reasoningEffort: args.reasoning_effort } : {}),
         ...(typeof args.preset === 'string' ? { preset: args.preset } : pinnedBody?.preset !== undefined ? { preset: pinnedBody.preset } : {}),
         ...(jsonArray(args.step_refs) ? { stepRefs: jsonArray(args.step_refs)!.map(String) } : {}),
         ...(internal?.origin ? { origin: internal.origin } : {}),
@@ -3881,7 +3882,7 @@ export class DotService {
     return run.taskPermission
   }
 
-  launchWorkRun(runId: string, text: string, preset?: string, model?: { readonly provider: string; readonly model: string }) {
+  launchWorkRun(runId: string, text: string, preset?: string, model?: ModelChoice) {
     return this.launchAndRemember(runId, text, preset, model)
   }
 
@@ -3892,7 +3893,7 @@ export class DotService {
       : requested
   }
 
-  private async launchAndRemember(runId: string, text: string, preset?: string, model?: { readonly provider: string; readonly model: string }) {
+  private async launchAndRemember(runId: string, text: string, preset?: string, model?: ModelChoice) {
     const existing = this.store.work.run(runId)
     const isWrite = existing !== undefined && (existing.access === 'write' || (existing.access === undefined && existing.kind !== 'review' && scopeWrites(existing.writeScope)))
     const targetPermission = isWrite
@@ -5793,7 +5794,7 @@ export class DotService {
     return released.ok === true
   }
 
-  private async startWorkSession(input: { workspaceId?: string; cwd?: string; title: string; instruction: string; startFromWorkOrder?: boolean; goal?: string; model?: string; taskId?: string; role?: RunKind; access?: RunAccess; priority?: ChangePriority; preset?: string; checkOnly?: boolean; paths?: string; runId?: string; expectedInputRevision?: number; stepRefs?: readonly string[]; origin?: RunOrigin; taskMerge?: TaskMerge & { branch: string; lineLimit: number } }): Promise<string> {
+  private async startWorkSession(input: { workspaceId?: string; cwd?: string; title: string; instruction: string; startFromWorkOrder?: boolean; goal?: string; model?: string; reasoningEffort?: string; taskId?: string; role?: RunKind; access?: RunAccess; priority?: ChangePriority; preset?: string; checkOnly?: boolean; paths?: string; runId?: string; expectedInputRevision?: number; stepRefs?: readonly string[]; origin?: RunOrigin; taskMerge?: TaskMerge & { branch: string; lineLimit: number } }): Promise<string> {
     const role = input.role ?? 'work'
     if (role !== 'work' && role !== 'rework' && role !== 'review') throw new DotError('dot/invalid', 'invalid role')
     let changeId = input.taskId
@@ -5875,7 +5876,7 @@ export class DotService {
       }
     }
     const preset = this.taskPreset(await this.taskPresetCatalog(), input.preset)
-    const model = await this.taskModel(input.model)
+    const model = await this.taskModel(input.model, input.reasoningEffort)
     const selected = input.taskMerge ? undefined : this.pickReserved(change.id, role, { runId: input.runId, paths })
     if (selected && input.expectedInputRevision !== undefined && selected.inputRef !== change.currentInputRef) {
       throw new DotError('dot/stale', `${selected.id} is reserved on an earlier input; it cannot be used for this revision`)

@@ -205,6 +205,16 @@ describe('Arena recommendation output', () => {
     expect(output).toContain('(1 more ranked model(s) not shown; use raw mode to inspect up to 80 eligible routes)')
   })
 
+  it('shows declared efforts on ranked and unranked lines and names reasoning_effort in the guidance', () => {
+    const output = formatArenaRecommendation([
+      { ...models[0]!, efforts: ['low', 'high'] },
+      { ...models[2]!, efforts: ['max'] },
+    ], { tags: 'coding', limit: 2 }, document)
+    expect(output).toMatch(/1\. p\/strong-model[^\n]* · efforts: low, high/)
+    expect(output).toMatch(/- q\/unknown-model[^\n]* · efforts: max/)
+    expect(output).toContain('provider/model choice (and reasoning_effort, if wanted)')
+  })
+
   it('keeps unmatched routes eligible without fabricating a score', () => {
     const output = formatArenaRecommendation([models[2]!], { tags: 'general' }, document)
     expect(output).toContain('q/unknown-model — no matching Arena evidence; still eligible, no score inferred')

@@ -197,13 +197,20 @@ interface Controller {
   list(request: Record<string, never>, signal: AbortSignal): Promise<{ items: readonly Record<string, unknown>[] }>
   resolveAgent(sessionId: string): Promise<{ agent: Agent } | { error: { message: string } }>
   state(request: { sessionId: string }, signal: AbortSignal): Promise<{ active: boolean; running: boolean; queue: readonly unknown[] | null; cursor: number }>
-  selectModel(request: { sessionId: string; provider: string; model: string }): Promise<unknown>
+  selectModel(request: { sessionId: string; provider: string; model: string; reasoningEffort?: string }): Promise<unknown>
   modelCatalog?(): Promise<HostModelCatalog>
 }
 
 interface HostModelCatalog {
   readonly default?: { readonly provider?: unknown; readonly model?: unknown }
-  readonly groups?: readonly { readonly id?: unknown; readonly models?: readonly { readonly id?: unknown; readonly name?: unknown }[] }[]
+  readonly groups?: readonly {
+    readonly id?: unknown
+    readonly models?: readonly {
+      readonly id?: unknown
+      readonly name?: unknown
+      readonly reasoning?: { readonly efforts?: readonly { readonly id?: unknown }[]; readonly defaultEffort?: unknown }
+    }[]
+  }[]
 }
 
 interface PresetRegistry {
@@ -589,7 +596,14 @@ export function bindHost(get: Get, log?: (message: string) => void, modelOf?: ()
         if (typeof group.id !== 'string' || !group.id) continue
         for (const entry of group.models ?? []) {
           if (typeof entry.id !== 'string' || !entry.id) continue
-          models.push({ provider: group.id, model: entry.id, name: typeof entry.name === 'string' && entry.name ? entry.name : entry.id })
+          const efforts = (entry.reasoning?.efforts ?? []).map(effort => effort.id).filter((id): id is string => typeof id === 'string' && id.length > 0)
+          models.push({
+            provider: group.id,
+            model: entry.id,
+            name: typeof entry.name === 'string' && entry.name ? entry.name : entry.id,
+            ...(efforts.length > 0 ? { efforts } : {}),
+            ...(typeof entry.reasoning?.defaultEffort === 'string' ? { defaultEffort: entry.reasoning.defaultEffort } : {}),
+          })
         }
       }
       const fallback = catalog.default
@@ -599,7 +613,7 @@ export function bindHost(get: Get, log?: (message: string) => void, modelOf?: ()
       }
     },
     async selectModel(sessionId, choice) {
-      await controller().selectModel({ sessionId, provider: choice.provider, model: choice.model })
+      await controller().selectModel({ sessionId, provider: choice.provider, model: choice.model, ...(choice.reasoningEffort ? { reasoningEffort: choice.reasoningEffort } : {}) })
     },
     async setPermission(sessionId, preset) {
       try { return permit((await liveAgent(sessionId)).session, preset) } catch { return false }

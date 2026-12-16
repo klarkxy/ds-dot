@@ -314,7 +314,7 @@ export function createDotCards(call: (endpoint: string, payload: unknown) => Pro
             if (valid) setAnswer(checkedAnswer(rec.answer as Answer, id, valid.view))
             setAnswerStatus('answered')
           } else setPending(valid?.interactive === true)
-        } else setDetailFailed(true)
+        } else if (valid) setDetailFailed(true)
       }, () => { if (!cancelled) { setLoadedId(id); setDetailFailed(true); setLoadingDetail(false) } })
       return () => { cancelled = true; epochRef.current += 1 }
     // eslint-disable-next-line react-hooks/exhaustive-deps

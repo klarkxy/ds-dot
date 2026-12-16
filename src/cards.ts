@@ -154,8 +154,11 @@ function componentText(node: Rec, lookup: (name: string) => unknown): string | u
         .join('/')
       return `form: ${body}`
     }
-    case 'explore':
-      return `explore: ${flat(node.label || node.id)}=${node.select === 'interval' ? '' : '0 selected'}`
+    case 'explore': {
+      const name = flat(node.label || node.id)
+      if (!name) return undefined
+      return node.select === 'interval' ? `explore: ${name}` : `explore: ${name}=0 selected`
+    }
     case 'submit':
       return `submit: ${flat(node.label ?? 'Send')}`
     case 'math':
@@ -206,12 +209,15 @@ export function legacyCard(title: unknown, view: unknown): LegacyCard | undefine
     if (RETIRED_TYPES.has(lowerType)) types.add(type)
     else if (retiredChart) types.add(`chart:${str(node.kind)}`)
     for (const key of ['label', 'text', 'caption']) push(node[key])
+    let extractedBody = ''
     if (lowerType === 'form' || lowerType === 'explore' || retiredChart) {
-      const line = componentText(node, lookup)
-      if (flat(line) !== 'chart:' && flat(line) !== 'form:') push(line)
+      const line = componentText({ ...node, type: lowerType }, lookup)
+      const separator = line?.indexOf(':') ?? -1
+      extractedBody = separator < 0 ? '' : flat(line!.slice(separator + 1))
+      if (extractedBody) push(line)
     }
     for (const key of ['children', 'items', 'fields', 'options']) {
-      if (lowerType === 'form' && key === 'fields') continue
+      if (lowerType === 'form' && key === 'fields' && extractedBody) continue
       visit(node[key])
     }
   }

@@ -161,6 +161,18 @@ describe('dot card approval layout', () => {
     await act(async () => root.unmount())
   })
 
+  it('does not treat a trimmed legacy card record as a detail error', async () => {
+    const view = { type: 'stack', children: [{ type: 'text', text: DUMP }, { type: 'confirm', id: 'approval', confirmLabel: '批准', cancelLabel: '拒绝' }] }
+    const call = vi.fn(async (endpoint: string) => endpoint === 'card.detail' ? null : { notificationPending: false })
+    const { Card } = createDotCards(call, zh)
+    const root = await renderCard(Card, { ...approvalPresentation, view })
+    expect(call).toHaveBeenCalledWith('card.detail', { viewId: 'card' })
+    expect(document.body.textContent ?? '').toContain('仅以只读摘要展示')
+    expect(document.querySelector('.dsh-dot-card-status[data-tone="error"]')).toBeNull()
+    expect(document.querySelector('.dsh-dot-retry-btn')).toBeNull()
+    await act(async () => root.unmount())
+  })
+
   it('strips uppercase fence tags in the missing-detail fallback', async () => {
     const upperDump = DUMP.replaceAll(
       'dot-approval-untrusted-ada07f80-1111-2222-3333-444455556666',

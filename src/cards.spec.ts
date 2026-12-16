@@ -121,6 +121,17 @@ describe('cardText', () => {
       .toBe('Report — chart: now: Speed=3, Quality=4; before: Speed=2, Quality=5')
     expect(cardText(card({ type: 'explore', id: 'points', data: [{ x: 1, y: 2 }], xKey: 'x', yKey: 'y' })))
       .toBe('Report — explore: points=0 selected')
+    expect(cardText(card({ type: 'explore', id: 'points', select: 'interval' })))
+      .toBe('Report — explore: points')
+    const unnamedExplore = cardText(card({ type: 'explore' }))
+    expect(unnamedExplore).toBe('Report')
+    expect(unnamedExplore).not.toContain('explore:')
+    expect(unnamedExplore).not.toContain('=')
+  })
+
+  it('normalizes mixed-case retired types before extracting their text', () => {
+    expect(cardText(card({ type: 'FORM', fields: [{ id: 'email', label: 'Email', placeholder: 'you@example.com' }] })))
+      .toBe('Report — form: Email (you@example.com)')
   })
 
   it('ignores anything that is not a valid show_view card', () => {

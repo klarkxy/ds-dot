@@ -374,7 +374,7 @@ describe('capabilities page', () => {
     await act(async () => { await Promise.resolve() })
     expect(document.querySelector('.dsh-dot-skeleton')).not.toBeNull()
     await act(async () => { resolveView!(catalog); await Promise.resolve() })
-    expect(document.querySelector('.dsh-dot-cap-intro')?.textContent).toContain('接入服务，决定她能用哪些额外工具')
+    expect(document.querySelector('.dsh-dot-cap-intro')?.textContent).toContain('MCP 服务器在 DSH 的“插件 › 连接器”页添加和管理')
     expect(document.querySelectorAll('.dsh-dot-cap-group').length).toBeGreaterThanOrEqual(3)
     await search('wiki')
     expect(groupIds()).toContain('mcp:wiki')

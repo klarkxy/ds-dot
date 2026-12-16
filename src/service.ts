@@ -86,10 +86,8 @@ import { approvalCardCopy, copyLocale, t, type CopyLocale } from './i18n/index.t
 import { approvalCardView, approvalDecision } from './approval-card.ts'
 import { checkShownView } from '@klarkxy/dsh-deep-view/core'
 import { HOST_SCHEDULE_MUTATORS, hostScheduleTargetsDot, isTaskOnlySelector, TASK_ONLY_TOOLS, type CapabilityPluginManager, type DotCapabilities } from './capabilities.ts'
-import type { CapabilityCatalogView, CapabilityGrant, CapabilityGroupView, DotMcpListView, DotMcpServerView, DotSettings } from './contracts.ts'
-import { dotOwnedCredentialRefs, mcpCredentialRefs } from './contracts.ts'
-import { MCP_CATALOG } from './mcp-catalog.ts'
-import { sharedDotMcp } from './mcp-shared.ts'
+import type { CapabilityCatalogView, CapabilityGrant, CapabilityGroupView, DotSettings } from './contracts.ts'
+import { dotOwnedCredentialRefs } from './contracts.ts'
 import type { GateVerdict } from './tool-scope.ts'
 import { RunLifecycleTracker, type FakeRunningCandidate } from './run-lifecycle.ts'
 import type { WorkRunRetryStatus } from './contracts.ts'
@@ -116,7 +114,7 @@ import {
   type ExecFileRunner,
 } from './github-poll/index.ts'
 import { githubJson, verifyTaskMerge } from './github-poll/task-merge.ts'
-import { effectiveGithubPollSettings, normalizeGithubRepo } from './settings.ts'
+import { effectiveGithubPollSettings, normalizeGithubRepo, patchSettings } from './settings.ts'
 import type { GithubPollStatusView, GithubPollTestResult } from './contracts.ts'
 
 interface DotServiceOptions {
@@ -148,12 +146,11 @@ interface DotServiceOptions {
   readonly inbox?: InboxLedger
   /** The host's plugin-manager service, looked up lazily; absent in tests and hosts without it. */
   readonly pluginManager?: () => unknown
-  /** Host credential store: describes and releases dot-local MCP tokens by ref name; never returns values. */
+  /** Host credential store: releases legacy dot-owned MCP credential refs by name; never returns values. */
   readonly credentials?: {
-    describe?(ref: string): Promise<{ readonly configured: boolean; readonly masked?: string } | undefined>
     unset?(ref: string): Promise<unknown>
   }
-  /** Global MCP server names on the host (manager rows + root tool names); the MCP page marks clashes. */
+  /** Global MCP server names on the host (manager rows + root tool names). */
   readonly globalMcpNames?: () => Iterable<string>
   /** Git runner for task-worktree isolation; tests inject a fake. */
   readonly git?: GitRunner
@@ -568,7 +565,7 @@ export class DotService {
   }
 
   private mcpServerNames(): string[] {
-    return [...new Set([...(this.options.globalMcpNames?.() ?? []), ...Object.keys(this.store.settings.mcpServers ?? {})])]
+    return [...new Set(this.options.globalMcpNames?.() ?? [])]
   }
 
   async syncLocale(raw: string | undefined): Promise<CopyLocale> {
@@ -1077,37 +1074,23 @@ export class DotService {
     return answer?.kind === 'approval' && answer.allow === true
   }
 
-  /** The dot-local MCP servers plus the recommended catalog the MCP page draws. */
-  async mcpServersView(): Promise<DotMcpListView> {
-    const servers = this.store.settings.mcpServers ?? {}
-    const statuses = sharedDotMcp().servers
-    const views: DotMcpServerView[] = []
-    for (const [name, row] of Object.entries(servers)) {
-      const refs = mcpCredentialRefs(row)
-      let credential: DotMcpServerView['credential']
-      if (refs.length > 0) {
-        const info = await this.options.credentials?.describe?.(refs[0]!).catch(() => undefined)
-        credential = { ref: refs[0]!, configured: info?.configured === true, ...(info?.masked !== undefined ? { masked: info.masked } : {}) }
-      }
-      const status = statuses.get(name) ?? (row.enabled ? undefined : { state: 'off' })
-      const catalogEntry = row.catalog === undefined ? undefined : MCP_CATALOG.find(entry => entry.id === row.catalog)
-      views.push({
-        name, url: row.url, enabled: row.enabled,
-        auth: refs.length > 0 ? 'token' : 'none',
-        ...(row.catalog !== undefined ? { catalog: row.catalog } : {}),
-        ...(catalogEntry?.tokenUrl !== undefined ? { tokenUrl: catalogEntry.tokenUrl } : {}),
-        ...(credential !== undefined ? { credential } : {}),
-        ...(status !== undefined ? { status } : {}),
+  /** Clear retired dot-local MCP rows and release only the dot-owned credential refs they name. Grants stay untouched. */
+  async dismissLegacyMcpServers(): Promise<DotSettings> {
+    return this.track(async () => {
+      const next = await this.serialSettings(async () => {
+        const current = this.store.settings
+        const rows = Object.values(current.mcpServers ?? {})
+        for (const ref of dotOwnedCredentialRefs(rows)) {
+          try { await this.options.credentials?.unset?.(ref) } catch { /* best effort */ }
+        }
+        if (rows.length === 0) return current
+        const cleared = patchSettings(current, { mcpServers: null }, this.locale)
+        await this.store.setSettings(cleared)
+        return cleared
       })
-    }
-    const catalog = MCP_CATALOG.filter(entry => !(entry.id in servers)).map(entry => ({
-      id: entry.id, name: entry.name, about: entry.about, url: entry.url, auth: entry.auth,
-      ...(entry.headers !== undefined ? { headers: entry.headers } : {}),
-      ...(entry.tokenUrl !== undefined ? { tokenUrl: entry.tokenUrl } : {}),
-      ...(entry.tokenHelp !== undefined ? { tokenHelp: entry.tokenHelp } : {}),
-    }))
-    const globals = [...(this.options.globalMcpNames?.() ?? [])].sort((a, b) => a.localeCompare(b))
-    return { servers: views, catalog, globals }
+      await this.settingsChanged()
+      return next
+    })
   }
 
   /** The catalog, grants, and applied state the settings view draws. */
@@ -1297,21 +1280,6 @@ export class DotService {
     })
   }
 
-  checkMcpSettings(previous: DotSettings, next: DotSettings): void {
-    const globals = new Set(this.options.globalMcpNames?.())
-    const clash = Object.keys(next.mcpServers ?? {}).find(name => !Object.hasOwn(previous.mcpServers ?? {}, name) && globals.has(name))
-    if (clash !== undefined) throw new DotError('dot/mcp-global-conflict', `an MCP server named ${clash} is already connected globally; grant it under extra capabilities instead`)
-  }
-
-  async releaseRemovedMcpCredentials(previous: DotSettings, next: DotSettings): Promise<void> {
-    const removed = Object.entries(previous.mcpServers ?? {}).filter(([name]) => !Object.hasOwn(next.mcpServers ?? {}, name))
-    const retained = new Set(Object.values(this.store.settings.mcpServers ?? {}).flatMap(mcpCredentialRefs))
-    for (const ref of dotOwnedCredentialRefs(removed.map(([, row]) => row))) {
-      if (retained.has(ref)) continue
-      try { await this.options.credentials?.unset?.(ref) } catch { /* best effort */ }
-    }
-  }
-
   /** Decline an install proposal, or fail it immediately when this host has no installer. */
   private async decideInstallProposalNow(proposal: Proposal, allow: boolean): Promise<string> {
     if (proposal.target.kind !== 'install') throw new DotError('dot/invalid', `proposal ${proposal.id} is not an install proposal`)
@@ -1434,8 +1402,6 @@ export class DotService {
     this.armIdleCheck()
     this.updates.settingsChanged()
     this.githubPoller.settingsChanged()
-    // The ds-dot/mcp preset row reconciles its mounts against the new settings.
-    sharedDotMcp().onSettingsChanged?.()
     // A grant revoked while its approval card waits settles the ask at once:
     // the call denies and the card expires through the unanswered path. This
     // runs outside the serial lane so a queued settings write cannot stall
@@ -1751,7 +1717,6 @@ export class DotService {
       }
       try {
         await this.store.factoryReset(this.now())
-        sharedDotMcp().onSettingsChanged?.()
       } catch (failure) {
         throw new DotError('dot/reset-incomplete', `Factory reset is incomplete: sessions were archived and artifact files were removed, but clearing Dorothy's records failed (${messageOf(failure)}). Request a new preview to retry the remaining cleanup.`)
       }
@@ -3843,9 +3808,6 @@ export class DotService {
     void run.then(() => this.inFlight.delete(run), () => this.inFlight.delete(run))
     return run
   }
-
-  /** MCP credential writes are tracked like any other operation: a reset drains in-flight writes and refuses new ones with `dot/reset-busy`. */
-  withMcpCredentialWrite<T>(work: () => Promise<T>): Promise<T> { return this.track(work) }
 
   private assertOpen(): void {
     if (this.closing) throw new DotError('dot/disposed', 'dot is shutting down')

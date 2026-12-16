@@ -359,16 +359,16 @@ describe('Host plugin locale wiring & RPC', () => {
     for (const stop of disposers.reverse()) await stop()
   })
 
-  it('refuses dot-local names that clash with global servers and keeps credential.set stored-only', async () => {
+  it('rejects retired mcpServers patches and exposes the legacy dismiss RPC', async () => {
     const { domain } = fakeDomain()
     const disposers: Array<() => void | Promise<void>> = []
     let rpcHandler: Parameters<HostRpcContext['webServer']['register']>[0]['handler'] | undefined
     let providedService: DotService | undefined
-    let credentialSets = 0
+    const unsetRefs: string[] = []
+    const registeredPresets: Array<{ id?: string; plugins?: readonly { name?: string }[] }> = []
 
     const ctx = {
       logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
-      // The host loader supplies the credentials module, so the write reaches the mocked store below.
       loader: { internal: { import: async (name: string) => {
         if (name === '@deepseek-ai/dsh-credentials') return { credentialRef: (ref: string) => ref }
         throw new Error(`not mocked: ${name}`)
@@ -379,14 +379,12 @@ describe('Host plugin locale wiring & RPC', () => {
       sessions: { list: async () => [] },
       sessionController: {},
       workspaceRegistry: { list: () => [] },
-      agentPresets: { register: async () => async () => {}, list: () => [] },
+      agentPresets: { register: async (preset: { id?: string; plugins?: readonly { name?: string }[] }) => { registeredPresets.push(preset); return async () => {} }, list: () => [] },
       agents: { get: () => undefined },
       agentDefaultModel: { get: () => undefined },
       connection: { requestRejection: () => undefined },
       credentials: {
-        set: async () => { credentialSets += 1; throw new Error('host store down') },
-        describe: async () => ({ configured: true }),
-        unset: async () => {},
+        unset: async (ref: string) => { unsetRefs.push(ref) },
       },
       webServer: { register: (route: { handler: typeof rpcHandler }) => { rpcHandler = route.handler; return () => {} } },
       settings: { describe: () => [] },
@@ -402,6 +400,9 @@ describe('Host plugin locale wiring & RPC', () => {
     }
 
     await applyPlugin(ctx as never, { homeDir: join(tmpdir(), `dot-idx-${Date.now()}-mcpguard`) })
+    const dotPreset = registeredPresets.find(preset => preset.id === 'dot')
+    expect(dotPreset).toBeDefined()
+    expect(dotPreset?.plugins?.some(plugin => plugin.name === 'ds-dot/mcp')).toBe(false)
     const server = createServer((req, res) => { void rpcHandler!(req, res) })
     servers.push(server)
     server.listen(0, '127.0.0.1')
@@ -409,40 +410,28 @@ describe('Host plugin locale wiring & RPC', () => {
     const addr = server.address()
     if (!addr || typeof addr === 'string') throw new Error('No address')
     const base = `http://127.0.0.1:${addr.port}${RPC_CHANNEL}`
-    const result = (reply: { body: Record<string, unknown> }) => reply.body.result as { ok: boolean; error?: { code: string } }
+    const result = (reply: { body: Record<string, unknown> }) => reply.body.result as { ok: boolean; error?: { code: string; message?: string }; value?: { mcpServers?: unknown } }
 
-    // A manager-listed global name is refused.
-    const clash = await postRpc(`${base}/settings.set`, 'settings.set', {
+    const rejected = await postRpc(`${base}/settings.set`, 'settings.set', {
       patch: { mcpServers: { github: { url: 'https://api.githubcopilot.com/mcp/readonly', enabled: true } } },
     })
-    expect(result(clash)).toMatchObject({ ok: false, error: { code: 'dot/mcp-global-conflict' } })
-    // So is a name guessed from a root mcp__x__ tool.
-    const guessed = await postRpc(`${base}/settings.set`, 'settings.set', {
-      patch: { mcpServers: { exa: { url: 'https://mcp.exa.ai/mcp', enabled: true } } },
+    expect(result(rejected).ok).toBe(false)
+    expect(result(rejected).error?.message).toMatch(/Retired with Dorothy-managed MCP/)
+
+    await providedService!.store.setSettings({
+      ...providedService!.store.settings,
+      mcpServers: { legacy: { url: 'https://legacy.example/mcp', headers: { Authorization: 'Bearer ${credential:DOT_MCP_LEGACY_TOKEN}' }, enabled: true } },
+      capabilities: { grants: { 'mcp:legacy': 'auto' } },
     })
-    expect(result(guessed)).toMatchObject({ ok: false, error: { code: 'dot/mcp-global-conflict' } })
-    // A free name saves fine.
-    const okSet = await postRpc(`${base}/settings.set`, 'settings.set', {
-      patch: { mcpServers: { deepwiki: { url: 'https://mcp.deepwiki.com/mcp', enabled: true } } },
-    })
-    expect(result(okSet).ok).toBe(true)
-    // credential.set takes stored names only: a catalog id with no row fails.
-    const catalogOnly = await postRpc(`${base}/mcp.credential.set`, 'mcp.credential.set', { server: 'context7', value: 'x' })
-    expect(result(catalogOnly)).toMatchObject({ ok: false, error: { code: 'dot/mcp-bad-server' } })
-    // A rejecting host store surfaces as a structured dot/failed, not a transport error.
-    const hostFailure = await postRpc(`${base}/mcp.credential.set`, 'mcp.credential.set', { server: 'deepwiki', value: 'x' })
-    expect(result(hostFailure)).toMatchObject({ ok: false, error: { code: 'dot/failed', message: expect.stringContaining('host store down') } })
-    expect(credentialSets).toBe(1)
-    // During a factory reset the lifecycle gate rejects the write as a structured dot/reset-busy.
-    ;(providedService as unknown as { resetting: boolean }).resetting = true
-    const duringReset = await postRpc(`${base}/mcp.credential.set`, 'mcp.credential.set', { server: 'deepwiki', value: 'x' })
-    expect(result(duringReset)).toMatchObject({ ok: false, error: { code: 'dot/reset-busy' } })
-    const unsetDuringReset = await postRpc(`${base}/mcp.credential.unset`, 'mcp.credential.unset', { server: 'deepwiki' })
-    expect(result(unsetDuringReset)).toMatchObject({ ok: false, error: { code: 'dot/reset-busy' } })
-    ;(providedService as unknown as { resetting: boolean }).resetting = false
+    const dismissed = await postRpc(`${base}/mcp.legacy.dismiss`, 'mcp.legacy.dismiss', {})
+    expect(result(dismissed).ok).toBe(true)
+    expect(result(dismissed).value?.mcpServers).toBeUndefined()
+    expect(providedService!.store.settings.capabilities?.grants).toEqual({ 'mcp:legacy': 'auto' })
+    expect(unsetRefs).toEqual(['DOT_MCP_LEGACY_TOKEN'])
 
     for (const stop of disposers.reverse()) await stop()
   })
+
 })
 
 describe('UI locale wiring & client RPC sync', () => {

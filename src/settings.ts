@@ -5,7 +5,7 @@
  */
 import { z } from 'zod'
 import { isTaskOnlySelector } from './capabilities.ts'
-import { DEFAULT_GITHUB_POLL_SETTINGS, DEFAULT_SETTINGS, GITHUB_ADMISSION_ACTIONS, GITHUB_EVENT_TYPES, GITHUB_POLL_DEFAULT_INTERVAL_SEC, GITHUB_POLL_DEFAULT_SOURCE_ID, GITHUB_POLL_MAX_INTERVAL_SEC, GITHUB_POLL_MIN_INTERVAL_SEC, GITHUB_SENDER_CLASSES, SETTING_FIELDS, TASK_MODEL_LIST_MAX, TASK_PRESET_OPTIONS, WATCHDOG_MODES, isMcpServerHeaders, isMcpServerUrl, MCP_NEW_SERVER_NAME_PATTERN, MCP_SERVER_NAME_PATTERN, mcpServerOf, type CapabilityGroupView, type DotMcpServer, type DotSettings, type WatchdogMode, type GithubPollSettings, type ModelChoice, type SettingField, type SettingLocks } from './contracts.ts'
+import { DEFAULT_GITHUB_POLL_SETTINGS, DEFAULT_SETTINGS, GITHUB_ADMISSION_ACTIONS, GITHUB_EVENT_TYPES, GITHUB_POLL_DEFAULT_INTERVAL_SEC, GITHUB_POLL_DEFAULT_SOURCE_ID, GITHUB_POLL_MAX_INTERVAL_SEC, GITHUB_POLL_MIN_INTERVAL_SEC, GITHUB_SENDER_CLASSES, SETTING_FIELDS, TASK_MODEL_LIST_MAX, TASK_PRESET_OPTIONS, WATCHDOG_MODES, isMcpServerHeaders, isMcpServerUrl, MCP_SERVER_NAME_PATTERN, type CapabilityGroupView, type DotMcpServer, type DotSettings, type WatchdogMode, type GithubPollSettings, type ModelChoice, type SettingField, type SettingLocks } from './contracts.ts'
 import { type CopyLocale } from './i18n/index.ts'
 import { CACHE_TTL_MAX_ENTRIES, CACHE_TTL_MAX_MINUTES } from './keepalive.ts'
 import { isRecord } from './narrow.ts'
@@ -89,7 +89,7 @@ export function effectiveGithubPollSettings(settings?: Pick<DotSettings, 'github
   }
 }
 
-/** One stored `mcpServers` row; patches parse the record as a whole, stored reads drop bad rows. */
+/** One stored legacy `mcpServers` row; stored reads drop bad rows. */
 const MCP_SERVER_ROW = z.object({
   catalog: z.string().trim().min(1).max(100).optional(),
   url: z.string().trim().min(1).max(2000).refine(isMcpServerUrl),
@@ -158,7 +158,7 @@ export function parseWatchdogModelChoice(value: string | undefined): ModelChoice
 /** Selector rows the capabilities field may hold at once. */
 export const CAPABILITY_GRANTS_MAX = 500
 
-/** Dot-local MCP servers the settings field may hold at once. */
+/** Legacy dot-local MCP rows the stored settings field may hold at once. */
 const MCP_SERVERS_MAX = 100
 
 /** Settings a patch may clear with null, going back to their defaults. */
@@ -261,17 +261,8 @@ export function patchSettings(current: DotSettings, patch: unknown, locale: Copy
       continue
     }
     if (key === 'mcpServers') {
-      const parsed = FIELDS.mcpServers.safeParse(value)
-      if (!parsed.success) throw new SettingsError(`invalid value for ${key}`)
-      // A stored legacy name still passes through on unrelated saves, but a
-      // key absent in current settings is an addition and must be strict.
-      for (const name of Object.keys(parsed.data)) {
-        if (!(name in (current.mcpServers ?? {})) && !MCP_NEW_SERVER_NAME_PATTERN.test(name)) {
-          throw new SettingsError(`invalid value for ${key}`)
-        }
-      }
-      next.mcpServers = parsed.data
-      continue
+      // Retired with Dorothy-managed MCP: only null may clear the legacy record.
+      throw new SettingsError(`invalid value for ${key}: Retired with Dorothy-managed MCP; only null may clear legacy rows`)
     }
     // Task-run tools (and all-task-only groups) are never granted to dot; a
     // grant row on one is a dead write. A patch carrying a stored row
@@ -299,23 +290,7 @@ export function patchSettings(current: DotSettings, patch: unknown, locale: Copy
     }
     if (!assignParsedField(next, key, value)) throw new SettingsError(`invalid value for ${key}`)
   }
-  // A newly added server never inherits grants a human gave to something
-  // else: drop its `mcp:` selector and every `tool:` selector that resolves
-  // to it under longest-prefix attribution over the resulting server set.
-  const added = Object.keys(next.mcpServers ?? {}).filter(name => !(name in (current.mcpServers ?? {})))
-  return withoutMcpGrants(next, added)
-}
-
-export function withoutMcpGrants(settings: DotSettings, servers: readonly string[]): DotSettings {
-  if (servers.length === 0) return settings
-  const names = Object.keys(settings.mcpServers ?? {})
-  const selectors = Object.entries(settings.capabilities?.grants ?? {})
-  const retained = selectors.filter(([selector]) => {
-    if (selector.startsWith('mcp:')) return !servers.includes(selector.slice(4))
-    const owner = selector.startsWith('tool:') ? mcpServerOf(selector.slice(5), names) : undefined
-    return owner === undefined || !servers.includes(owner)
-  })
-  return retained.length === selectors.length ? settings : { ...settings, capabilities: { grants: Object.fromEntries(retained) } }
+  return next
 }
 
 /** Dorothy can only change unlocked fields; proposals cannot change locks. */

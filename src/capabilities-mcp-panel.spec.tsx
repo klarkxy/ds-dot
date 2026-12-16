@@ -1,7 +1,7 @@
 import { act, useState } from 'react'
 import { JSDOM } from 'jsdom'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SETTINGS, type CapabilityCatalogView, type CapabilityGroupView, type DotMcpListView, type DotSettings } from './contracts.ts'
+import { DEFAULT_SETTINGS, type CapabilityCatalogView, type DotSettings } from './contracts.ts'
 import { SettingsPanel } from './settings-panel.tsx'
 
 const dom = new JSDOM('<div id="root"></div>', { url: 'https://local.test' })
@@ -30,10 +30,6 @@ const catalogGroups = [
   { id: 'plugin:p', kind: 'plugin' as const, label: 'p', tools: [{ name: 'pt_tool', conditional: false }] },
 ]
 const capabilitiesView = (): CapabilityCatalogView => ({ locked: ['dot_overview'], groups: catalogGroups, grants: {}, applied: {} })
-const mcpListView = (): DotMcpListView => ({
-  servers: [{ name: 'deepwiki', url: 'https://mcp.deepwiki.com/mcp', enabled: true, auth: 'none', status: { state: 'connected', toolCount: 1 } }],
-  catalog: [{ id: 'context7', name: 'Context7', about: 'sMcpAbout_context7', url: 'https://mcp.context7.com/mcp', auth: 'none' }],
-})
 
 function apiStub(over: Record<string, unknown> = {}) {
   return {
@@ -51,69 +47,46 @@ async function renderPanel(root: ReturnType<typeof createRoot>, api: unknown, se
   await act(async () => { await Promise.resolve() })
 }
 
-describe('unified capabilities & MCP panel', () => {
-  it('renders server management and capability grants in one view on either tab', async () => {
-    const api = apiStub({
-      capabilities: async () => capabilitiesView(),
-      mcpList: async () => mcpListView(),
-    })
+describe('capabilities grants panel', () => {
+  it('renders global MCP and plugin grants without connection management UI', async () => {
+    const api = apiStub({ capabilities: async () => capabilitiesView() })
     const root = createRoot(document.getElementById('root')!)
-
-    // The capabilities tab also shows connected servers, the catalog and the custom form.
     await renderPanel(root, api, 'capabilities')
-    const text = () => document.body.textContent ?? ''
-    expect(text()).toContain('Connected')
-    expect(text()).toContain('Recommended')
-    expect(text()).toContain('Library documentation and code examples')
-    expect(document.querySelector('.dsh-dot-mcp-custom-body input')).not.toBeNull()
-    expect(document.querySelector('.dsh-dot-capmcp')?.hasAttribute('data-zone')).toBe(false)
-    // The managed server renders as one card, not duplicated in the MCP capability section.
-    const cards = [...document.querySelectorAll('.dsh-dot-mcp-row')].filter(row => row.querySelector('.dsh-dot-mcp-name')?.textContent === 'deepwiki')
-    expect(cards).toHaveLength(1)
+    const text = document.body.textContent ?? ''
 
-    // The single tools page leads with the shared intro, then MCP management, then authorization.
-    expect(text()).toContain('Plugins')
+    expect(text).toContain('Choose which extra tools (MCP servers and plugins) she can use')
+    expect(text).toContain('Plugins › Connectors')
+    expect(text).toContain('MCP servers')
+    expect(text).toContain('Plugins')
     expect(document.querySelector('.dsh-dot-caps')).not.toBeNull()
-    const children = [...(document.querySelector('.dsh-dot-capmcp')?.children ?? [])]
-    expect(children[0]?.classList.contains('dsh-dot-cap-intro')).toBe(true)
-    expect(children[1]?.classList.contains('dsh-dot-mcp')).toBe(true)
-    expect(children[2]?.classList.contains('dsh-dot-caps')).toBe(true)
+    expect(text).not.toContain('Recommended')
+    expect(text).not.toContain('Custom')
+    expect(document.querySelector('.dsh-dot-mcp-custom-body')).toBeNull()
+    expect(document.querySelector('.dsh-dot-mcp-row')).toBeNull()
     await act(async () => root.unmount())
   })
 
   it('keeps capability groups collapsed by default even when granted', async () => {
-    const api = apiStub({
-      capabilities: async () => capabilitiesView(),
-      mcpList: async () => mcpListView(),
-    })
+    const api = apiStub({ capabilities: async () => capabilitiesView() })
     const settings: DotSettings = { ...DEFAULT_SETTINGS, capabilities: { grants: { 'plugin:p': 'auto' } } }
     const root = createRoot(document.getElementById('root')!)
     await renderPanel(root, api, 'capabilities', settings)
 
     const groups = [...document.querySelectorAll<HTMLDetailsElement>('.dsh-dot-cap-group')]
-    // The locked always-on group is a plain details header; skip it by content.
     const plugin = groups.find(group => group.querySelector(':scope > summary')?.textContent?.includes('p'))!
     expect(plugin.open).toBe(false)
     const exa = groups.find(group => group.querySelector(':scope > summary')?.textContent?.includes('exa'))!
     expect(exa.open).toBe(false)
-    // Collapsed rows still render compact tool rows inside (never truncated by CSS).
     expect(exa.querySelector('.dsh-dot-cap-row')).not.toBeNull()
-    // A connected server card with tools stays collapsed without a grant.
-    const server = [...document.querySelectorAll<HTMLDetailsElement>('.dsh-dot-mcp-server')]
-      .find(row => row.querySelector('.dsh-dot-mcp-name')?.textContent === 'deepwiki')!
-    expect(server.open).toBe(false)
     await act(async () => root.unmount())
   })
 
   it('expands a collapsed group on click and shows its compact tool rows', async () => {
-    const api = apiStub({
-      capabilities: async () => capabilitiesView(),
-      mcpList: async () => mcpListView(),
-    })
+    const api = apiStub({ capabilities: async () => capabilitiesView() })
     const root = createRoot(document.getElementById('root')!)
     await renderPanel(root, api, 'capabilities')
-    const server = [...document.querySelectorAll<HTMLDetailsElement>('.dsh-dot-mcp-server')]
-      .find(row => row.querySelector('.dsh-dot-mcp-name')?.textContent === 'deepwiki')!
+    const server = [...document.querySelectorAll<HTMLDetailsElement>('.dsh-dot-cap-group')]
+      .find(row => row.querySelector(':scope > summary')?.textContent?.includes('deepwiki'))!
     expect(server.open).toBe(false)
     await act(async () => server.querySelector(':scope > summary')!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
     expect(server.open).toBe(true)
@@ -123,13 +96,9 @@ describe('unified capabilities & MCP panel', () => {
   })
 
   it('reopens a manually collapsed group when the search matches it', async () => {
-    const api = apiStub({
-      capabilities: async () => capabilitiesView(),
-      mcpList: async () => mcpListView(),
-    })
-    const settings: DotSettings = { ...DEFAULT_SETTINGS, capabilities: { grants: { 'plugin:p': 'auto' } } }
+    const api = apiStub({ capabilities: async () => capabilitiesView() })
     const root = createRoot(document.getElementById('root')!)
-    await renderPanel(root, api, 'capabilities', settings)
+    await renderPanel(root, api, 'capabilities')
     const plugin = [...document.querySelectorAll<HTMLDetailsElement>('.dsh-dot-cap-group')]
       .find(group => group.querySelector(':scope > summary')?.textContent?.includes('p'))!
     expect(plugin.open).toBe(false)
@@ -145,15 +114,10 @@ describe('unified capabilities & MCP panel', () => {
     await act(async () => root.unmount())
   })
 
-  it('resets an override through a text button visually distinct from server removal', async () => {
-    let current: DotSettings = {
-      ...DEFAULT_SETTINGS,
-      mcpServers: { deepwiki: { url: 'https://mcp.deepwiki.com/mcp', enabled: true } },
-      capabilities: { grants: { 'mcp:deepwiki': 'auto' } },
-    }
+  it('resets a group override through the explicit text button', async () => {
+    let current: DotSettings = { ...DEFAULT_SETTINGS, capabilities: { grants: { 'mcp:deepwiki': 'auto' } } }
     const api = apiStub({
       capabilities: async () => capabilitiesView(),
-      mcpList: async () => mcpListView(),
       setSettings: async (patch: Record<string, unknown>) => { current = { ...current, ...patch } as DotSettings; return current },
     })
     const Harness = () => {
@@ -164,32 +128,33 @@ describe('unified capabilities & MCP panel', () => {
     await act(async () => root.render(<Harness />))
     await act(async () => { await Promise.resolve() })
 
-    const card = [...document.querySelectorAll('.dsh-dot-mcp-row')].find(row => row.querySelector('.dsh-dot-mcp-name')?.textContent === 'deepwiki')!
-    // The override reset is an explicit text button; no bare × sits next to the segmented control.
-    const reset = card.querySelector<HTMLButtonElement>('.dsh-dot-cap-clear')!
+    const group = [...document.querySelectorAll<HTMLDetailsElement>('.dsh-dot-cap-group')]
+      .find(row => row.querySelector(':scope > summary')?.textContent?.includes('deepwiki'))!
+    const reset = group.querySelector<HTMLButtonElement>('.dsh-dot-cap-clear')!
     expect(reset.textContent).toBe('Reset')
-    const grantZone = card.querySelector('.dsh-dot-mcp-grant')!
-    expect(grantZone.querySelector('svg')).toBeNull()
-    // Removal is a separate, differently-labelled destructive action outside the grant row.
-    const remove = [...card.querySelectorAll('button')].find(button => button.textContent === 'Remove')!
-    expect(remove.classList.contains('dsh-dot-mcp-remove')).toBe(true)
-    expect(grantZone.contains(remove)).toBe(false)
-
     await act(async () => reset.click())
     await act(async () => { await Promise.resolve() })
     expect(current.capabilities.grants['mcp:deepwiki']).toBeUndefined()
-    // The server itself survives an override reset.
-    expect(current.mcpServers?.deepwiki).toBeDefined()
     await act(async () => root.unmount())
   })
 
-  it('grants a server tool from the unified server card and edits credentials there', async () => {
-    let current: DotSettings = { ...DEFAULT_SETTINGS, mcpServers: { deepwiki: { url: 'https://mcp.deepwiki.com/mcp', enabled: true } } }
-    const api = apiStub({
-      capabilities: async () => capabilitiesView(),
-      mcpList: async () => mcpListView(),
-      setSettings: async (patch: Record<string, unknown>) => { current = { ...current, ...patch } as DotSettings; return current },
+  it('shows legacy servers as name — url only and clears them through the RPC round-trip', async () => {
+    let current: DotSettings = {
+      ...DEFAULT_SETTINGS,
+      mcpServers: {
+        legacy: {
+          url: 'https://legacy.example/mcp',
+          headers: { Authorization: 'Bearer ${credential:DOT_MCP_LEGACY_TOKEN}' },
+          enabled: true,
+        },
+      },
+      capabilities: { grants: { 'mcp:legacy': 'auto' } },
+    }
+    const dismiss = vi.fn(async () => {
+      current = { ...current, mcpServers: undefined }
+      return current
     })
+    const api = apiStub({ capabilities: async () => capabilitiesView(), mcpLegacyDismiss: dismiss })
     const Harness = () => {
       const [settings, setSettings] = useState<DotSettings>(current)
       return <SettingsPanel locale="en" section="capabilities" api={api as never} settings={settings} onSaved={next => { current = next; setSettings(next) }} />
@@ -198,103 +163,43 @@ describe('unified capabilities & MCP panel', () => {
     await act(async () => root.render(<Harness />))
     await act(async () => { await Promise.resolve() })
 
-    const card = [...document.querySelectorAll('.dsh-dot-mcp-row')].find(row => row.querySelector('.dsh-dot-mcp-name')?.textContent === 'deepwiki')!
-    const ask = [...card.querySelectorAll<HTMLElement>('.dsh-dot-mcp-grant [role="tab"]')].find(node => node.textContent === 'Ask')!
-    await act(async () => ask.click())
+    const banner = document.querySelector('.dsh-dot-mcp-legacy')!
+    expect(banner.textContent).toContain('These MCP servers are no longer managed by Dorothy')
+    expect(banner.textContent).toContain('legacy — https://legacy.example/mcp')
+    expect(banner.textContent).not.toContain('Authorization')
+    expect(banner.textContent).not.toContain('DOT_MCP_LEGACY_TOKEN')
+    expect(banner.textContent).not.toContain('${credential:')
+    const clear = [...banner.querySelectorAll('button')].find(button => button.textContent === 'Got it, clear')!
+    await act(async () => clear.click())
     await act(async () => { await Promise.resolve() })
-    expect(current.capabilities.grants['mcp:deepwiki']).toBe('ask')
-    expect(card.querySelector('.dsh-dot-mcp-grant [aria-selected="true"]')?.textContent).toBe('Ask')
+    expect(dismiss).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('.dsh-dot-mcp-legacy')).toBeNull()
+    expect(current.capabilities.grants['mcp:legacy']).toBe('auto')
     await act(async () => root.unmount())
   })
 
-  it('connects the recommended catalog entry without leaving the unified view', async () => {
-    const saved: Array<Record<string, unknown>> = []
-    const api = apiStub({
-      capabilities: async () => capabilitiesView(),
-      mcpList: async () => mcpListView(),
-      setSettings: async (patch: Record<string, unknown>) => { saved.push(patch); return DEFAULT_SETTINGS },
-    })
-    const root = createRoot(document.getElementById('root')!)
-    await renderPanel(root, api, 'capabilities')
-    const connect = [...document.querySelectorAll('button')].find(button => button.textContent === 'Connect')!
-    await act(async () => connect.click())
-    await act(async () => { await Promise.resolve() })
-    expect(saved).toEqual([{ mcpServers: { context7: { catalog: 'context7', url: 'https://mcp.context7.com/mcp', enabled: true } } }])
-    await act(async () => root.unmount())
-  })
-
-  it('still works when the capabilities API is absent, mcp-only', async () => {
-    const api = apiStub({ mcpList: async () => mcpListView() })
-    const root = createRoot(document.getElementById('root')!)
-    await renderPanel(root, api, 'capabilities')
-    expect(document.querySelector('.dsh-dot-mcp')).not.toBeNull()
-    expect(document.querySelector('.dsh-dot-caps')).toBeNull()
-    expect(document.body.textContent).toContain('Connected')
-    await act(async () => root.unmount())
-  })
-
-  it('still works when the mcp API is absent, capabilities-only', async () => {
-    const api = apiStub({ capabilities: async () => capabilitiesView() })
-    const root = createRoot(document.getElementById('root')!)
-    await renderPanel(root, api, 'capabilities')
-    expect(document.querySelector('.dsh-dot-caps')).not.toBeNull()
-    expect(document.querySelector('.dsh-dot-mcp')).toBeNull()
-    // Dot-local servers cannot be managed here, so un-managed mcp groups list plainly.
-    expect(document.body.textContent).toContain('MCP servers')
-    await act(async () => root.unmount())
-  })
-
-  it('keeps custom-server validation inside the unified form', async () => {
-    const saved: Array<Record<string, unknown>> = []
-    const api = apiStub({
-      capabilities: async () => capabilitiesView(),
-      mcpList: async () => mcpListView(),
-      setSettings: async (patch: Record<string, unknown>) => { saved.push(patch); return DEFAULT_SETTINGS },
-    })
-    const root = createRoot(document.getElementById('root')!)
-    await renderPanel(root, api, 'capabilities')
-    const [nameIn, urlIn] = [...document.querySelectorAll<HTMLInputElement>('.dsh-dot-mcp-custom-body input')]
-    await act(async () => { type(nameIn!, 'bad__name'); type(urlIn!, 'https://a.example/mcp') })
-    const add = [...document.querySelectorAll('button')].find(button => button.textContent === 'Add')!
-    await act(async () => add.click())
-    await act(async () => { await Promise.resolve() })
-    expect(saved).toEqual([])
-    expect(document.querySelector('.dsh-dot-mcp-custom-body .dsh-ui-error')?.textContent).toContain('1–32')
-    await act(async () => root.unmount())
-  })
-
-  it('backs off capabilities polling to 30s and pauses both pollers while the tab is hidden', async () => {
+  it('backs off capabilities polling to 30s and pauses it while the tab is hidden', async () => {
     vi.useFakeTimers()
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
     const capabilities = vi.fn(async () => capabilitiesView())
-    const mcpList = vi.fn(async () => mcpListView())
-    const api = apiStub({ capabilities, mcpList })
+    const api = apiStub({ capabilities })
     const root = createRoot(document.getElementById('root')!)
 
     await renderPanel(root, api, 'capabilities')
     expect(capabilities).toHaveBeenCalledTimes(1)
-    expect(mcpList).toHaveBeenCalledTimes(1)
-
-    // At 5s, mcpList refreshes while capabilities stays idle until 30s.
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
-    expect(mcpList).toHaveBeenCalledTimes(2)
     expect(capabilities).toHaveBeenCalledTimes(1)
-
     await act(async () => { await vi.advanceTimersByTimeAsync(25_000) })
     expect(capabilities).toHaveBeenCalledTimes(2)
-    const mcpBeforeHide = mcpList.mock.calls.length
 
-    // Hidden tab pauses both timers; becoming visible refreshes immediately.
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
     await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
-    expect(mcpList).toHaveBeenCalledTimes(mcpBeforeHide)
     expect(capabilities).toHaveBeenCalledTimes(2)
 
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
     await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
     await act(async () => { await Promise.resolve() })
-    expect(mcpList).toHaveBeenCalledTimes(mcpBeforeHide + 1)
     expect(capabilities).toHaveBeenCalledTimes(3)
 
     await act(async () => root.unmount())

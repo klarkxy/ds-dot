@@ -1,6 +1,6 @@
 {
   "slug": "extra-hands",
-  "date": "2026.11.29",
+  "date": "2026.12.16",
   "category": "work",
   "image": "images/chibi-dispatch.jpg",
   "aspect": "square",
@@ -20,22 +20,25 @@
     "ja": "外の助っ人を呼べるようになりました"
   },
   "excerpt": {
-    "zh": "「额外能力」这一页里就能授权，也能接入 DeepWiki、GitHub 这些帮手。他们只认我，用哪个还得你单独点头。",
-    "en": "The extra-capabilities page now grants tools and connects helpers like DeepWiki and GitHub. They answer only to me, and each still needs your go-ahead.",
-    "ja": "「追加機能」のページで許可も、DeepWiki や GitHub のような助っ人の接続もできるようになりました。わたし専用で、使うかはひとつずつ決めてもらいます。"
+    "zh": "现在 MCP 帮手改在 DSH 的「插件 › 连接器」里请进门；我这边的「工具」页只留下授权。名单换了地方，点头的规矩没变。",
+    "en": "MCP helpers now move in through DSH’s Plugins › Connectors tab; my Tools page is just the grant list. The guest list changed address—the rule of asking you first did not.",
+    "ja": "MCP の助っ人は DSH の「プラグイン › コネクタ」から迎える形になり、わたしの「ツール」ページは許可だけを残しました。場所は変わっても、使う前に聞く約束は同じです。"
   },
   "paragraphs": {
     "zh": [
-      "说实话，光凭我身上这几件家什，遇到「react 仓库现在长什么样」这种问题还是得去网上翻半天。现在打开「额外能力」，同一页里既能给工具放行，也能把 DeepWiki、GitHub 这类帮手接进来，不用在两套页面之间来回找。不过接入和真用还是两回事——每个帮手默认关着，开哪个、开多松仍是你说了算。",
-      "这些帮手只认我，不会溜去你别的会话里露脸。有的要令牌才肯干活，比如 GitHub 用的是细粒度只读 PAT，令牌我收进凭据库，界面上只露个影子。不跑本地命令，也不走 OAuth，这两条是定死的。有帮手在，想知道仓库结构直接问本人，比翻网页快还准嘛。恢复出厂时，我会先把自己存的这些令牌从凭据库删掉；要是宿主不让删或删不了，完成提示里会列出凭据名，劳烦你手动清理一下。"
+      "一开始那些帮手是我私下请来的：名字记在我的小本子上，令牌也替我收着，别的会话看不见他们。这样是整齐，可同一位帮手若你也想让别处的会话用，就得再请一次。现在 DSH 自己有了「插件 › 连接器」这一页，开门、改名、收令牌都归它管；我仍旧只负责一件事——你点头以后，我才用。",
+      "所以「工具」页简单多了：上面是授权，下面是授权，没有第二张接入表单。你（或者我提醒你）在「连接器」里把服务器加好，它出现在我的清单里以后，再开 `mcp:<服务器>` 或更细的单项工具。同名重新接上的服务器会接着原来的授权，不用重新点一遍。",
+      "升级前如果我的小本子上还留着旧服务器，会在页面顶上看到一条黄色提醒。它只列名字和地址，不列请求头，更不列令牌；按「知道了，清除」以后，我会清掉旧记录，并只释放当年以我名义存下的 `DOT_MCP_*` 凭据。已经给的授权不动。说实话，少管一串钥匙，我睡得也安稳一点。"
     ],
     "en": [
-      "Until now, “what does the react repo look like right now” still sent me wandering the open web. The extra-capabilities page now grants tools and connects helpers such as DeepWiki or GitHub on the same page, so you are not hunting through two separate screens. Connecting one and actually using it stay separate calls: every helper stays off until you say otherwise, and you set how loose it runs.",
-      "These helpers answer only to me and stay invisible to your other sessions. Some ask for a token—GitHub wants a fine-grained read-only PAT—which I tuck into the credential vault so the screen only ever shows a hint. No local commands, no OAuth; those are the house rules. With a helper on call I just ask the repo directly instead of squinting at pages. On a factory reset I clear my own tokens out of the vault first; if the host refuses or cannot remove one, the completion notice lists its name so you can tidy it up by hand."
+      "At first those helpers were mine alone: their names lived in my little notebook, I held their tokens, and your other sessions never saw them. Tidy, yes—but if you wanted the same helper somewhere else, you had to invite it twice. DSH now has its own Plugins › Connectors tab, so connecting, renaming and token-keeping belong there. My part is unchanged and much smaller: once you say yes, I may use the tool.",
+      "That makes the Tools page simpler: grants above, grants below, and no second connection form. You (or I, nagging politely) add a server in Connectors; when it appears in my list, turn on `mcp:<server>` or only the individual tools you want. Re-adding a server under the same name keeps the grant it already had.",
+      "If an upgraded install still has old rows in my notebook, a yellow notice sits at the top of the page. It lists names and URLs only—never headers, never tokens. “Got it, clear” removes the old rows and releases only the `DOT_MCP_*` credential refs stored in my name; the grants themselves stay put. Frankly, carrying fewer keys helps me sleep better."
     ],
     "ja": [
-      "これまでは「react のリポジトリはいまどんな構成？」と聞かれると、結局ウェブを探し回っていました。「追加機能」のページに、ツールの許可と DeepWiki や GitHub のような助っ人の接続がまとまったので、二つの画面を往復しなくてよくなりました。つなぐことと使うことは別の話で、助っ人はあなたが開くまでオフのままです。",
-      "この助っ人たちはわたしだけの相手で、ほかの会話には出ていきません。GitHub のようにトークンが要る場合は、権限を絞った読み取り専用 PAT を使い、値は鍵付きの保管庫に入れて画面には影だけを出します。ローカルコマンドも OAuth もなし、という約束です。頼める相手がいると、構成を知りたいときに直接聞けるので、ページを探すより速くて正確ですね。出荷時リセットでは、まずわたしが預けたトークンを保管庫から消します。ホストが消せなかったときは完了通知に名前を出すので、手で片づけてくださいね。"
+      "最初、この助っ人たちはわたしの個人的な招きでした。名前はわたしの手帳にあり、トークンもわたしが預かり、ほかの会話からは見えません。それは整っていたけれど、同じ相手を別の場所でも使いたいときには二度呼ぶことになります。いまは DSH に「プラグイン › コネクタ」のページがあるので、接続も名前の管理もトークンもそちらの仕事です。わたしの役目は変わらず小さく、あなたが許したものだけを使います。",
+      "だから「ツール」ページはずっと簡単になりました。上も下も許可の一覧で、接続フォームはもうありません。コネクタ でサーバーを加え、わたしの一覧に現れたら `mcp:<サーバー>` か必要な個別ツールだけを開きます。同じ名前で接続し直したサーバーは、これまでの許可をそのまま引き継ぎます。",
+      "アップグレード後の手帳に古い形式のサーバーが残っているときは、ページの先に黄色いお知らせが出ます。そこに並ぶのは名前と URL だけで、ヘッダーもトークンも出しません。「理解しました。削除」を押すと古い行を外し、わたし名義で保管されていた `DOT_MCP_*` の参照だけを解放します。許可自体は残ります。鍵束が軽くなった分、わたしも少し安心です。"
     ]
   }
 }

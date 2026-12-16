@@ -131,7 +131,6 @@ export const settingsCss = `
 .dsh-dot-chat .dsh-dot-cap-group[data-grant='off'] > summary .dsh-dot-cap-name { color: var(--dsw-alias-label-secondary); }
 .dsh-dot-chat .dsh-dot-cap-section { margin: 10px 4px 2px; font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--dsw-alias-label-tertiary); }
 .dsh-dot-chat .dsh-dot-cap-section-wrap { display: flex; flex-direction: column; gap: 8px; }
-.dsh-dot-chat .dsh-dot-cap-mcplink { align-self: flex-start; margin: 0 4px; padding: 0; border: none; background: none; font-size: 11px; line-height: 16px; color: var(--dsw-alias-accent-primary, var(--dsw-alias-label-tertiary)); cursor: pointer; }
 .dsh-dot-chat .dsh-dot-cap-tag { margin-left: 6px; padding: 0 5px; border-radius: var(--dsw-radius-sm); font-size: 10px; line-height: 14px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-tertiary); }
 .dsh-dot-chat .dsh-dot-cap-tag--dot { color: var(--dsw-alias-state-success-primary); }
 .dsh-dot-chat .dsh-dot-cap-count { margin-left: 6px; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
@@ -156,44 +155,14 @@ export const settingsCss = `
 .dsh-dot-chat .dsh-dot-cap-clear-slot .dsh-dot-cap-clear { padding: 2px 4px; }
 .dsh-dot-chat .dsh-dot-cap-locked { flex-direction: row; flex-wrap: wrap; gap: 4px; }
 .dsh-dot-chat .dsh-dot-cap-locked-name { padding: 1px 6px; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-2); font-size: 11px; font-family: var(--ds-font-family-code); color: var(--dsw-alias-label-secondary); }
-.dsh-dot-chat .dsh-dot-mcp { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
-.dsh-dot-chat .dsh-dot-mcp-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-stroke); }
-.dsh-dot-chat .dsh-dot-mcp-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
-.dsh-dot-chat .dsh-dot-mcp-name { flex-shrink: 0; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
-.dsh-dot-chat .dsh-dot-mcp-status, .dsh-dot-chat .dsh-dot-mcp-about { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
-.dsh-dot-chat .dsh-dot-mcp-actions { display: inline-flex; align-items: center; gap: 0; margin-left: auto; flex-shrink: 0; }
-.dsh-dot-chat .dsh-dot-mcp-grant { display: flex; align-items: center; }
-.dsh-dot-chat .dsh-dot-mcp-state { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-.dsh-dot-chat .dsh-dot-cap-name .dsh-dot-mcp-state { margin-right: 6px; vertical-align: middle; }
-.dsh-dot-chat .dsh-dot-mcp-state--ok { background: var(--dsw-alias-state-success-primary); }
-.dsh-dot-chat .dsh-dot-mcp-state--warn { background: var(--dsw-alias-state-warn-primary); }
-.dsh-dot-chat .dsh-dot-mcp-state--bad { background: var(--dsw-alias-state-danger-primary, var(--dsw-alias-state-warn-primary)); }
-.dsh-dot-chat .dsh-dot-mcp-state--muted { background: var(--dsw-alias-label-tertiary); }
-.dsh-dot-chat .dsh-dot-mcp-token { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
-.dsh-dot-chat .dsh-dot-mcp-token .dsh-ui-input, .dsh-dot-chat .dsh-dot-mcp-token input { flex: 1 1 140px; min-width: 0; }
-.dsh-dot-chat .dsh-dot-mcp-token-link { font-size: 11px; }
-.dsh-dot-chat .dsh-dot-mcp-token-help { flex-basis: 100%; font-size: 11px; line-height: 15px; color: var(--dsw-alias-label-tertiary); }
-.dsh-dot-chat .dsh-dot-mcp-global { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
-.dsh-dot-chat .dsh-dot-mcp-global .dsh-dot-mcp-token-help { flex-basis: auto; }
-.dsh-dot-chat .dsh-dot-mcp-custom > summary { padding: 4px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); cursor: pointer; list-style: none; }
-.dsh-dot-chat .dsh-dot-mcp-custom > summary::-webkit-details-marker { display: none; }
-.dsh-dot-chat .dsh-dot-mcp-custom > summary::before { content: '▸'; margin-right: 6px; color: var(--dsw-alias-label-tertiary); }
-.dsh-dot-chat .dsh-dot-mcp-custom[open] > summary::before { content: '▾'; }
-.dsh-dot-chat .dsh-dot-mcp-custom-body { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-stroke); }
-/* Unified capabilities & MCP module: one connected-server card carries status,
-   grants and credentials; its individual tools stay collapsed until expanded. */
+.dsh-dot-chat .dsh-dot-mcp-legacy { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; margin: 4px 0 10px; padding: 10px 12px; border-radius: var(--dsw-radius-md); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent); box-shadow: var(--dsw-elevation-stroke); }
+.dsh-dot-chat .dsh-dot-mcp-legacy-title { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--dsw-alias-state-warn-primary); }
+.dsh-dot-chat .dsh-dot-mcp-legacy-list { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-primary); }
+.dsh-dot-chat .dsh-dot-mcp-legacy-row { overflow-wrap: anywhere; }
+.dsh-dot-chat .dsh-dot-mcp-legacy-note { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+/* Unified capabilities module: grantable groups keep their individual tools
+   collapsed until expanded. */
 .dsh-dot-chat .dsh-dot-capmcp { display: flex; flex-direction: column; gap: 10px; }
-.dsh-dot-chat .dsh-dot-mcp-server { padding: 0; }
-.dsh-dot-chat .dsh-dot-mcp-server > summary { display: flex; align-items: center; gap: 2px 6px; padding: 8px 12px 4px; list-style: none; cursor: pointer; min-width: 0; }
-.dsh-dot-chat .dsh-dot-mcp-server > summary::-webkit-details-marker { display: none; }
-.dsh-dot-chat .dsh-dot-mcp-server[open] > summary .dsh-dot-cap-chev { transform: rotate(90deg); }
-.dsh-dot-chat .dsh-dot-mcp-server > summary .dsh-dot-mcp-line { flex: 1 1 auto; min-width: 0; }
-.dsh-dot-chat .dsh-dot-mcp-server > .dsh-dot-mcp-grant { padding: 0 12px; }
-.dsh-dot-chat .dsh-dot-mcp-server > .dsh-dot-mcp-token { padding: 0 12px 2px; }
-.dsh-dot-chat .dsh-dot-mcp-server > .dsh-dot-mcp-tools { padding: 0 12px 10px 22px; }
-.dsh-dot-chat .dsh-dot-mcp-tools { display: flex; flex-direction: column; gap: 2px; }
-.dsh-dot-chat .dsh-dot-mcp-remove { color: var(--dsw-alias-state-error-primary, var(--dsw-alias-label-tertiary)); }
-.dsh-dot-chat .dsh-dot-mcp-remove:hover:not(:disabled) { color: var(--dsw-alias-state-error-primary, var(--dsw-alias-label-primary)); background: var(--dsw-alias-interactive-bg-hover); }
 /* GitHub poll-primary settings card, status banners, connection check, and collapsed advanced panels. */
 .dsh-dot-chat .dsh-dot-gh { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .dsh-dot-chat .dsh-dot-pane-section.dsh-dot-gh, .dsh-dot-chat .dsh-dot-pane-section.dsh-dot-factory { padding-top: 14px; padding-bottom: 14px; }
@@ -246,5 +215,4 @@ export const settingsCss = `
 .dsh-dot-chat .dsh-dot-cap-section--main { margin-top: 14px; }
 .dsh-dot-chat .dsh-dot-cap-body .dsh-dot-cap-group { background: transparent; }
 .dsh-dot-chat .dsh-dot-factory-preview { background: transparent; box-shadow: none; border: 0.5px solid var(--dsw-alias-border-l2); }
-.dsh-dot-chat .dsh-dot-mcp-custom-body { background: transparent; box-shadow: none; border: 0.5px solid var(--dsw-alias-border-l2); }
 `

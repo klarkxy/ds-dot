@@ -5,7 +5,7 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useCallback, useRef, useState, type ReactNode } from 'react'
 import type { ModelMenuChoice } from '@klarkxy/dsh-plugin-kit/model-menu'
-import type { ModelChoice, ProposalView, SettingField, TaskModelRule } from './contracts.ts'
+import type { ModelChoice, ProposalView, ProposalSettingField, TaskModelRule } from './contracts.ts'
 import { isHumanPendingProposal } from './board-groups.ts'
 import { parseWatchdogModelChoice } from './settings.ts'
 import { useVisibilityPoll } from './chat-hooks.ts'
@@ -14,7 +14,7 @@ import { taskModelKey } from './settings-fields.tsx'
 import { ProposalDiff } from './proposal-diff.tsx'
 import type { SettingsApi } from './settings-panel.tsx'
 
-function formatProposalValue(locale: CopyLocale, field: SettingField, value: unknown, choices: readonly ModelMenuChoice[]): { text: string; block: boolean } {
+function formatProposalValue(locale: CopyLocale, field: ProposalSettingField, value: unknown, choices: readonly ModelMenuChoice[]): { text: string; block: boolean } {
   if (value === null || value === undefined || value === '') {
     return {
       text: field === 'model' ? t(locale, 'sModelFollow')
@@ -74,6 +74,12 @@ function formatProposalValue(locale: CopyLocale, field: SettingField, value: unk
       }
       break
     }
+    case 'mcpServers':
+      if (typeof value === 'object' && !Array.isArray(value)) {
+        const names = Object.keys(value as Record<string, unknown>)
+        return { text: names.join(', ') || t(locale, 'sProposalDefault'), block: false }
+      }
+      break
     default:
       break
   }

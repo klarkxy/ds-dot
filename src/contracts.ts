@@ -82,8 +82,12 @@ export const TOOL = {
  * Settings Dorothy may propose changing; locks themselves are human-only.
  * `agreements` is the human's rules text, edited as one bulk value.
  */
-export const SETTING_FIELDS = ['model', 'approvals', 'questions', 'scope', 'taskModels', 'taskPermission', 'defaultTaskPreset', 'reflection', 'idleCheckMinutes', 'watchdogMode', 'watchdogModel', 'persona', 'address', 'agreements', 'capabilities', 'mcpServers'] as const
+export const SETTING_FIELDS = ['model', 'approvals', 'questions', 'scope', 'taskModels', 'taskPermission', 'defaultTaskPreset', 'reflection', 'idleCheckMinutes', 'watchdogMode', 'watchdogModel', 'persona', 'address', 'agreements', 'capabilities'] as const
 export type SettingField = typeof SETTING_FIELDS[number]
+/** Retired setting rows that stored proposals may still name. */
+export type LegacySettingField = 'mcpServers'
+/** A field a stored proposal can target; legacy rows are readable but never applied. */
+export type ProposalSettingField = SettingField | LegacySettingField
 export type SettingLocks = Readonly<Partial<Record<SettingField, boolean>>>
 
 /** Who filed a proposal. `detector` appears only on rows migrated from the old recipe-proposal table. */
@@ -100,7 +104,7 @@ export interface RecipeProposalPatch {
 
 /** What one pending human decision would change. */
 export type ProposalTarget =
-  | { readonly kind: 'setting'; readonly field: SettingField }
+  | { readonly kind: 'setting'; readonly field: ProposalSettingField }
   | { readonly kind: 'recipe'; readonly recipeId: string; readonly baseRevision: number; readonly action: 'restore' | 'revise'; readonly regression?: 'acceptance' | 'rework' | 'cost' }
   | { readonly kind: 'install'; readonly name: string; readonly version: string; readonly spec: string; readonly description?: string }
 
@@ -471,17 +475,6 @@ export interface CapabilityGroupView {
   readonly missing?: boolean
   readonly tools: readonly CapabilityToolView[]
   readonly children?: readonly CapabilityGroupView[]
-  /** 'dot' marks a group mounted on dot's own preset scope, invisible to other sessions. */
-  readonly scope?: 'dot'
-  /** Live connection status for an MCP group, when the host reports one. */
-  readonly status?: CapabilityMcpStatus
-}
-
-/** Connection status of one MCP server, as the settings view draws it. */
-export interface CapabilityMcpStatus {
-  readonly state: string
-  readonly toolCount?: number
-  readonly diagnostic?: string
 }
 
 /** The catalog the settings view draws: locked dot tools on top, grantable groups below. */
@@ -492,42 +485,6 @@ export interface CapabilityCatalogView {
   readonly grants: Readonly<Record<string, CapabilityGrant>>
   /** Grant each tool got when the live segment started, before any later edits. */
   readonly applied: Readonly<Record<string, CapabilityGrant>>
-}
-
-/** One configured dot-local MCP server as the settings view draws it. */
-export interface DotMcpServerView {
-  readonly name: string
-  readonly catalog?: string
-  readonly url: string
-  readonly enabled: boolean
-  /** 'token' when any header carries a credential template. */
-  readonly auth: 'none' | 'token'
-  /** The credential this server's headers reference; never its value. */
-  readonly credential?: { readonly ref: string; readonly configured: boolean; readonly masked?: string }
-  /** Token-creation page carried over from the catalog entry, when there is one. */
-  readonly tokenUrl?: string
-  readonly status?: CapabilityMcpStatus
-}
-
-/** One recommended-catalog entry as the settings view draws it; about/tokenHelp are text keys. */
-export interface DotMcpCatalogEntry {
-  readonly id: string
-  readonly name: string
-  readonly about: string
-  readonly url: string
-  /** Header templates the settings row inherits; never resolved values. */
-  readonly headers?: Readonly<Record<string, string>>
-  readonly auth: 'none' | 'token'
-  readonly tokenUrl?: string
-  readonly tokenHelp?: string
-}
-
-/** The MCP settings page payload: configured servers plus the recommended catalog. */
-export interface DotMcpListView {
-  readonly servers: readonly DotMcpServerView[]
-  readonly catalog: readonly DotMcpCatalogEntry[]
-  /** Global MCP server names (manager rows plus names guessed from root tools); a dot-local row may not reuse one. */
-  readonly globals?: readonly string[]
 }
 
 /** Everything the human tunes in dot's settings view; stored with dot's state. */
@@ -561,7 +518,7 @@ export interface DotSettings {
   readonly address?: string
   /** Grants for optional extra tools from other plugins and MCP servers; every extra defaults to off. */
   readonly capabilities: DotCapabilities
-  /** MCP servers mounted for dot's own agent only, keyed by serverName. */
+  /** Retired dot-local MCP rows, kept readable only so the panel can offer a one-time cleanup. */
   readonly mcpServers?: Readonly<Record<string, DotMcpServer>>
   /** GitHub CLI polling (primary) and mutual-exclusion webhook configuration. */
   readonly githubPoll?: GithubPollSettings
@@ -683,7 +640,7 @@ export interface GithubPollTestResult {
   readonly error?: string
 }
 
-/** One dot-local MCP server row in settings. */
+/** One legacy dot-local MCP server row still readable from settings. */
 export interface DotMcpServer {
   /** Catalog entry id this row was added from; absent for a custom server. */
   readonly catalog?: string
@@ -695,14 +652,6 @@ export interface DotMcpServer {
 
 /** serverName keys of `mcpServers`, matching the host's MCP client limit. */
 export const MCP_SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
-
-/**
- * A NEW dot-local server name also must not touch the `__` separator or
- * stray `_` edges — otherwise `mcp__a__x` could be claimed by both `a` and
- * `a__x` and one grant would silently cover two servers. Stored legacy rows
- * still parse; only additions are held to this.
- */
-export const MCP_NEW_SERVER_NAME_PATTERN = /^(?!_)(?!.*__)(?!.*_$)[A-Za-z0-9_-]{1,32}$/
 
 /** MCP servers are remote-only: https anywhere, http only on loopback. */
 export function isMcpServerUrl(url: string): boolean {
@@ -778,31 +727,9 @@ export function mcpGuess(name: string): string | undefined {
   return split > 0 ? rest.slice(0, split) : undefined
 }
 
-/** The credential name dot's panel allocates for one server: `DOT_MCP_<NAME>_TOKEN`. */
-export function mcpCredentialName(server: string): string {
-  return `DOT_MCP_${server.toUpperCase().replace(/-/g, '_')}_TOKEN`
-}
-
 /** Credential refs a set of removed servers releases: only dot-owned `DOT_MCP_*` refs. */
 export function dotOwnedCredentialRefs(removed: readonly DotMcpServer[]): string[] {
   return [...new Set(removed.flatMap(server => mcpCredentialRefs(server)).filter(ref => ref.startsWith('DOT_MCP_')))]
-}
-
-/** Upper bound for one stored MCP credential value; empty means "use unset". */
-export const MCP_CREDENTIAL_VALUE_MAX = 4096
-
-type McpCredentialSetError = 'bad-server' | 'unknown-server' | 'bad-credential'
-
-/** Validate `mcp.credential.set` args: a known server name plus a non-empty, bounded value. */
-export function validateMcpCredentialSet(
-  server: unknown,
-  value: unknown,
-  knownServers: ReadonlySet<string>,
-): McpCredentialSetError | undefined {
-  if (typeof server !== 'string' || !MCP_SERVER_NAME_PATTERN.test(server)) return 'bad-server'
-  if (!knownServers.has(server)) return 'unknown-server'
-  if (typeof value !== 'string' || value.trim() === '' || value.length > MCP_CREDENTIAL_VALUE_MAX) return 'bad-credential'
-  return undefined
 }
 
 export const DEFAULT_SETTINGS: DotSettings = {

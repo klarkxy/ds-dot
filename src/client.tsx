@@ -19,7 +19,7 @@ import { attentionValue, createAttentionWatcher, DESKTOP_NOTIFY_KEY, type Attent
 import { contextCss } from './context-panel.tsx'
 import { personaCss } from './persona-panel.tsx'
 import { trajectoryCss } from './trajectory-panel.tsx'
-import { PLUGIN_NAME, RPC_CHANNEL, type AttentionView, type BoardView, type RecipeBoardRow, type CapabilityCatalogView, type ChatSnapshot, type DotContextView, type DotMcpListView, type DotSettings, type FactoryResetPreview, type FactoryResetResult, type GithubPollStatusView, type GithubPollTestResult, type KeepaliveInfo, type KnowledgeView, type ReflectionRun, type SelfStatusView, type ProposalView, type TrajectoryView, type TaskPermission } from './contracts.ts'
+import { PLUGIN_NAME, RPC_CHANNEL, type AttentionView, type BoardView, type RecipeBoardRow, type CapabilityCatalogView, type ChatSnapshot, type DotContextView, type DotSettings, type FactoryResetPreview, type FactoryResetResult, type GithubPollStatusView, type GithubPollTestResult, type KeepaliveInfo, type KnowledgeView, type ReflectionRun, type SelfStatusView, type ProposalView, type TrajectoryView, type TaskPermission } from './contracts.ts'
 import type { UpdateStatus } from './auto-update.ts'
 import { copyLocale, t, type CopyLocale } from './ui-copy.ts'
 import type { ChatFileReceipt } from './chat-files.ts'
@@ -100,9 +100,7 @@ export function apply(ctx: Context): void {
     decideProposal: (id, allow) => call<string>('proposal.decide', { id, allow }),
     undoProposal: id => call<string>('proposal.undo', { id }),
     capabilities: signal => call<CapabilityCatalogView>('capabilities.catalog', {}, signal),
-    mcpList: signal => call<DotMcpListView>('mcp.list', {}, signal),
-    mcpCredentialSet: (server: string, value: string) => call<{ configured: boolean; masked?: string }>('mcp.credential.set', { server, value }),
-    mcpCredentialUnset: (server: string) => call<{ configured: boolean }>('mcp.credential.unset', { server }),
+    mcpLegacyDismiss: () => call<DotSettings>('mcp.legacy.dismiss'),
     taskPermissionOptions: signal => call<{ options: TaskPermission[] }>('settings.taskpermissions', {}, signal),
     githubPollStatus: signal => call<GithubPollStatusView>('github.poll.status', {}, signal),
     githubPollTest: request => call<GithubPollTestResult>('github.poll.test', request),

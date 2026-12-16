@@ -30,6 +30,8 @@ export const SEARCH_LIMIT_DEFAULT = 12
 export const SEARCH_LIMIT_MAX = 40
 /** Sessions one search reads at most, newest first. */
 export const SEARCH_SESSIONS_MAX = 120
+/** Time one search may spend reading uncached sessions before it stops between batches. */
+export const SEARCH_TIME_BUDGET_MS = 30_000
 const SNIPPET_BEFORE = 60
 const SNIPPET_AFTER = 160
 export const READ_ROWS_DEFAULT = 4
@@ -144,11 +146,12 @@ export interface SessionHits {
 }
 
 /** Model-facing answer of a search. */
-export function formatSearch(input: { readonly query: string; readonly groups: readonly SessionHits[]; readonly limit: number; readonly searched: number; readonly skipped: number; readonly failed: number; readonly readTool: string }): string {
+export function formatSearch(input: { readonly query: string; readonly groups: readonly SessionHits[]; readonly limit: number; readonly searched: number; readonly skipped: number; readonly failed: number; readonly readTool: string; readonly budgetHit?: boolean }): string {
   const groups = input.groups.filter(group => group.hits.length > 0)
   const total = groups.reduce((sum, group) => sum + group.hits.length, 0)
   const scope = `${input.searched} session(s) searched${input.skipped > 0 ? `, ${input.skipped} older one(s) left out` : ''}${input.failed > 0 ? `, ${input.failed} could not be read` : ''}`
-  if (total === 0) return `Nothing found for "${input.query}" (${scope}). Every word has to occur in one message; try fewer or different words.`
+  const budgetLine = 'Search time budget reached; repeat the same search to continue past already-read sessions (they are cached), or narrow with since, scope or session_id.'
+  if (total === 0) return `Nothing found for "${input.query}" (${scope}). Every word has to occur in one message; try fewer or different words.${input.budgetHit === true ? `\n${budgetLine}` : ''}`
   const lines = [`${total} match(es) for "${input.query}" (${scope}), newest first. Read around one with ${input.readTool} (session_id and seq).`]
   let left = input.limit
   let listed = 0
@@ -162,6 +165,7 @@ export function formatSearch(input: { readonly query: string; readonly groups: r
     if (group.hits.length > shown.length) lines.push(`  (${group.hits.length - shown.length} more match(es) in this session; search it alone with session_id to see them)`)
   }
   if (groups.length > listed) lines.push('', `(${groups.length - listed} more session(s) with matches not listed; raise limit or narrow the words)`)
+  if (input.budgetHit === true) lines.push('', budgetLine)
   return lines.join('\n')
 }
 

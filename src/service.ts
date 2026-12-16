@@ -986,7 +986,7 @@ export class DotService {
     if (this.pending.get(id)?.kind === 'approval') {
       throw new DotError('dot/human-required', `full arguments for approval ${id} are unavailable; relay it to the human for a direct decision`)
     }
-    throw new DotError('dot/unknown-request', `no recorded approval ${id}`)
+    throw new DotError('dot/unknown-request', `approval ${id} is no longer pending: its session already settled or withdrew it (for example Safe Auto or the human answered first). No action is needed.`)
   }
 
   /**
@@ -5959,7 +5959,7 @@ export class DotService {
       }
     }
     const instruction = input.instruction.trim()
-    if (!instruction && !input.startFromWorkOrder) return `reserved ${runId} on ${changeId}${note}`
+    if (!instruction && !input.startFromWorkOrder) return `reserved ${runId} on ${changeId}; not started: dispatch launches only with message. Call ${TOOL.task} action=dispatch run_id=${runId} message="<English notes, or Proceed with the work order.>" to start it.${note}`
     const live = this.store.work.run(runId)
     const material = live ? this.store.work.input(live.inputRef) : undefined
     if (!live || !material) throw new DotError('dot/invalid', `unknown run ${runId}`)

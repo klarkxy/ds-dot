@@ -3763,7 +3763,10 @@ describe('DotService work dispatch', () => {
     host.verifyTaskPermission = async () => true
     const signal = new AbortController().signal
     const first = await loop.service.manageTask({action: 'dispatch',  dir: dir, title: 'Ship', goal: 'land', access: 'write' })
+    expect(first).toContain('not started: dispatch launches only with message')
     const runId = /reserved (run-\d+)/.exec(first)![1]!
+    expect(first).toContain(`run_id=${runId}`)
+    expect(first).toContain('message=')
     const changeId = /on (c-\d+)/.exec(first)![1]!
     expect(loop.store.work.listChanges()).toHaveLength(1)
     await expect(loop.service.manageTask({action: 'dispatch',  dir: dir, title: 'Ghost', message: 'again', goal: 'other', run_id: 'run-missing' })).rejects.toThrow(/unknown run run-missing/)
@@ -9464,6 +9467,7 @@ describe('DotService task permission pinning and Safe Auto read-only guard', () 
       const deferRead = shouldDeferApprovalToSafeAuto({
         overlayActive: true,
         intendedPermission: h.service.runTaskPermission(readSessionId),
+        denyAll: false,
       })
       expect(deferRead).toBe(false)
       expect(h.service.relayRequest({ kind: 'approval', sessionId: readSessionId, subject: 'bash', toolName: 'bash' })).toEqual({ decided: 'deny' })
@@ -9476,6 +9480,7 @@ describe('DotService task permission pinning and Safe Auto read-only guard', () 
       expect(shouldDeferApprovalToSafeAuto({
         overlayActive: true,
         intendedPermission: h.service.runTaskPermission(reviewSessionId),
+        denyAll: false,
       })).toBe(false)
       expect(h.service.relayRequest({ kind: 'approval', sessionId: reviewSessionId, subject: 'write', toolName: 'write' })).toEqual({ decided: 'deny' })
     } finally {

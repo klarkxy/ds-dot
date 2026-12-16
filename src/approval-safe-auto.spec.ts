@@ -12,19 +12,21 @@ import { DEFAULT_SETTINGS } from './contracts.ts'
 
 describe('Safe Auto deny-all priority', () => {
   it('does not skip Dorothy deny-all for a task pinned away from safe-auto or read-only', () => {
-    expect(shouldDeferApprovalToSafeAuto({ overlayActive: true, intendedPermission: 'workspace-write' })).toBe(false)
-    expect(shouldDeferApprovalToSafeAuto({ overlayActive: true, intendedPermission: 'danger-full-access' })).toBe(false)
-    expect(shouldDeferApprovalToSafeAuto({ overlayActive: true, intendedPermission: 'auto' })).toBe(false)
-    expect(shouldDeferApprovalToSafeAuto({ overlayActive: true, intendedPermission: 'read-only' })).toBe(false)
-    expect(shouldDeferApprovalToSafeAuto({ overlayActive: true, intendedPermission: 'safe-auto' })).toBe(true)
-    expect(shouldDeferApprovalToSafeAuto({ overlayActive: true, intendedPermission: undefined })).toBe(true)
-    expect(shouldDeferApprovalToSafeAuto({ overlayActive: false, intendedPermission: 'safe-auto' })).toBe(false)
+    for (const intendedPermission of ['workspace-write', 'danger-full-access', 'auto'] as const) {
+      expect(shouldDeferApprovalToSafeAuto({ overlayActive: true, intendedPermission, denyAll: false })).toBe(true)
+      expect(shouldDeferApprovalToSafeAuto({ overlayActive: true, intendedPermission, denyAll: true })).toBe(false)
+    }
+    expect(shouldDeferApprovalToSafeAuto({ overlayActive: true, intendedPermission: 'read-only', denyAll: false })).toBe(false)
+    expect(shouldDeferApprovalToSafeAuto({ overlayActive: true, intendedPermission: 'read-only', denyAll: true })).toBe(false)
+    expect(shouldDeferApprovalToSafeAuto({ overlayActive: true, intendedPermission: 'safe-auto', denyAll: false })).toBe(true)
+    expect(shouldDeferApprovalToSafeAuto({ overlayActive: true, intendedPermission: undefined, denyAll: false })).toBe(true)
+    expect(shouldDeferApprovalToSafeAuto({ overlayActive: false, intendedPermission: 'safe-auto', denyAll: false })).toBe(false)
   })
 
   it('approvals=deny is rejected, not next(), when overlay is residual on a workspace-write or read-only task', () => {
     const overlay = true
-    expect(shouldDeferApprovalToSafeAuto({ overlayActive: overlay, intendedPermission: 'workspace-write' }) ? { action: 'next' as const } : routeRequest({ ...DEFAULT_SETTINGS, approvals: 'deny' }, 'approval')).toEqual({ action: 'deny' })
-    expect(shouldDeferApprovalToSafeAuto({ overlayActive: overlay, intendedPermission: 'read-only' }) ? { action: 'next' as const } : routeRequest({ ...DEFAULT_SETTINGS, approvals: 'deny' }, 'approval')).toEqual({ action: 'deny' })
+    expect(shouldDeferApprovalToSafeAuto({ overlayActive: overlay, intendedPermission: 'workspace-write', denyAll: true }) ? { action: 'next' as const } : routeRequest({ ...DEFAULT_SETTINGS, approvals: 'deny' }, 'approval')).toEqual({ action: 'deny' })
+    expect(shouldDeferApprovalToSafeAuto({ overlayActive: overlay, intendedPermission: 'read-only', denyAll: true }) ? { action: 'next' as const } : routeRequest({ ...DEFAULT_SETTINGS, approvals: 'deny' }, 'approval')).toEqual({ action: 'deny' })
   })
 })
 

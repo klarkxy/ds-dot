@@ -3763,7 +3763,10 @@ describe('DotService work dispatch', () => {
     host.verifyTaskPermission = async () => true
     const signal = new AbortController().signal
     const first = await loop.service.manageTask({action: 'dispatch',  dir: dir, title: 'Ship', goal: 'land', access: 'write' })
+    expect(first).toContain('not started: dispatch launches only with message')
     const runId = /reserved (run-\d+)/.exec(first)![1]!
+    expect(first).toContain(`run_id=${runId}`)
+    expect(first).toContain('message=')
     const changeId = /on (c-\d+)/.exec(first)![1]!
     expect(loop.store.work.listChanges()).toHaveLength(1)
     await expect(loop.service.manageTask({action: 'dispatch',  dir: dir, title: 'Ghost', message: 'again', goal: 'other', run_id: 'run-missing' })).rejects.toThrow(/unknown run run-missing/)

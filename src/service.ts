@@ -5959,7 +5959,7 @@ export class DotService {
       }
     }
     const instruction = input.instruction.trim()
-    if (!instruction && !input.startFromWorkOrder) return `reserved ${runId} on ${changeId}${note}`
+    if (!instruction && !input.startFromWorkOrder) return `reserved ${runId} on ${changeId}; not started: dispatch launches only with message. Call ${TOOL.task} action=dispatch run_id=${runId} message="<English notes, or Proceed with the work order.>" to start it.${note}`
     const live = this.store.work.run(runId)
     const material = live ? this.store.work.input(live.inputRef) : undefined
     if (!live || !material) throw new DotError('dot/invalid', `unknown run ${runId}`)

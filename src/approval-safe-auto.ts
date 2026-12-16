@@ -1,7 +1,7 @@
 /**
  * When Dorothy should leave an approval to Safe Auto instead of relaying it
  * herself. Safe Auto answers every request of a session its overlay covers,
- * so a relay would only duplicate the decision; deny-all routing still wins.
+ * so a relay would only duplicate the decision; deny-all routing still wins for native-pinned runs.
  */
 import type { TaskPermission } from './contracts.ts'
 
@@ -23,8 +23,8 @@ interface SafeAutoDeferral {
 
 /**
  * Skip Dorothy's approval relay whenever Safe Auto is answering the session,
- * except for read-only runs (whose approvals need Dorothy's guard) and deny-all
- * routing (which must reject rather than delegate).
+ * except for read-only runs (whose approvals need Dorothy's guard) and
+ * native-permission runs under deny-all routing.
  */
 export function shouldDeferApprovalToSafeAuto(input: SafeAutoDeferral): boolean {
   if (!input.overlayActive) return false

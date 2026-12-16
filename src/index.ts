@@ -585,8 +585,8 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     const origin = topLevelOf(req.agent as AgentLike)
     if (!origin) return next()
     // Safe Auto answers every approval of a session its overlay covers, so
-    // relaying the same request would only duplicate it. Deny-all routing and
-    // read-only runs still stay with Dorothy.
+    // relaying the same request would only duplicate it. Read-only runs and
+    // native-pinned runs under deny-all routing still stay with Dorothy.
     const requesting = (req.agent as AgentLike).session
     if (requesting?.id && shouldDeferApprovalToSafeAuto({
       overlayActive: host.safeAutoActive?.(requesting.id) === true,
